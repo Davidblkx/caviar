@@ -35,12 +35,24 @@ curl http://127.0.0.1:8080/api/v1/healthz
 
 ### Web UI (`caviar-ui`)
 
+Build the static WASM bundle so `caviar-server` can serve the dashboard directly:
+
 ```bash
-cd crates/caviar-ui
-dx serve --platform web
+dx bundle --package caviar-ui --platform web
 ```
 
-Or verify the WASM build directly with Cargo:
+This writes static assets to `target/dx/caviar-ui/debug/web/public` (or `target/dx/caviar-ui/release/web/public` with `--release`). Point `caviar-server` at that directory for local HTTP testing:
+
+```bash
+CAVIAR_PASSWORD=dev \
+CAVIAR_SERVER__COOKIE_SECURE=false \
+CAVIAR_SERVER__UI_DIR=./target/dx/caviar-ui/debug/web/public \
+cargo run -p caviar-server
+```
+
+Then open `http://127.0.0.1:8080`.
+
+To verify the WASM build directly with Cargo:
 
 ```bash
 cargo check -p caviar-ui --target wasm32-unknown-unknown

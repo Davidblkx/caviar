@@ -223,6 +223,7 @@ pub fn default_config_value() -> Value {
                 lookback_hours: 24,
                 sender_filter: "",
                 subject_contains: "",
+                require_pdf: false,
                 topic: "ev_charging_invoice"
             }
         },

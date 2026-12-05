@@ -96,11 +96,13 @@ pub fn load_protonmail_config(
 }
 
 /// Builds the complete `ev_charging_invoice` [`Workflow`] from [`CaviarConfig`] and [`NodeSecrets`].
+///
+/// The default EV charging workflow reads directly from the email body (`email.json`),
+/// leaving [`PdfParserNode`] available for PDF-based workflows.
 pub fn build_ev_invoice_workflow(
     config: &CaviarConfig,
     secrets: &NodeSecrets,
 ) -> Result<Workflow, NodeBuildError> {
-    let pdf_cfg: PdfParserConfig = config.node_config(pdf_parser::NODE_ID)?.unwrap_or_default();
     let extractor_cfg: EvInvoiceExtractorConfig = config
         .node_config(ev_invoice_extractor::NODE_ID)?
         .unwrap_or_default();
@@ -127,7 +129,6 @@ pub fn build_ev_invoice_workflow(
     );
 
     let workflow = Workflow::new("ev_charging_invoice", topic)
-        .add_step(Arc::new(PdfParserNode::from_config(pdf_cfg)))
         .add_step(Arc::new(EvInvoiceExtractorNode::from_config(
             extractor_cfg,
         )?))
@@ -138,4 +139,31 @@ pub fn build_ev_invoice_workflow(
         .add_step(Arc::new(CleanupNode));
 
     Ok(workflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caviar_core::ConfigManager;
+    use caviar_core::config::{ENV_PREFIX, NestedEnvConfigLayer};
+
+    #[test]
+    fn loads_default_configs_from_bakunin_config_without_panicking() {
+        let manager = ConfigManager::with_env_layer(
+            None,
+            false,
+            NestedEnvConfigLayer::from_pairs(ENV_PREFIX, vec![]),
+        )
+        .expect("manager");
+        let cfg = manager.load().expect("load defaults");
+        let secrets = NodeSecrets::default();
+
+        let imap = load_protonmail_config(&cfg, &secrets).expect("load protonmail config");
+        assert_eq!(imap.tls_mode, ImapTlsMode::Starttls);
+        assert_eq!(imap.host, "protonmail-bridge");
+
+        let workflow = build_ev_invoice_workflow(&cfg, &secrets).expect("build ev workflow");
+        assert_eq!(workflow.topic, TOPIC_EV_CHARGING_INVOICE);
+        assert_eq!(workflow.steps.len(), 3);
+    }
 }

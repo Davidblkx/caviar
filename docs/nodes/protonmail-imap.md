@@ -7,7 +7,7 @@ Polls an IMAP mailbox (designed for a local **Proton Mail Bridge** Docker sideca
 1. Connects to the configured IMAP server using `starttls` (default for Proton Mail Bridge), `tls`, or `plain`.
 2. Runs `UID SEARCH` using a rolling lookback window (`SINCE <now - lookback_hours>`) plus optional `FROM` and `SUBJECT` clauses.
 3. Parses each RFC 822 message with `mail-parser`, re-checks sender/subject filters client-side, and deduplicates against `processed_events` using the email's `Message-ID` (falling back to `uid:<uid_validity>:<uid>`).
-4. Skips emails without any PDF attachments (`application/pdf` or `.pdf` filename).
+4. When `require_pdf = true`, skips emails without any PDF attachments (`application/pdf` or `.pdf` filename). When `false` (default), enqueues matching emails with `email.json` plus any PDF attachments present.
 5. For each new matching email, allocates a UUID v7 workspace, writes `email.json` and sanitized `*.pdf` files atomically, and commits the `queue_jobs` + `processed_events` rows in one SQLite transaction.
 6. Persists `{ "uid_validity": ..., "last_uid": ... }` in `trigger_state`.
 
@@ -41,6 +41,7 @@ Polls an IMAP mailbox (designed for a local **Proton Mail Bridge** Docker sideca
 | `lookback_hours` | `24` | Safety lookback window combined with `processed_events` deduplication |
 | `sender_filter` | `""` | Optional case-insensitive substring filter on sender address |
 | `subject_contains` | `""` | Optional case-insensitive substring filter on subject |
+| `require_pdf` | `false` | When `true`, skips matching emails that have no PDF attachments |
 | `topic` | `"ev_charging_invoice"` | Target workflow topic for emitted jobs |
 
 ### Secrets (Environment Variables)

@@ -1,10 +1,11 @@
 # Node: `ev_invoice_extractor`
 
-Parses `*.pdf.json` outputs produced by `pdf_parser` using configurable regular expressions to extract EV charging invoice totals (plus optional energy in kWh and date) and writes `message.json`.
+Parses `*.pdf.json` outputs (when `pdf_parser` ran) or falls back directly to `email.json` (`subject` + `body_text`) using configurable regular expressions to extract EV charging totals (plus optional energy in kWh and date) and writes `message.json`.
 
 ## Inputs
 
-- All `*.pdf.json` files in `<data_dir>/workspace/<job_id>/` (scanned in lexicographical order until `amount_regex` matches).
+- All `*.pdf.json` files in `<data_dir>/workspace/<job_id>/` (scanned in lexicographical order first), and/or
+- `email.json` (used automatically when no `*.pdf.json` files exist or match).
 
 ## Outputs
 

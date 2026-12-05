@@ -9,6 +9,7 @@ use serde_json::{Value as JsonValue, json};
 use thiserror::Error;
 
 use crate::pdf_parser::ParsedPdf;
+use crate::protonmail_imap::{EMAIL_METADATA_FILE, EmailMetadata};
 
 /// Node identifier for the EV invoice extractor node.
 pub const NODE_ID: &str = "ev_invoice_extractor";
@@ -141,20 +142,26 @@ impl EvInvoiceExtractorNode {
     /// Attempts to extract an [`ExtractedInvoice`] from a single [`ParsedPdf`].
     #[must_use]
     pub fn extract_from_pdf(&self, pdf: &ParsedPdf) -> Option<ExtractedInvoice> {
-        let amount = capture_first_group(&self.amount_re, &pdf.full_text)
-            .map(|raw| normalize_decimal(&raw))?;
+        self.extract_from_text(&pdf.source_file, &pdf.full_text)
+    }
+
+    /// Attempts to extract an [`ExtractedInvoice`] from arbitrary text (e.g. email body or PDF text).
+    #[must_use]
+    pub fn extract_from_text(&self, source_name: &str, text: &str) -> Option<ExtractedInvoice> {
+        let amount =
+            capture_first_group(&self.amount_re, text).map(|raw| normalize_decimal(&raw))?;
         let kwh = self
             .kwh_re
             .as_ref()
-            .and_then(|re| capture_first_group(re, &pdf.full_text))
+            .and_then(|re| capture_first_group(re, text))
             .map(|raw| normalize_decimal(&raw));
         let invoice_date = self
             .date_re
             .as_ref()
-            .and_then(|re| capture_first_group(re, &pdf.full_text));
+            .and_then(|re| capture_first_group(re, text));
 
         Some(ExtractedInvoice {
-            source_file: pdf.source_file.clone(),
+            source_file: source_name.to_string(),
             amount,
             currency: self.currency.clone(),
             kwh,
@@ -225,18 +232,23 @@ impl Node for EvInvoiceExtractorNode {
         };
 
         let parsed_pdf_files: Vec<String> = files
-            .into_iter()
+            .iter()
             .filter(|name| name.to_ascii_lowercase().ends_with(".pdf.json"))
+            .cloned()
             .collect();
+        let has_email_file = files.iter().any(|name| name == EMAIL_METADATA_FILE);
 
-        if parsed_pdf_files.is_empty() {
+        if parsed_pdf_files.is_empty() && !has_email_file {
             return NodeOutcome::FailPermanent {
-                reason: "no *.pdf.json files found in workspace".to_string(),
+                reason: format!("no *.pdf.json or {EMAIL_METADATA_FILE} files found in workspace"),
             };
         }
 
         let mut matched: Option<ExtractedInvoice> = None;
+        let mut checked_sources = Vec::new();
+
         for file in &parsed_pdf_files {
+            checked_sources.push(file.clone());
             let parsed: ParsedPdf = match ctx.workspace.read_json(file).await {
                 Ok(parsed) => parsed,
                 Err(err) => {
@@ -252,11 +264,26 @@ impl Node for EvInvoiceExtractorNode {
             }
         }
 
+        if matched.is_none() && has_email_file {
+            checked_sources.push(EMAIL_METADATA_FILE.to_string());
+            let email: EmailMetadata = match ctx.workspace.read_json(EMAIL_METADATA_FILE).await {
+                Ok(email) => email,
+                Err(err) => {
+                    return NodeOutcome::FailPermanent {
+                        reason: format!("failed to read '{EMAIL_METADATA_FILE}': {err}"),
+                    };
+                }
+            };
+
+            let combined = format!("{}\n{}", email.subject, email.body_text);
+            matched = self.extract_from_text(EMAIL_METADATA_FILE, &combined);
+        }
+
         let Some(extracted) = matched else {
             return NodeOutcome::FailPermanent {
                 reason: format!(
-                    "amount regex did not match any parsed PDF ({})",
-                    parsed_pdf_files.join(", ")
+                    "amount regex did not match any workspace source ({})",
+                    checked_sources.join(", ")
                 ),
             };
         };
@@ -331,6 +358,47 @@ mod tests {
         assert!(message.text.contains("2026-12-05"));
         assert_eq!(message.summary["amount"], "14.90");
         assert_eq!(message.summary["kwh"], "31.25");
+    }
+
+    #[tokio::test]
+    async fn extracts_directly_from_email_body_when_no_pdf_present() {
+        let temp = TempDir::new().expect("temp dir");
+        let workspaces = WorkspaceManager::new(temp.path().join("workspace"));
+        let job_id = JobId::new();
+        let workspace = workspaces.open(job_id).await.expect("open workspace");
+
+        let email = EmailMetadata {
+            message_id: "msg-body-1@example.com".to_string(),
+            uid: 10,
+            from: "no-reply@evcharge.example".to_string(),
+            subject: "Charging session summary".to_string(),
+            date: Some("2026-12-05T18:00:00Z".to_string()),
+            body_text: "Date: 05/12/2026\nEnergy: 22,5 kWh\nTotal: 8,75 €".to_string(),
+            attachments: vec![],
+        };
+        workspace
+            .write_json(EMAIL_METADATA_FILE, &email)
+            .await
+            .unwrap();
+
+        let node =
+            EvInvoiceExtractorNode::from_config(EvInvoiceExtractorConfig::default()).unwrap();
+        let ctx = NodeContext {
+            job_id,
+            topic: "ev_charging_invoice".to_string(),
+            workflow_name: "ev_charging_invoice".to_string(),
+            step_index: 0,
+            attempt: 0,
+            metadata: json!({}),
+            workspace: workspace.clone(),
+        };
+
+        assert_eq!(node.execute(&ctx).await, NodeOutcome::Continue);
+        let message: NotificationMessage = workspace.read_json(MESSAGE_FILE).await.unwrap();
+        assert_eq!(message.summary["amount"], "8.75");
+        assert_eq!(message.summary["kwh"], "22.5");
+        assert_eq!(message.summary["invoice_date"], "05/12/2026");
+        assert_eq!(message.summary["source_file"], EMAIL_METADATA_FILE);
     }
 
     #[tokio::test]

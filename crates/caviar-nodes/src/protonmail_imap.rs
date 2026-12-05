@@ -29,13 +29,30 @@ pub const TRIGGER_ID: &str = "protonmail_imap";
 pub const EMAIL_METADATA_FILE: &str = "email.json";
 
 /// IMAP transport encryption mode.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImapTlsMode {
     #[default]
     Starttls,
     Tls,
     Plain,
+}
+
+impl<'de> Deserialize<'de> for ImapTlsMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "starttls" => Ok(Self::Starttls),
+            "tls" | "ssl" => Ok(Self::Tls),
+            "plain" | "none" => Ok(Self::Plain),
+            other => Err(serde::de::Error::custom(format!(
+                "invalid imap tls_mode '{other}'; expected 'starttls', 'tls', or 'plain'"
+            ))),
+        }
+    }
 }
 
 /// Configuration for [`ProtonMailImapTrigger`], deserialized from `triggers.protonmail_imap`
@@ -63,6 +80,9 @@ pub struct ProtonMailImapConfig {
     pub sender_filter: String,
     #[serde(default)]
     pub subject_contains: String,
+    /// When true, skip matching emails that have no PDF attachments.
+    #[serde(default)]
+    pub require_pdf: bool,
     #[serde(default = "default_topic")]
     pub topic: String,
     #[serde(default)]
@@ -84,6 +104,7 @@ impl std::fmt::Debug for ProtonMailImapConfig {
             .field("lookback_hours", &self.lookback_hours)
             .field("sender_filter", &self.sender_filter)
             .field("subject_contains", &self.subject_contains)
+            .field("require_pdf", &self.require_pdf)
             .field("topic", &self.topic)
             .field("username", &self.username)
             .field("password", &"<redacted>")
@@ -104,6 +125,7 @@ impl Default for ProtonMailImapConfig {
             lookback_hours: default_lookback_hours(),
             sender_filter: String::new(),
             subject_contains: String::new(),
+            require_pdf: false,
             topic: default_topic(),
             username: String::new(),
             password: String::new(),
@@ -503,7 +525,7 @@ impl Trigger for ProtonMailImapTrigger {
             }
 
             let pdf_attachments = extract_pdf_attachments(&parsed);
-            if pdf_attachments.is_empty() {
+            if self.config.require_pdf && pdf_attachments.is_empty() {
                 tracing::debug!(
                     uid = raw_msg.uid,
                     subject = %subject,
