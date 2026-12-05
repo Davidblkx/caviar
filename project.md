@@ -113,7 +113,6 @@ stateDiagram-v2
 | `job_history` | Completed / failed audit log | `id` (UUID v7 PK), `topic`, `workflow_name`, `status` (`completed`/`failed`/`cancelled`), `trigger_source`, `summary_json`, `node_trace_json`, `started_at`, `finished_at` |
 | `trigger_state` | Persistent cursor & health per trigger | `trigger_id` (PK), `cursor_json` (e.g., IMAP `uidvalidity`, `last_uid`), `last_run_at`, `last_status`, `last_error` |
 | `processed_events` | Strict trigger deduplication | `trigger_id`, `external_id` (composite PK, e.g., email `Message-ID`), `job_id`, `created_at` |
-| `users` | Single-user credentials | `id` (PK), `username`, `password_hash` (Argon2id), `updated_at` |
 | `sessions` | Web UI cookie sessions | `id` (PK), `token_hash` (SHA-256), `expires_at`, `last_used_at`, `user_agent`, `created_at` |
 | `api_tokens` | Long-lived Bearer tokens | `id` (PK), `name`, `token_prefix`, `token_hash` (SHA-256), `expires_at`, `revoked_at`, `last_used_at`, `created_at` |
 
@@ -224,15 +223,15 @@ flowchart LR
 ## 5. Authentication, Security & Configuration
 
 ### Authentication Model
-- **Single-User Bootstrap**: On first boot (when `users` table is empty), Caviar reads `CAVIAR_ADMIN_PASSWORD` from the environment, hashes it with **Argon2id**, and stores it in SQLite. A CLI subcommand (`caviar reset-password`) allows password recovery directly on the VPS.
+- **Single-User In-Memory Password Hash**: Since Caviar has only one user, there is no `users` table. The password is provided via `CAVIAR_PASSWORD` in the environment, hashed once in memory on startup using **Argon2id**, and verified against that in-memory hash on login. Updating the password is as simple as changing `CAVIAR_PASSWORD` and restarting the container.
 - **Web Dashboard Sessions**:
-  - `POST /api/v1/auth/login` verifies password (with basic in-memory rate limiting).
+  - `POST /api/v1/auth/login` verifies the password against the in-memory Argon2id hash (with basic in-memory rate limiting).
   - Sets an opaque 256-bit random token in an `HttpOnly; Secure; SameSite=Lax` cookie; stores only its SHA-256 hash in `sessions` (e.g., 30-day sliding expiry).
 - **Long-Lived API Tokens** (for mobile app & external triggers):
   - Format: `cvr_<random_base64url>` with visible prefix (e.g. `cvr_9fK2...`).
   - Displayed **once** on creation; only SHA-256 hash stored in `api_tokens`.
   - Passed via `Authorization: Bearer cvr_...`.
-  - Unified Axum extractor accepts either Session Cookie or Bearer Token for operational endpoints; sensitive account actions (creating/revoking tokens, changing password) require an active browser session.
+  - Unified Axum extractor accepts either Session Cookie or Bearer Token for operational endpoints; sensitive account actions (creating/revoking tokens) require an active browser session.
 
 ### Configuration (`bakunin_config`)
 Configuration is powered by [`bakunin_config`](https://docs.rs/bakunin_config/latest/bakunin_config/), giving Caviar layered config loading, environment variable overrides, programmatic write-back, and dynamic node config out of the box:
@@ -243,7 +242,7 @@ Configuration is powered by [`bakunin_config`](https://docs.rs/bakunin_config/la
 - **Write-Back Support**: `bakunin_config` supports writing edits back to a specific file layer, which prepares Caviar for editing non-secret configuration directly from the CLI or web dashboard without manual file surgery.
 - **Flexible `Value` for Future Nodes**: Core app settings deserialize via `serde` into typed structs, while trigger and node configurations (`triggers.<id>`, `nodes.<id>`) are stored and passed as `bakunin_config::Value` maps. Built-in Rust nodes deserialize their slice into typed config structs, and future custom/JS nodes can consume dynamic `Value` configs without requiring changes to Caviar's core config schema.
 - **Secrets via Environment Overrides** (stored in `.env` with `chmod 600` on VPS):
-  - `CAVIAR_ADMIN_PASSWORD` (initial bootstrap only)
+  - `CAVIAR_PASSWORD` (hashed in memory with Argon2id on startup)
   - `CAVIAR_IMAP_USERNAME`, `CAVIAR_IMAP_PASSWORD` (Bridge-generated password, *not* your main Proton account password)
   - `CAVIAR_TELEGRAM_BOT_TOKEN`, `CAVIAR_TELEGRAM_CHAT_ID`
 
@@ -252,7 +251,7 @@ Configuration is powered by [`bakunin_config`](https://docs.rs/bakunin_config/la
 ## 6. REST API & Dioxus Operational Dashboard
 
 ### Versioned REST API (`/api/v1`)
-- **Auth**: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/password`
+- **Auth**: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`
 - **Tokens**: `GET /tokens`, `POST /tokens`, `DELETE /tokens/{id}`
 - **Triggers**: `GET /triggers`, `POST /triggers/{id}/run`
 - **Queue**: `GET /queue`, `GET /queue/{id}`, `GET /queue/{id}/files`, `POST /queue/{id}/retry`, `DELETE /queue/{id}`
@@ -264,7 +263,7 @@ Configuration is powered by [`bakunin_config`](https://docs.rs/bakunin_config/la
 2. **Queue Monitor**: Active & dead-letter jobs table (UUID, topic, current node, status badge, attempts, next retry, last error) with **Retry**, **Cancel & Cleanup**, and **Inspect Workspace Files** actions.
 3. **History**: Chronological log of completed/failed jobs showing extracted EV charging amounts, durations, and per-node execution trace.
 4. **Triggers**: Status card per trigger (last run time, last status/error, cursor info) + **"Run Now"** button.
-5. **API Tokens & Security**: Create/revoke long-lived Bearer tokens (copy-once modal) and update password.
+5. **API Tokens**: Create and revoke long-lived Bearer tokens (copy-once modal).
 
 ---
 

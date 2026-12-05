@@ -50,13 +50,28 @@ pub enum ConfigError {
 /// Trigger-specific and node-specific configurations remain dynamic
 /// [`bakunin_config::Value`] maps so built-in Rust nodes and future custom/JS
 /// nodes can deserialize their own schemas independently.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CaviarConfig {
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub worker: WorkerConfig,
+    /// Single-user login password loaded from `CAVIAR_PASSWORD`, hashed in memory on boot.
+    pub password: Option<String>,
     pub triggers: HashMap<String, Value>,
     pub nodes: HashMap<String, Value>,
+}
+
+impl std::fmt::Debug for CaviarConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaviarConfig")
+            .field("server", &self.server)
+            .field("storage", &self.storage)
+            .field("worker", &self.worker)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("triggers", &self.triggers)
+            .field("nodes", &self.nodes)
+            .finish()
+    }
 }
 
 /// HTTP server settings.
@@ -104,6 +119,13 @@ impl CaviarConfig {
         let server: ServerConfig = value.get("server").deserialize()?;
         let storage: StorageConfig = value.get("storage").deserialize()?;
         let worker: WorkerConfig = value.get("worker").deserialize()?;
+        let password = match value.get("password") {
+            Value::None => None,
+            raw => {
+                let s = raw.try_into_string()?;
+                if s.is_empty() { None } else { Some(s) }
+            }
+        };
 
         let triggers = extract_section_map(value.get("triggers"));
         let nodes = extract_section_map(value.get("nodes"));
@@ -112,6 +134,7 @@ impl CaviarConfig {
             server,
             storage,
             worker,
+            password,
             triggers,
             nodes,
         })
@@ -430,6 +453,7 @@ mod tests {
 
         assert_eq!(cfg.server.host, "0.0.0.0");
         assert_eq!(cfg.server.port, 8080);
+        assert_eq!(cfg.password, None);
         assert_eq!(cfg.worker.max_concurrent_jobs, 2);
         assert_eq!(
             cfg.storage.database_path(),
@@ -543,6 +567,25 @@ host = "bridge.local"
             .expect("parse pdf node")
             .expect("pdf node present");
         assert_eq!(pdf.pdftotext_bin, "/usr/local/bin/pdftotext");
+    }
+
+    #[test]
+    fn loads_password_from_env_and_redacts_debug_output() {
+        let env = NestedEnvConfigLayer::from_pairs(
+            ENV_PREFIX,
+            vec![(
+                "CAVIAR_PASSWORD".to_string(),
+                "super-secret-pass".to_string(),
+            )],
+        );
+
+        let manager = ConfigManager::with_env_layer(None, false, env).expect("manager");
+        let cfg = manager.load().expect("load");
+
+        assert_eq!(cfg.password.as_deref(), Some("super-secret-pass"));
+        let debug_str = format!("{cfg:?}");
+        assert!(!debug_str.contains("super-secret-pass"));
+        assert!(debug_str.contains("<redacted>"));
     }
 
     #[test]

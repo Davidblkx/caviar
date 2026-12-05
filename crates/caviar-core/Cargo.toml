@@ -10,10 +10,16 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 bakunin_config.workspace = true
+caviar-protocol.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

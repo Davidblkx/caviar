@@ -41,7 +41,7 @@ Trigger and node settings under `[triggers.<id>]` and `[nodes.<id>]` are retaine
 
 Keep secrets out of `config.toml` and pass them via environment variables (or a `chmod 600` `.env` file in Docker Compose):
 
-- `CAVIAR_ADMIN_PASSWORD` — Initial admin password bootstrap (hashed with Argon2id on first boot)
+- `CAVIAR_PASSWORD` — Single-user login password (hashed in memory with Argon2id on startup; never persisted to `config.toml` or SQLite)
 - `CAVIAR_IMAP_USERNAME` / `CAVIAR_IMAP_PASSWORD` — Proton Mail Bridge generated IMAP credentials
 - `CAVIAR_TELEGRAM_BOT_TOKEN` / `CAVIAR_TELEGRAM_CHAT_ID` — Telegram Bot API credentials
 
