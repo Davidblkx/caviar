@@ -530,6 +530,18 @@ impl TriggerScheduler {
         ids
     }
 
+    /// Returns `(id, TriggerKind)` descriptors for all registered triggers sorted by ID.
+    #[must_use]
+    pub fn trigger_descriptors(&self) -> Vec<(String, TriggerKind)> {
+        let mut items: Vec<(String, TriggerKind)> = self
+            .triggers
+            .iter()
+            .map(|(id, trigger)| (id.clone(), trigger.kind()))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items
+    }
+
     /// Executes a registered trigger once immediately and persists its run status.
     pub async fn run_trigger_now(&self, trigger_id: &str) -> Result<TriggerReport, TriggerError> {
         let trigger = self

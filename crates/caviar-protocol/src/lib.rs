@@ -5,6 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
 /// Time-ordered unique identifier (UUID v7) for a workflow queue job.
@@ -200,6 +201,137 @@ pub struct HealthResponse {
     pub version: String,
 }
 
+/// Standard JSON error payload returned by `/api/v1/*` endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiErrorResponse {
+    pub error: String,
+}
+
+/// Authentication mechanism used by an API caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthKind {
+    Session,
+    ApiToken,
+}
+
+/// Payload for `POST /api/v1/auth/login`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub password: String,
+}
+
+/// Response returned by `GET /api/v1/auth/me` and `POST /api/v1/auth/login`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthMeResponse {
+    pub authenticated: bool,
+    pub auth_kind: AuthKind,
+}
+
+/// Payload for `POST /api/v1/tokens`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTokenRequest {
+    pub name: String,
+    #[serde(default)]
+    pub expires_in_days: Option<u32>,
+}
+
+/// Public metadata for a long-lived Bearer API token (never includes hash or raw secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiTokenSummary {
+    pub id: String,
+    pub name: String,
+    pub token_prefix: String,
+    pub expires_at_ms: Option<i64>,
+    pub revoked_at_ms: Option<i64>,
+    pub last_used_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+}
+
+/// Response returned once by `POST /api/v1/tokens` with the copy-once plaintext token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTokenResponse {
+    pub token: ApiTokenSummary,
+    pub plaintext_token: String,
+}
+
+/// Trigger summary returned by `GET /api/v1/triggers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TriggerSummary {
+    pub id: String,
+    pub schedule: String,
+    pub last_run_at_ms: Option<i64>,
+    pub last_status: TriggerRunStatus,
+    pub last_error: Option<String>,
+    pub cursor: JsonValue,
+}
+
+/// Response returned by `POST /api/v1/triggers/{id}/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerRunResponse {
+    pub trigger_id: String,
+    pub jobs_enqueued: usize,
+    pub events_skipped: usize,
+}
+
+/// Active or dead-letter queue job returned by `GET /api/v1/queue` and `GET /api/v1/queue/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueJobSummary {
+    pub id: JobId,
+    pub topic: String,
+    pub workflow_name: String,
+    pub step_index: usize,
+    pub current_node_id: String,
+    pub status: JobStatus,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub next_run_at_ms: i64,
+    pub trigger_source: String,
+    pub metadata: JsonValue,
+    pub node_trace: Vec<NodeTraceEntry>,
+    pub last_error: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Response returned by `GET /api/v1/queue/{id}/files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFilesResponse {
+    pub job_id: JobId,
+    pub files: Vec<String>,
+}
+
+/// Read-only workspace text preview returned by `GET /api/v1/queue/{id}/files/{filename}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileContentResponse {
+    pub job_id: JobId,
+    pub filename: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+/// Terminal job record returned by `GET /api/v1/history`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntrySummary {
+    pub id: JobId,
+    pub topic: String,
+    pub workflow_name: String,
+    pub status: HistoryStatus,
+    pub trigger_source: String,
+    pub summary: JsonValue,
+    pub node_trace: Vec<NodeTraceEntry>,
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+}
+
+/// Paginated history list returned by `GET /api/v1/history`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryListResponse {
+    pub items: Vec<HistoryEntrySummary>,
+    pub limit: u32,
+    pub offset: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +387,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&HistoryStatus::Completed).unwrap(),
             "\"completed\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AuthKind::ApiToken).unwrap(),
+            "\"api_token\""
         );
     }
 }

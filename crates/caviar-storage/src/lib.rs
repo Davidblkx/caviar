@@ -1,9 +1,13 @@
 //! SQLite persistence layer for Caviar (`queue_jobs`, `job_history`,
 //! `trigger_state`, `processed_events`, and authentication tables).
 
+pub mod auth;
+
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
+
+pub use auth::{ApiTokenRecord, SessionRecord};
 
 use async_trait::async_trait;
 use caviar_core::{
@@ -89,6 +93,36 @@ impl SqliteStore {
     #[must_use]
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Lists historical job executions with optional `topic` and `status` filters.
+    pub async fn list_history_filtered(
+        &self,
+        topic: Option<&str>,
+        status: Option<HistoryStatus>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<JobHistoryEntry>, StoreError> {
+        let status_str = status.map(HistoryStatus::as_str);
+        let rows = sqlx::query(
+            "SELECT
+                 id, topic, workflow_name, status, trigger_source,
+                 summary_json, node_trace_json, started_at, finished_at
+             FROM job_history
+             WHERE (?1 IS NULL OR topic = ?1)
+               AND (?2 IS NULL OR status = ?2)
+             ORDER BY finished_at DESC, id DESC
+             LIMIT ?3 OFFSET ?4",
+        )
+        .bind(topic)
+        .bind(status_str)
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.into_iter().map(parse_history_row).collect()
     }
 }
 
@@ -546,7 +580,7 @@ impl WorkflowStore for SqliteStore {
     }
 }
 
-fn map_sqlx_err(err: sqlx::Error) -> StoreError {
+pub(crate) fn map_sqlx_err(err: sqlx::Error) -> StoreError {
     StoreError::Backend(err.to_string())
 }
 

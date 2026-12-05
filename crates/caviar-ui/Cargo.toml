@@ -12,3 +12,6 @@ workspace = true
 [dependencies]
 caviar-protocol.workspace = true
 dioxus.workspace = true
+gloo-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -4,15 +4,13 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::routing::get;
-use axum::{Json, Router};
 use caviar_core::{
     ConfigManager, TriggerScheduler, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
 };
 use caviar_nodes::{
     NodeSecrets, ProtonMailImapTrigger, build_ev_invoice_workflow, load_protonmail_config,
 };
-use caviar_protocol::HealthResponse;
+use caviar_server::{AppState, AuthService, build_router};
 use caviar_storage::SqliteStore;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -26,6 +24,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(config.server.log_level.clone()));
     tracing_subscriber::fmt().with_env_filter(env_filter).init();
+
+    let auth = Arc::new(AuthService::new(
+        config.password.as_deref(),
+        config.server.cookie_secure,
+    )?);
 
     let store = Arc::new(SqliteStore::connect(&config.storage.database_path()).await?);
     let workspaces = Arc::new(WorkspaceManager::new(config.storage.workspace_root()));
@@ -42,9 +45,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         workspaces.clone(),
         config.worker.clone(),
     );
+    let enqueue_notify = engine.enqueue_notify();
 
     let proton_cfg = load_protonmail_config(&config, &secrets)?;
-    let mut scheduler = TriggerScheduler::new(store, registry, workspaces, engine.enqueue_notify());
+    let mut scheduler = TriggerScheduler::new(
+        store.clone(),
+        registry,
+        workspaces.clone(),
+        enqueue_notify.clone(),
+    );
     scheduler.register(Arc::new(ProtonMailImapTrigger::from_config(proton_cfg)));
     let scheduler = Arc::new(scheduler);
 
@@ -58,8 +67,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let app_state = AppState {
+        store,
+        workspaces,
+        scheduler,
+        enqueue_notify,
+        auth,
+    };
+
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
-    let app = Router::new().route("/api/v1/healthz", get(healthz));
+    let app = build_router(app_state, config.server.ui_dir.clone());
 
     tracing::info!(%addr, "starting caviar-server");
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -74,13 +91,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = worker_handle.await;
 
     Ok(())
-}
-
-async fn healthz() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-    })
 }
 
 async fn shutdown_signal(cancel: CancellationToken) {

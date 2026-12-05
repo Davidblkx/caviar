@@ -80,6 +80,14 @@ pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub log_level: String,
+    #[serde(default = "default_cookie_secure")]
+    pub cookie_secure: bool,
+    #[serde(default)]
+    pub ui_dir: Option<PathBuf>,
+}
+
+const fn default_cookie_secure() -> bool {
+    true
 }
 
 /// On-disk storage paths (SQLite DB and per-job workspaces).
@@ -189,7 +197,8 @@ pub fn default_config_value() -> Value {
         server: value_map! {
             host: "0.0.0.0",
             port: 8080,
-            log_level: "info"
+            log_level: "info",
+            cookie_secure: true
         },
         storage: value_map! {
             data_dir: "./data",

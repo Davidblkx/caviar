@@ -22,6 +22,8 @@ Environment variables prefixed with `CAVIAR_` map onto nested keys using double 
 | `CAVIAR_SERVER__HOST` | `server.host` | `127.0.0.1` |
 | `CAVIAR_SERVER__PORT` | `server.port` | `9090` |
 | `CAVIAR_SERVER__LOG_LEVEL` | `server.log_level` | `debug` |
+| `CAVIAR_SERVER__COOKIE_SECURE` | `server.cookie_secure` | `false` (for local HTTP dev) |
+| `CAVIAR_SERVER__UI_DIR` | `server.ui_dir` | `/app/dist` |
 | `CAVIAR_STORAGE__DATA_DIR` | `storage.data_dir` | `/data` |
 | `CAVIAR_WORKER__MAX_CONCURRENT_JOBS` | `worker.max_concurrent_jobs` | `4` |
 | `CAVIAR_TRIGGERS__PROTONMAIL_IMAP__ENABLED` | `triggers.protonmail_imap.enabled` | `true` |

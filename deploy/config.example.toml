@@ -6,6 +6,8 @@
 host = "0.0.0.0"
 port = 8080
 log_level = "info"
+cookie_secure = true
+# ui_dir = "/app/dist"
 
 [storage]
 data_dir = "./data"
