@@ -415,3 +415,133 @@ async fn ev_invoice_pipeline_retries_transient_telegram_outage() {
     assert_eq!(history[0].summary["telegram_message_id"], 8802);
     assert_eq!(history[0].node_trace.len(), 5);
 }
+
+#[tokio::test]
+async fn ev_invoice_pipeline_via_http_sidecar_deduplicates_before_downloading_pdf() {
+    let temp = TempDir::new().expect("temp dir");
+    let store = Arc::new(SqliteStore::connect_in_memory().await.expect("sqlite"));
+    let workspaces = Arc::new(WorkspaceManager::new(temp.path().join("workspace")));
+
+    let sidecar_server = MockServer::start().await;
+    let pdf_bytes = build_synthetic_invoice_pdf(&[
+        "Sidecar EV Invoice",
+        "Date: 2026-12-05",
+        "Energy: 19.5 kWh",
+        "Total: 11.20 EUR",
+    ]);
+
+    Mock::given(method("POST"))
+        .and(path("/messages/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "uid_validity": 99,
+            "messages": [
+                {
+                    "uid": 501,
+                    "message_id": "sidecar-msg-1@example.com",
+                    "from": "billing@ev.example",
+                    "subject": "EV Charging Invoice",
+                    "date": "2026-12-05T20:00:00Z",
+                    "body_text": "See attached invoice.",
+                    "attachments": [
+                        {
+                            "index": 0,
+                            "filename": "sidecar_invoice.pdf",
+                            "content_type": "application/pdf",
+                            "size_bytes": pdf_bytes.len()
+                        }
+                    ]
+                }
+            ]
+        })))
+        .mount(&sidecar_server)
+        .await;
+
+    // Attachment download MUST only be invoked once across two polls (deduped on poll 2!)
+    Mock::given(method("GET"))
+        .and(path("/messages/501/attachments/0"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/pdf")
+                .set_body_bytes(pdf_bytes),
+        )
+        .expect(1)
+        .mount(&sidecar_server)
+        .await;
+
+    let telegram_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/botSIDECAR_TG/sendMessage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": { "message_id": 9901 }
+        })))
+        .expect(1)
+        .mount(&telegram_server)
+        .await;
+
+    let mut registry = WorkflowRegistry::new();
+    registry
+        .register(
+            Workflow::new("ev_charging_invoice", TOPIC_EV_CHARGING_INVOICE)
+                .add_step(Arc::new(PdfParserNode::from_config(
+                    PdfParserConfig::default(),
+                )))
+                .add_step(Arc::new(
+                    EvInvoiceExtractorNode::from_config(EvInvoiceExtractorConfig::default())
+                        .expect("extractor"),
+                ))
+                .add_step(Arc::new(
+                    TelegramSenderNode::from_config(TelegramSenderConfig {
+                        api_base_url: telegram_server.uri(),
+                        bot_token: "SIDECAR_TG".to_string(),
+                        chat_id: "123".to_string(),
+                        timeout_secs: 5,
+                    })
+                    .expect("telegram"),
+                ))
+                .add_step(Arc::new(CleanupNode)),
+        )
+        .expect("register");
+    let registry = Arc::new(registry);
+
+    let engine = WorkflowEngine::new(
+        store.clone(),
+        registry.clone(),
+        workspaces.clone(),
+        test_worker_config(),
+    );
+
+    let mut scheduler = TriggerScheduler::new(
+        store.clone(),
+        registry,
+        workspaces.clone(),
+        engine.enqueue_notify(),
+    );
+    scheduler.register(Arc::new(ProtonMailImapTrigger::from_config(
+        ProtonMailImapConfig {
+            sidecar_url: sidecar_server.uri(),
+            topic: TOPIC_EV_CHARGING_INVOICE.to_string(),
+            ..Default::default()
+        },
+    )));
+
+    // Poll 1: enqueues & downloads attachment
+    let r1 = scheduler.run_trigger_now("protonmail_imap").await.unwrap();
+    assert_eq!(r1.jobs_enqueued, 1);
+
+    // Poll 2: deduplicated -> attachment endpoint NOT called a second time
+    let r2 = scheduler.run_trigger_now("protonmail_imap").await.unwrap();
+    assert_eq!(r2.jobs_enqueued, 0);
+    assert_eq!(r2.events_skipped, 1);
+
+    for _ in 0..4 {
+        assert!(engine.process_one_due_job().await.unwrap());
+    }
+
+    let history = store.list_history(10, 0).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].status, HistoryStatus::Completed);
+    assert_eq!(history[0].summary["amount"], "11.20");
+    assert_eq!(history[0].summary["kwh"], "19.5");
+    assert_eq!(history[0].summary["telegram_message_id"], 9901);
+}

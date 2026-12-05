@@ -1,10 +1,12 @@
 services:
   protonmail-bridge:
-    image: shenxn/protonmail-bridge:latest
+    image: ghcr.io/davidblkx/caviar/protonmail-bridge:latest
     container_name: caviar-protonmail-bridge
     restart: unless-stopped
+    environment:
+      CAVIAR_SIDECAR_TOKEN: ${CAVIAR_SIDECAR_TOKEN:-}
     volumes:
-      - bridge_data:/root
+      - bridge_data:/data
     networks:
       - caviar_internal
     mem_limit: 384m
@@ -19,6 +21,7 @@ services:
       - .env
     environment:
       CAVIAR_CONFIG: /data/config.toml
+      CAVIAR_TRIGGERS__PROTONMAIL_IMAP__SIDECAR_URL: http://protonmail-bridge:8090
     ports:
       # Bound to loopback only; expose publicly through Caddy or your reverse proxy
       - "127.0.0.1:8080:8080"
@@ -53,7 +56,7 @@ services:
     mem_limit: 128m
 
 networks:
-  # Private Docker bridge network: Proton Mail Bridge publishes no host ports,
+  # Private Docker bridge network: Proton Mail Bridge sidecar publishes no host ports,
   # while still having outbound HTTPS access to ProtonMail's API servers.
   caviar_internal:
   caviar_proxy:

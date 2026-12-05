@@ -13,6 +13,7 @@ workspace = true
 async-imap.workspace = true
 async-trait.workspace = true
 caviar-core.workspace = true
+caviar-protocol.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 mail-parser.workspace = true
@@ -28,7 +29,6 @@ tracing.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
-caviar-protocol.workspace = true
 caviar-storage.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

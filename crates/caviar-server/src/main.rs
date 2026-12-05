@@ -8,7 +8,8 @@ use caviar_core::{
     ConfigManager, TriggerScheduler, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
 };
 use caviar_nodes::{
-    NodeSecrets, ProtonMailImapTrigger, build_ev_invoice_workflow, load_protonmail_config,
+    NodeSecrets, ProtonMailImapTrigger, ProtonSidecarClient, build_ev_invoice_workflow,
+    load_protonmail_config,
 };
 use caviar_server::{AppState, AuthService, build_router};
 use caviar_storage::SqliteStore;
@@ -48,6 +49,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let enqueue_notify = engine.enqueue_notify();
 
     let proton_cfg = load_protonmail_config(&config, &secrets)?;
+    let proton_sidecar = if proton_cfg.sidecar_url.trim().is_empty() {
+        None
+    } else {
+        Some(ProtonSidecarClient::new(
+            proton_cfg.sidecar_url.clone(),
+            proton_cfg.sidecar_token.clone(),
+        ))
+    };
     let mut scheduler = TriggerScheduler::new(
         store.clone(),
         registry,
@@ -73,6 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         scheduler,
         enqueue_notify,
         auth,
+        proton_sidecar,
     };
 
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;

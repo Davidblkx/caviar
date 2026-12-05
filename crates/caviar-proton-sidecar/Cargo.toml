@@ -1,0 +1,31 @@
+[package]
+name = "caviar-proton-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-imap.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+caviar-protocol.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+mail-parser.workspace = true
+portable-pty.workspace = true
+rustls.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tower.workspace = true

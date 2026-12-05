@@ -19,6 +19,7 @@ Keep crate boundaries strict—the workspace is split so a future mobile client 
 - `crates/caviar-nodes`: Built-in triggers and nodes (`protonmail_imap`, `pdf_parser`, `ev_invoice_extractor`, `telegram_sender`, `cleanup`).
 - `crates/caviar-server`: Axum HTTP API (`/api/v1/*`), auth middleware, Dioxus static SPA hosting, and runtime entrypoint.
 - `crates/caviar-ui`: Dioxus `0.7` Web WASM operational dashboard.
+- `crates/caviar-proton-sidecar`: HTTP sidecar packaged alongside official `proton-bridge` (`deploy/protonmail-bridge/Dockerfile`, published independently via `.github/workflows/release-proton-bridge.yml`).
 
 ## Coding Standards & Conventions
 

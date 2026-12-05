@@ -124,6 +124,7 @@ async fn setup_test_app(
         scheduler: Arc::new(scheduler),
         enqueue_notify,
         auth,
+        proton_sidecar: None,
     };
 
     (temp, build_router(state, ui_dir), engine, fail_flag)

@@ -214,6 +214,7 @@ pub fn default_config_value() -> Value {
         triggers: value_map! {
             protonmail_imap: value_map! {
                 enabled: false,
+                sidecar_url: "",
                 host: "protonmail-bridge",
                 port: 1143,
                 tls_mode: "starttls",

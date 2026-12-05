@@ -14,6 +14,7 @@ Self-hosted personal assistant and durable workflow runner written in Rust (Toki
 | `crates/caviar-nodes` | Built-in triggers and workflow nodes |
 | `crates/caviar-server` | Axum REST API (`/api/v1/*`), auth middleware, and runtime host |
 | `crates/caviar-ui` | Dioxus Web WASM operational dashboard |
+| `crates/caviar-proton-sidecar` | HTTP sidecar wrapping official `proton-bridge` (ephemeral dashboard auth + plain HTTP mail/attachment API) |
 
 ## Documentation
 

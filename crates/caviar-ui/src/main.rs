@@ -3,8 +3,9 @@
 mod api;
 
 use caviar_protocol::{
-    ApiTokenSummary, HistoryEntrySummary, HistoryStatus, JobId, JobStatus, QueueJobSummary,
-    TriggerRunStatus, TriggerSummary, WorkspaceFileContentResponse,
+    ApiTokenSummary, HistoryEntrySummary, HistoryStatus, JobId, JobStatus, ProtonAuthRequest,
+    ProtonBridgeStatus, QueueJobSummary, TriggerRunStatus, TriggerSummary,
+    WorkspaceFileContentResponse,
 };
 use dioxus::prelude::*;
 
@@ -522,6 +523,188 @@ fn HistoryPanel(refresh_nonce: u64) -> Element {
 }
 
 #[component]
+fn ProtonBridgeCard(refresh_nonce: u64) -> Element {
+    let mut status = use_signal(|| None::<ProtonBridgeStatus>);
+    let mut loading = use_signal(|| false);
+    let mut submitting = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
+
+    let mut email = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut totp = use_signal(String::new);
+    let mut mailbox_password = use_signal(String::new);
+
+    let mut local_reload = use_signal(|| 0u64);
+
+    use_effect(move || {
+        let _ = refresh_nonce;
+        let _ = local_reload();
+        loading.set(true);
+        spawn(async move {
+            match api::proton_status().await {
+                Ok(st) => {
+                    error.set(None);
+                    status.set(Some(st));
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            loading.set(false);
+        });
+    });
+
+    let on_auth_submit = move |evt: FormEvent| {
+        evt.prevent_default();
+        if submitting() {
+            return;
+        }
+        let req = ProtonAuthRequest {
+            email: email().trim().to_string(),
+            password: password(),
+            totp: Some(totp().trim().to_string()).filter(|s| !s.is_empty()),
+            mailbox_password: Some(mailbox_password()).filter(|s| !s.is_empty()),
+        };
+        // Clear secrets from UI state immediately
+        password.set(String::new());
+        totp.set(String::new());
+        mailbox_password.set(String::new());
+
+        submitting.set(true);
+        error.set(None);
+        notice.set(None);
+
+        spawn(async move {
+            match api::proton_auth(&req).await {
+                Ok(st) => {
+                    notice.set(Some("Proton Mail Bridge authenticated.".to_string()));
+                    status.set(Some(st));
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            submitting.set(false);
+        });
+    };
+
+    rsx! {
+        div { class: "card",
+            div { class: "row", style: "justify-content: space-between; margin-bottom: 0.75rem;",
+                div { class: "row",
+                    h3 { style: "margin: 0;", "Proton Mail Bridge" }
+                    if let Some(st) = status() {
+                        if st.mode == "imap" {
+                            span { class: "badge badge-muted", "direct imap" }
+                        } else if !st.reachable {
+                            span { class: "badge badge-err", "unreachable" }
+                        } else if st.authenticated && st.imap_ready {
+                            span { class: "badge badge-ok", "connected" }
+                        } else if st.authenticated {
+                            span { class: "badge badge-warn", "starting imap" }
+                        } else {
+                            span { class: "badge badge-warn", "not authenticated" }
+                        }
+                    }
+                }
+                div { class: "row",
+                    button {
+                        class: "btn",
+                        disabled: loading(),
+                        onclick: move |_| {
+                            notice.set(None);
+                            local_reload.set(local_reload() + 1);
+                        },
+                        if loading() { "Testing..." } else { "Test Connection" }
+                    }
+                    if let Some(st) = status() {
+                        if st.mode == "sidecar" && st.authenticated {
+                            button {
+                                class: "btn btn-danger",
+                                onclick: move |_| {
+                                    notice.set(None);
+                                    error.set(None);
+                                    spawn(async move {
+                                        match api::proton_logout().await {
+                                            Ok(st) => {
+                                                notice.set(Some("Bridge disconnected.".to_string()));
+                                                status.set(Some(st));
+                                            }
+                                            Err(err) => error.set(Some(err)),
+                                        }
+                                    });
+                                },
+                                "Disconnect"
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(msg) = notice() {
+                div { class: "banner banner-ok", "{msg}" }
+            }
+            if let Some(err) = error() {
+                div { class: "banner banner-err", "{err}" }
+            }
+
+            if let Some(st) = status() {
+                if let Some(account) = &st.account {
+                    div { class: "muted mono", "Account: {account}" }
+                }
+                if let Some(st_err) = &st.error {
+                    div { class: "banner banner-err", style: "margin-top: 0.5rem;", "{st_err}" }
+                }
+
+                if st.mode == "sidecar" && st.reachable && !st.authenticated {
+                    p { class: "muted", style: "margin-top: 0.5rem;",
+                        "Sign in once to connect Proton Mail Bridge. Credentials are passed directly to your local sidecar in memory and are never stored by Caviar."
+                    }
+                    form { onsubmit: on_auth_submit,
+                        div { class: "row", style: "margin-bottom: 0.65rem;",
+                            input {
+                                class: "input",
+                                style: "max-width: 260px;",
+                                r#type: "email",
+                                placeholder: "Proton email",
+                                value: "{email}",
+                                oninput: move |e| email.set(e.value()),
+                            }
+                            input {
+                                class: "input",
+                                style: "max-width: 220px;",
+                                r#type: "password",
+                                placeholder: "Proton password",
+                                value: "{password}",
+                                oninput: move |e| password.set(e.value()),
+                            }
+                            input {
+                                class: "input",
+                                style: "max-width: 150px;",
+                                placeholder: "2FA code (optional)",
+                                value: "{totp}",
+                                oninput: move |e| totp.set(e.value()),
+                            }
+                            input {
+                                class: "input",
+                                style: "max-width: 220px;",
+                                r#type: "password",
+                                placeholder: "Mailbox password (optional)",
+                                value: "{mailbox_password}",
+                                oninput: move |e| mailbox_password.set(e.value()),
+                            }
+                        }
+                        button {
+                            class: "btn btn-primary",
+                            r#type: "submit",
+                            disabled: submitting(),
+                            if submitting() { "Connecting..." } else { "Authenticate Bridge" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn TriggersPanel(refresh_nonce: u64) -> Element {
     let mut triggers = use_signal(Vec::<TriggerSummary>::new);
     let mut notice = use_signal(|| None::<String>);
@@ -544,6 +727,7 @@ fn TriggersPanel(refresh_nonce: u64) -> Element {
     });
 
     rsx! {
+        ProtonBridgeCard { refresh_nonce }
         div { class: "card",
             h3 { style: "margin-top: 0;", "Triggers" }
             if let Some(msg) = notice() {

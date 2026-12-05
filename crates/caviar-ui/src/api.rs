@@ -2,8 +2,9 @@
 
 use caviar_protocol::{
     ApiErrorResponse, ApiTokenSummary, AuthMeResponse, CreateTokenRequest, CreateTokenResponse,
-    HistoryListResponse, JobId, LoginRequest, QueueJobSummary, TriggerRunResponse, TriggerSummary,
-    WorkspaceFileContentResponse, WorkspaceFilesResponse,
+    HistoryListResponse, JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus,
+    QueueJobSummary, TriggerRunResponse, TriggerSummary, WorkspaceFileContentResponse,
+    WorkspaceFilesResponse,
 };
 use gloo_net::http::{Request, Response};
 use serde::Serialize;
@@ -101,6 +102,25 @@ pub async fn list_triggers() -> Result<Vec<TriggerSummary>, String> {
 /// Manually runs a trigger immediately.
 pub async fn run_trigger(trigger_id: &str) -> Result<TriggerRunResponse, String> {
     let resp = Request::post(&format!("{API_BASE}/triggers/{trigger_id}/run"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+/// Checks Proton Mail Bridge sidecar / integration connection status.
+pub async fn proton_status() -> Result<ProtonBridgeStatus, String> {
+    get_json(&format!("{API_BASE}/integrations/protonmail/status")).await
+}
+
+/// Authenticates the Proton Mail Bridge sidecar with ephemeral credentials (never stored).
+pub async fn proton_auth(req: &ProtonAuthRequest) -> Result<ProtonBridgeStatus, String> {
+    post_json(&format!("{API_BASE}/integrations/protonmail/auth"), req).await
+}
+
+/// Logs out the Proton Mail Bridge sidecar session.
+pub async fn proton_logout() -> Result<ProtonBridgeStatus, String> {
+    let resp = Request::post(&format!("{API_BASE}/integrations/protonmail/logout"))
         .send()
         .await
         .map_err(|e| e.to_string())?;

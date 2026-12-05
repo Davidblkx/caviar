@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use caviar_core::{TriggerScheduler, WorkspaceManager};
+use caviar_nodes::ProtonSidecarClient;
 use caviar_storage::SqliteStore;
 use tokio::sync::Notify;
 use tower_http::services::{ServeDir, ServeFile};
@@ -24,6 +25,7 @@ pub struct AppState {
     pub scheduler: Arc<TriggerScheduler>,
     pub enqueue_notify: Arc<Notify>,
     pub auth: Arc<AuthService>,
+    pub proton_sidecar: Option<ProtonSidecarClient>,
 }
 
 /// Builds the complete Axum router with `/api/v1/*` routes and optional static SPA hosting.

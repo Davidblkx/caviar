@@ -9,6 +9,10 @@ use std::time::Duration;
 use async_imap::Client;
 use async_trait::async_trait;
 use caviar_core::{Trigger, TriggerContext, TriggerError, TriggerKind, TriggerReport};
+use caviar_protocol::{
+    ApiErrorResponse, ProtonAuthRequest, ProtonBridgeStatus, ProtonSearchRequest,
+    ProtonSearchResponse,
+};
 use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::TryStreamExt;
 use mail_parser::MessageParser;
@@ -55,12 +59,24 @@ impl<'de> Deserialize<'de> for ImapTlsMode {
     }
 }
 
-/// Configuration for [`ProtonMailImapTrigger`], deserialized from `triggers.protonmail_imap`
-/// with credentials loaded from `CAVIAR_IMAP_USERNAME` / `CAVIAR_IMAP_PASSWORD`.
+/// Optional shared internal header name sent to `caviar-proton-sidecar`.
+pub const SIDECAR_TOKEN_HEADER: &str = "x-sidecar-token";
+
+/// Configuration for [`ProtonMailImapTrigger`], deserialized from `triggers.protonmail_imap`.
+///
+/// When `sidecar_url` is set (e.g. `http://protonmail-bridge:8090`), the trigger uses plain
+/// HTTP against `caviar-proton-sidecar` and requires zero IMAP credentials in Caviar.
+/// Otherwise it connects directly over IMAP using `host`/`port` and `CAVIAR_IMAP_*` secrets.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProtonMailImapConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// Base URL of the `caviar-proton-sidecar` HTTP API (e.g. `http://protonmail-bridge:8090`).
+    #[serde(default)]
+    pub sidecar_url: String,
+    /// Optional shared internal secret sent via `X-Sidecar-Token`.
+    #[serde(default)]
+    pub sidecar_token: Option<String>,
     #[serde(default = "default_host")]
     pub host: String,
     #[serde(default = "default_port")]
@@ -95,6 +111,11 @@ impl std::fmt::Debug for ProtonMailImapConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProtonMailImapConfig")
             .field("enabled", &self.enabled)
+            .field("sidecar_url", &self.sidecar_url)
+            .field(
+                "sidecar_token",
+                &self.sidecar_token.as_ref().map(|_| "<redacted>"),
+            )
             .field("host", &self.host)
             .field("port", &self.port)
             .field("tls_mode", &self.tls_mode)
@@ -116,6 +137,8 @@ impl Default for ProtonMailImapConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            sidecar_url: String::new(),
+            sidecar_token: None,
             host: default_host(),
             port: default_port(),
             tls_mode: ImapTlsMode::Starttls,
@@ -422,24 +445,257 @@ impl ServerCertVerifier for AcceptSelfSignedBridgeCert {
     }
 }
 
-/// Trigger that polls Proton Mail Bridge over IMAP and enqueues jobs with PDF attachments.
+/// Errors produced by [`ProtonSidecarClient`].
+#[derive(Debug, Error)]
+pub enum SidecarClientError {
+    #[error("failed to reach Proton Bridge sidecar: {0}")]
+    Transport(#[from] reqwest::Error),
+
+    #[error("Proton Bridge sidecar returned HTTP {status}: {message}")]
+    HttpStatus { status: u16, message: String },
+}
+
+/// Plain HTTP client talking to `caviar-proton-sidecar`.
+#[derive(Debug, Clone)]
+pub struct ProtonSidecarClient {
+    base_url: String,
+    token: Option<String>,
+    http: reqwest::Client,
+}
+
+impl ProtonSidecarClient {
+    /// Creates a new sidecar client pointing at `base_url`.
+    #[must_use]
+    pub fn new(base_url: impl Into<String>, token: Option<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_default();
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            token: token.filter(|t| !t.trim().is_empty()),
+            http,
+        }
+    }
+
+    fn attach_token(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(tok) => req.header(SIDECAR_TOKEN_HEADER, tok),
+            None => req,
+        }
+    }
+
+    /// Queries `GET /status` on the sidecar.
+    pub async fn status(&self) -> Result<ProtonBridgeStatus, SidecarClientError> {
+        let url = format!("{}/status", self.base_url);
+        let resp = self.attach_token(self.http.get(url)).send().await?;
+        parse_sidecar_json(resp).await
+    }
+
+    /// Sends ephemeral credentials to `POST /auth` on the sidecar.
+    pub async fn authenticate(
+        &self,
+        payload: &ProtonAuthRequest,
+    ) -> Result<ProtonBridgeStatus, SidecarClientError> {
+        let url = format!("{}/auth", self.base_url);
+        let resp = self
+            .attach_token(self.http.post(url).json(payload))
+            .send()
+            .await?;
+        parse_sidecar_json(resp).await
+    }
+
+    /// Calls `POST /logout` on the sidecar.
+    pub async fn logout(&self) -> Result<ProtonBridgeStatus, SidecarClientError> {
+        let url = format!("{}/logout", self.base_url);
+        let resp = self.attach_token(self.http.post(url)).send().await?;
+        parse_sidecar_json(resp).await
+    }
+
+    /// Calls `POST /messages/search` to fetch lightweight email metadata without attachments.
+    pub async fn search_messages(
+        &self,
+        payload: &ProtonSearchRequest,
+    ) -> Result<ProtonSearchResponse, SidecarClientError> {
+        let url = format!("{}/messages/search", self.base_url);
+        let resp = self
+            .attach_token(self.http.post(url).json(payload))
+            .send()
+            .await?;
+        parse_sidecar_json(resp).await
+    }
+
+    /// Downloads raw binary attachment bytes via `GET /messages/{uid}/attachments/{index}`.
+    pub async fn download_attachment(
+        &self,
+        folder: &str,
+        uid: u32,
+        index: usize,
+    ) -> Result<Vec<u8>, SidecarClientError> {
+        let url = format!("{}/messages/{uid}/attachments/{index}", self.base_url);
+        let resp = self
+            .attach_token(self.http.get(url).query(&[("folder", folder)]))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(extract_sidecar_http_error(resp).await);
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+}
+
+async fn parse_sidecar_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<T, SidecarClientError> {
+    if !resp.status().is_success() {
+        return Err(extract_sidecar_http_error(resp).await);
+    }
+    Ok(resp.json::<T>().await?)
+}
+
+async fn extract_sidecar_http_error(resp: reqwest::Response) -> SidecarClientError {
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    let message = serde_json::from_str::<ApiErrorResponse>(&body)
+        .map(|e| e.error)
+        .unwrap_or_else(|_| {
+            if body.trim().is_empty() {
+                format!("HTTP {status}")
+            } else {
+                body
+            }
+        });
+    SidecarClientError::HttpStatus { status, message }
+}
+
+/// Trigger that polls Proton Mail Bridge (via HTTP sidecar or direct IMAP) and enqueues jobs.
 pub struct ProtonMailImapTrigger {
     config: ProtonMailImapConfig,
     fetcher: Arc<dyn ImapFetcher>,
+    sidecar: Option<ProtonSidecarClient>,
 }
 
 impl ProtonMailImapTrigger {
-    /// Builds a production [`ProtonMailImapTrigger`] backed by `async-imap`.
+    /// Builds a production [`ProtonMailImapTrigger`]: uses HTTP sidecar mode when
+    /// `config.sidecar_url` is set, otherwise falls back to direct `async-imap`.
     #[must_use]
     pub fn from_config(config: ProtonMailImapConfig) -> Self {
+        let sidecar = if config.sidecar_url.trim().is_empty() {
+            None
+        } else {
+            Some(ProtonSidecarClient::new(
+                config.sidecar_url.clone(),
+                config.sidecar_token.clone(),
+            ))
+        };
         let fetcher = Arc::new(AsyncImapFetcher::new(config.clone()));
-        Self { config, fetcher }
+        Self {
+            config,
+            fetcher,
+            sidecar,
+        }
     }
 
     /// Builds a [`ProtonMailImapTrigger`] with a custom [`ImapFetcher`] (useful for tests).
     #[must_use]
     pub fn with_fetcher(config: ProtonMailImapConfig, fetcher: Arc<dyn ImapFetcher>) -> Self {
-        Self { config, fetcher }
+        Self {
+            config,
+            fetcher,
+            sidecar: None,
+        }
+    }
+
+    async fn run_via_sidecar(
+        &self,
+        sidecar: &ProtonSidecarClient,
+        ctx: &TriggerContext,
+    ) -> Result<TriggerReport, TriggerError> {
+        let req = ProtonSearchRequest {
+            folder: self.config.folder.clone(),
+            lookback_hours: self.config.lookback_hours,
+            sender_filter: self.config.sender_filter.clone(),
+            subject_contains: self.config.subject_contains.clone(),
+            require_pdf: self.config.require_pdf,
+        };
+
+        let batch = sidecar
+            .search_messages(&req)
+            .await
+            .map_err(|err| TriggerError::Execution(err.to_string()))?;
+
+        let mut report = TriggerReport::default();
+        let mut max_uid: Option<u32> = None;
+
+        for msg in batch.messages {
+            max_uid = Some(max_uid.map_or(msg.uid, |prev| prev.max(msg.uid)));
+
+            // Deduplicate before downloading any attachment bytes!
+            if ctx.has_processed(&msg.message_id).await? {
+                report.events_skipped += 1;
+                continue;
+            }
+
+            let draft = ctx
+                .create_job(
+                    self.config.topic.clone(),
+                    Some(msg.message_id.clone()),
+                    json!({
+                        "sender": msg.from,
+                        "subject": msg.subject,
+                        "uid": msg.uid,
+                    }),
+                )
+                .await?;
+
+            let mut saved_attachments = Vec::with_capacity(msg.attachments.len());
+            for att in &msg.attachments {
+                let bytes = sidecar
+                    .download_attachment(&self.config.folder, msg.uid, att.index)
+                    .await
+                    .map_err(|err| TriggerError::Execution(err.to_string()))?;
+                draft.workspace().write_bytes(&att.filename, &bytes).await?;
+                saved_attachments.push(att.filename.clone());
+            }
+
+            let email_meta = EmailMetadata {
+                message_id: msg.message_id,
+                uid: msg.uid,
+                from: msg.from,
+                subject: msg.subject,
+                date: msg.date,
+                body_text: msg.body_text,
+                attachments: saved_attachments,
+            };
+            draft
+                .workspace()
+                .write_json(EMAIL_METADATA_FILE, &email_meta)
+                .await?;
+
+            match draft.commit().await? {
+                Some(job_id) => {
+                    tracing::info!(
+                        %job_id,
+                        uid = msg.uid,
+                        topic = %self.config.topic,
+                        "enqueued job from ProtonMail HTTP sidecar"
+                    );
+                    report.jobs_enqueued += 1;
+                }
+                None => report.events_skipped += 1,
+            }
+        }
+
+        if let Some(last_uid) = max_uid {
+            ctx.save_cursor(json!({
+                "uid_validity": batch.uid_validity,
+                "last_uid": last_uid,
+            }))
+            .await?;
+        }
+
+        Ok(report)
     }
 
     /// Builds the IMAP `UID SEARCH` query string from lookback and optional filters.
@@ -481,6 +737,10 @@ impl Trigger for ProtonMailImapTrigger {
     }
 
     async fn run(&self, ctx: &TriggerContext) -> Result<TriggerReport, TriggerError> {
+        if let Some(sidecar) = &self.sidecar {
+            return self.run_via_sidecar(sidecar, ctx).await;
+        }
+
         let query = self.build_search_query();
         let batch = self
             .fetcher

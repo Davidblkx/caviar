@@ -27,6 +27,7 @@ Environment variables prefixed with `CAVIAR_` map onto nested keys using double 
 | `CAVIAR_STORAGE__DATA_DIR` | `storage.data_dir` | `/data` |
 | `CAVIAR_WORKER__MAX_CONCURRENT_JOBS` | `worker.max_concurrent_jobs` | `4` |
 | `CAVIAR_TRIGGERS__PROTONMAIL_IMAP__ENABLED` | `triggers.protonmail_imap.enabled` | `true` |
+| `CAVIAR_TRIGGERS__PROTONMAIL_IMAP__SIDECAR_URL` | `triggers.protonmail_imap.sidecar_url` | `http://protonmail-bridge:8090` |
 | `CAVIAR_NODES__PDF_PARSER__PDFTOTEXT_BIN` | `nodes.pdf_parser.pdftotext_bin` | `/usr/bin/pdftotext` |
 
 ## Dynamic Trigger & Node Configuration
@@ -44,7 +45,8 @@ Trigger and node settings under `[triggers.<id>]` and `[nodes.<id>]` are retaine
 Keep secrets out of `config.toml` and pass them via environment variables (or a `chmod 600` `.env` file in Docker Compose):
 
 - `CAVIAR_PASSWORD` — Single-user login password (hashed in memory with Argon2id on startup; never persisted to `config.toml` or SQLite)
-- `CAVIAR_IMAP_USERNAME` / `CAVIAR_IMAP_PASSWORD` — Proton Mail Bridge generated IMAP credentials
+- `CAVIAR_SIDECAR_TOKEN` — Optional shared internal header secret (`X-Sidecar-Token`) between Caviar and `caviar-proton-sidecar`
 - `CAVIAR_TELEGRAM_BOT_TOKEN` / `CAVIAR_TELEGRAM_CHAT_ID` — Telegram Bot API credentials
+- `CAVIAR_IMAP_USERNAME` / `CAVIAR_IMAP_PASSWORD` — Only needed when running `protonmail_imap` in direct IMAP mode (e.g., local desktop GUI Bridge without the HTTP sidecar)
 
 See [deploy/config.example.toml](../deploy/config.example.toml) for a full annotated template.

@@ -13,11 +13,13 @@ use caviar_core::engine::now_epoch_ms;
 use caviar_core::{
     JobHistoryEntry, QueueJob, TriggerError, TriggerKind, WorkflowStore, WorkspaceError,
 };
+use caviar_nodes::SidecarClientError;
 use caviar_protocol::{
     ApiErrorResponse, ApiTokenSummary, AuthKind, AuthMeResponse, CreateTokenRequest,
     CreateTokenResponse, HealthResponse, HistoryEntrySummary, HistoryListResponse, HistoryStatus,
-    JobId, LoginRequest, QueueJobSummary, TriggerRunResponse, TriggerRunStatus, TriggerSummary,
-    WorkspaceFileContentResponse, WorkspaceFilesResponse,
+    JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus, QueueJobSummary,
+    TriggerRunResponse, TriggerRunStatus, TriggerSummary, WorkspaceFileContentResponse,
+    WorkspaceFilesResponse,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value as JsonValue};
@@ -42,6 +44,9 @@ pub fn router() -> Router<AppState> {
         .route("/tokens/{id}", delete(revoke_token))
         .route("/triggers", get(list_triggers))
         .route("/triggers/{id}/run", post(run_trigger))
+        .route("/integrations/protonmail/status", get(proton_status))
+        .route("/integrations/protonmail/auth", post(proton_auth))
+        .route("/integrations/protonmail/logout", post(proton_logout))
         .route("/queue", get(list_queue))
         .route("/queue/{id}", get(get_queue_job).delete(cancel_queue_job))
         .route("/queue/{id}/files", get(list_job_files))
@@ -298,6 +303,81 @@ async fn run_trigger(
             "trigger '{missing}' not found"
         ))),
         Err(err) => Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())),
+    }
+}
+
+async fn proton_status(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+) -> Json<ProtonBridgeStatus> {
+    let Some(sidecar) = &state.proton_sidecar else {
+        return Json(ProtonBridgeStatus {
+            configured: true,
+            mode: "imap".to_string(),
+            reachable: true,
+            authenticated: true,
+            account: None,
+            imap_ready: true,
+            error: None,
+        });
+    };
+
+    match sidecar.status().await {
+        Ok(status) => Json(status),
+        Err(err) => Json(ProtonBridgeStatus {
+            configured: true,
+            mode: "sidecar".to_string(),
+            reachable: false,
+            authenticated: false,
+            account: None,
+            imap_ready: false,
+            error: Some(err.to_string()),
+        }),
+    }
+}
+
+async fn proton_auth(
+    _session: SessionOnlyCaller,
+    State(state): State<AppState>,
+    Json(payload): Json<ProtonAuthRequest>,
+) -> Result<Json<ProtonBridgeStatus>, ApiError> {
+    let Some(sidecar) = &state.proton_sidecar else {
+        return Err(ApiError::bad_request(
+            "Proton Mail HTTP sidecar is not configured (set triggers.protonmail_imap.sidecar_url)",
+        ));
+    };
+
+    let status = sidecar
+        .authenticate(&payload)
+        .await
+        .map_err(map_sidecar_err)?;
+    Ok(Json(status))
+}
+
+async fn proton_logout(
+    _session: SessionOnlyCaller,
+    State(state): State<AppState>,
+) -> Result<Json<ProtonBridgeStatus>, ApiError> {
+    let Some(sidecar) = &state.proton_sidecar else {
+        return Err(ApiError::bad_request(
+            "Proton Mail HTTP sidecar is not configured",
+        ));
+    };
+
+    let status = sidecar.logout().await.map_err(map_sidecar_err)?;
+    Ok(Json(status))
+}
+
+fn map_sidecar_err(err: SidecarClientError) -> ApiError {
+    match err {
+        SidecarClientError::HttpStatus { status, message } => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            ApiError::new(code, message)
+        }
+        SidecarClientError::Transport(err) => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            format!("cannot reach Proton Mail Bridge sidecar: {err}"),
+        ),
     }
 }
 

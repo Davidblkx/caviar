@@ -1,8 +1,19 @@
-name: Release & Publish Docker Image
+name: Release Caviar Docker Image
 
 on:
   push:
     branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/caviar-protocol/**"
+      - "crates/caviar-core/**"
+      - "crates/caviar-storage/**"
+      - "crates/caviar-nodes/**"
+      - "crates/caviar-server/**"
+      - "crates/caviar-ui/**"
+      - "deploy/Dockerfile"
+      - ".github/workflows/release.yml"
     tags: ["v*"]
   workflow_dispatch:
 
@@ -16,7 +27,7 @@ env:
 
 jobs:
   build-and-push:
-    name: Build & Push to GHCR
+    name: Build & Push Caviar to GHCR
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -51,11 +62,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=caviar
+          cache-to: type=gha,mode=max,scope=caviar
 
   deploy-vps:
-    name: Deploy to VPS
+    name: Deploy Caviar to VPS
     needs: build-and-push
     if: vars.VPS_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest

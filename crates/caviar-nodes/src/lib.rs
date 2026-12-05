@@ -30,7 +30,8 @@ pub use pdf_parser::{
 };
 pub use protonmail_imap::{
     AsyncImapFetcher, EMAIL_METADATA_FILE, EmailMetadata, ImapError, ImapFetchBatch, ImapFetcher,
-    ImapTlsMode, ProtonMailImapConfig, ProtonMailImapTrigger, RawImapMessage,
+    ImapTlsMode, ProtonMailImapConfig, ProtonMailImapTrigger, ProtonSidecarClient, RawImapMessage,
+    SIDECAR_TOKEN_HEADER, SidecarClientError,
 };
 pub use telegram_sender::{
     TELEGRAM_RESULT_FILE, TelegramDeliveryResult, TelegramSenderConfig, TelegramSenderNode,
@@ -57,6 +58,7 @@ pub enum NodeBuildError {
 pub struct NodeSecrets {
     pub imap_username: Option<String>,
     pub imap_password: Option<String>,
+    pub sidecar_token: Option<String>,
     pub telegram_bot_token: Option<String>,
     pub telegram_chat_id: Option<String>,
 }
@@ -68,6 +70,7 @@ impl NodeSecrets {
         Self {
             imap_username: non_empty_env("CAVIAR_IMAP_USERNAME"),
             imap_password: non_empty_env("CAVIAR_IMAP_PASSWORD"),
+            sidecar_token: non_empty_env("CAVIAR_SIDECAR_TOKEN"),
             telegram_bot_token: non_empty_env("CAVIAR_TELEGRAM_BOT_TOKEN"),
             telegram_chat_id: non_empty_env("CAVIAR_TELEGRAM_CHAT_ID"),
         }
@@ -91,6 +94,9 @@ pub fn load_protonmail_config(
     }
     if let Some(pass) = &secrets.imap_password {
         cfg.password = pass.clone();
+    }
+    if let Some(tok) = &secrets.sidecar_token {
+        cfg.sidecar_token = Some(tok.clone());
     }
     Ok(cfg)
 }

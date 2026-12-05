@@ -22,6 +22,9 @@ shutdown_timeout_secs = 15
 
 [triggers.protonmail_imap]
 enabled = false
+# Set sidecar_url to use the Proton Mail Bridge HTTP sidecar (zero IMAP secrets in Caviar).
+# Leave empty to connect directly via IMAP (e.g. local desktop Proton Mail Bridge).
+sidecar_url = ""
 host = "protonmail-bridge"
 port = 1143
 tls_mode = "starttls"
