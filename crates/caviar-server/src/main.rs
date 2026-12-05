@@ -6,7 +6,12 @@ use std::sync::Arc;
 
 use axum::routing::get;
 use axum::{Json, Router};
-use caviar_core::{ConfigManager, WorkflowEngine, WorkflowRegistry, WorkspaceManager};
+use caviar_core::{
+    ConfigManager, TriggerScheduler, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
+};
+use caviar_nodes::{
+    NodeSecrets, ProtonMailImapTrigger, build_ev_invoice_workflow, load_protonmail_config,
+};
 use caviar_protocol::HealthResponse;
 use caviar_storage::SqliteStore;
 use tokio_util::sync::CancellationToken;
@@ -24,10 +29,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let store = Arc::new(SqliteStore::connect(&config.storage.database_path()).await?);
     let workspaces = Arc::new(WorkspaceManager::new(config.storage.workspace_root()));
-    let registry = Arc::new(WorkflowRegistry::new());
-    let engine = WorkflowEngine::new(store, registry, workspaces, config.worker.clone());
+
+    let secrets = NodeSecrets::from_env();
+    let mut registry = WorkflowRegistry::new();
+    let ev_workflow = build_ev_invoice_workflow(&config, &secrets)?;
+    registry.register(ev_workflow)?;
+    let registry = Arc::new(registry);
+
+    let engine = WorkflowEngine::new(
+        store.clone(),
+        registry.clone(),
+        workspaces.clone(),
+        config.worker.clone(),
+    );
+
+    let proton_cfg = load_protonmail_config(&config, &secrets)?;
+    let mut scheduler = TriggerScheduler::new(store, registry, workspaces, engine.enqueue_notify());
+    scheduler.register(Arc::new(ProtonMailImapTrigger::from_config(proton_cfg)));
+    let scheduler = Arc::new(scheduler);
 
     let shutdown = CancellationToken::new();
+    let trigger_handles = scheduler.spawn_all(shutdown.clone());
+
     let worker_cancel = shutdown.clone();
     let worker_handle = tokio::spawn(async move {
         if let Err(err) = engine.run_worker(worker_cancel).await {
@@ -45,6 +68,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     shutdown.cancel();
+    for handle in trigger_handles {
+        let _ = handle.await;
+    }
     let _ = worker_handle.await;
 
     Ok(())

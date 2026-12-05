@@ -207,10 +207,13 @@ pub fn default_config_value() -> Value {
                 enabled: false,
                 host: "protonmail-bridge",
                 port: 1143,
+                tls_mode: "starttls",
+                accept_invalid_certs: true,
                 folder: "INBOX",
                 poll_interval_secs: 3600,
                 lookback_hours: 24,
                 sender_filter: "",
+                subject_contains: "",
                 topic: "ev_charging_invoice"
             }
         },
@@ -220,10 +223,13 @@ pub fn default_config_value() -> Value {
             },
             ev_invoice_extractor: value_map! {
                 amount_regex: r"(?i)total[^\d]*(\d+[.,]\d{2})",
+                kwh_regex: r"(?i)(\d+[.,]\d{1,3})\s*kWh",
+                date_regex: r"(\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{2}[/-]\d{4})",
                 currency: "EUR"
             },
             telegram_sender: value_map! {
-                api_base_url: "https://api.telegram.org"
+                api_base_url: "https://api.telegram.org",
+                timeout_secs: 15
             }
         }
     }
