@@ -19,6 +19,7 @@ Self-hosted personal assistant and durable workflow runner written in Rust (Toki
 
 - [Local Development Setup](docs/setup.md)
 - [Configuration Guide](docs/configuration.md)
+- [VPS & Docker Deployment](docs/deployment.md)
 - [Triggers & Nodes Reference](docs/nodes/README.md)
 
 ## Quickstart
