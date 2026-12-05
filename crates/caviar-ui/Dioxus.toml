@@ -1,0 +1,9 @@
+[application]
+name = "caviar-ui"
+
+[web.app]
+title = "Caviar"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src"]

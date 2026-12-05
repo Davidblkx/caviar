@@ -1,0 +1,15 @@
+/target
+/dist
+/data
+**/*.rs.bk
+*.pdb
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+config.toml
+.DS_Store
+.idea/
+.vscode/

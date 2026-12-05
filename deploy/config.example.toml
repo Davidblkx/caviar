@@ -1,0 +1,39 @@
+# Example Caviar configuration (loaded via bakunin_config).
+# Copy to config.toml (or /data/config.toml in Docker) and override secrets via
+# environment variables with the CAVIAR_ prefix.
+
+[server]
+host = "0.0.0.0"
+port = 8080
+log_level = "info"
+
+[storage]
+data_dir = "./data"
+database_file = "caviar.db"
+workspace_dir = "workspace"
+
+[worker]
+max_concurrent_jobs = 2
+poll_interval_secs = 5
+default_max_attempts = 5
+shutdown_timeout_secs = 15
+
+[triggers.protonmail_imap]
+enabled = false
+host = "protonmail-bridge"
+port = 1143
+folder = "INBOX"
+poll_interval_secs = 3600
+lookback_hours = 24
+sender_filter = ""
+topic = "ev_charging_invoice"
+
+[nodes.pdf_parser]
+pdftotext_bin = "pdftotext"
+
+[nodes.ev_invoice_extractor]
+amount_regex = '(?i)total[^\d]*(\d+[.,]\d{2})'
+currency = "EUR"
+
+[nodes.telegram_sender]
+api_base_url = "https://api.telegram.org"
