@@ -410,6 +410,159 @@ pub struct ProtonSearchResponse {
     pub messages: Vec<ProtonMessageSummary>,
 }
 
+/// UI input type hint for a schema-driven node or trigger configuration field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigFieldType {
+    String,
+    Multiline,
+    Integer,
+    Boolean,
+    Json,
+}
+
+/// Schema description for one configurable field on a trigger or node type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigFieldSchema {
+    pub key: String,
+    pub label: String,
+    pub field_type: ConfigFieldType,
+    pub required: bool,
+    pub supports_templates: bool,
+    pub description: String,
+    #[serde(default)]
+    pub default_value: Option<JsonValue>,
+}
+
+/// Documentation of one JSON output field emitted by a trigger or node type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputFieldSchema {
+    pub key: String,
+    pub description: String,
+}
+
+/// Static catalog metadata describing a registered node type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeTypeDescriptor {
+    pub type_id: String,
+    pub display_name: String,
+    pub description: String,
+    pub config_schema: Vec<ConfigFieldSchema>,
+    pub outputs_schema: Vec<OutputFieldSchema>,
+}
+
+/// Static catalog metadata describing a registered trigger type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TriggerTypeDescriptor {
+    pub type_id: String,
+    pub display_name: String,
+    pub description: String,
+    pub supports_schedule: bool,
+    pub config_schema: Vec<ConfigFieldSchema>,
+    pub outputs_schema: Vec<OutputFieldSchema>,
+}
+
+/// Response returned by `GET /api/v1/catalog`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CatalogResponse {
+    pub trigger_types: Vec<TriggerTypeDescriptor>,
+    pub node_types: Vec<NodeTypeDescriptor>,
+}
+
+/// Per-step retry policy stored inside a workflow definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRetryPolicy {
+    pub max_attempts: u32,
+    pub base_delay_secs: u64,
+    pub max_delay_secs: u64,
+}
+
+impl Default for StepRetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            base_delay_secs: 30,
+            max_delay_secs: 3600,
+        }
+    }
+}
+
+/// Trigger configuration embedded directly in a dynamic workflow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowTriggerDef {
+    pub trigger_type: String,
+    #[serde(default)]
+    pub schedule_secs: Option<u64>,
+    #[serde(default = "default_empty_object")]
+    pub config: JsonValue,
+}
+
+/// Single ordered processing step inside a dynamic workflow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowStepDef {
+    pub id: String,
+    pub node_type: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_empty_object")]
+    pub config: JsonValue,
+    #[serde(default)]
+    pub retry_policy: Option<StepRetryPolicy>,
+    #[serde(default)]
+    pub when: Option<String>,
+}
+
+/// Complete DB-stored workflow definition (owns its trigger + ordered steps).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowDefinition {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub version: u32,
+    pub trigger: WorkflowTriggerDef,
+    pub steps: Vec<WorkflowStepDef>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Workflow summary including latest trigger run status for dashboard listing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowSummary {
+    pub workflow: WorkflowDefinition,
+    pub last_run_at_ms: Option<i64>,
+    pub last_status: TriggerRunStatus,
+    pub last_error: Option<String>,
+    pub cursor: JsonValue,
+}
+
+/// Payload for `POST /api/v1/workflows` and `PUT /api/v1/workflows/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpsertWorkflowRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub trigger: WorkflowTriggerDef,
+    pub steps: Vec<WorkflowStepDef>,
+}
+
+/// Response returned by `POST /api/v1/workflows/{id}/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRunResponse {
+    pub workflow_id: String,
+    pub jobs_enqueued: usize,
+    pub events_skipped: usize,
+}
+
+fn default_empty_object() -> JsonValue {
+    JsonValue::Object(serde_json::Map::new())
+}
+
+const fn default_true() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

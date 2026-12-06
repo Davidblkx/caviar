@@ -384,7 +384,7 @@ impl WorkflowEngine {
         let finished_at_ms = now_epoch_ms();
 
         let (outcome_label, trace_error) = match &outcome {
-            NodeOutcome::Continue => ("continue", None),
+            NodeOutcome::Continue | NodeOutcome::ContinueWithOutput { .. } => ("continue", None),
             NodeOutcome::Retry { reason, .. } => ("retry", Some(reason.clone())),
             NodeOutcome::FailPermanent { reason } => ("fail_permanent", Some(reason.clone())),
             NodeOutcome::Complete { .. } => ("complete", None),
@@ -402,7 +402,7 @@ impl WorkflowEngine {
         });
 
         match outcome {
-            NodeOutcome::Continue => {
+            NodeOutcome::Continue | NodeOutcome::ContinueWithOutput { .. } => {
                 let next_index = job.step_index + 1;
                 if let Some(next_step) = workflow.steps.get(next_index) {
                     self.store

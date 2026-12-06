@@ -72,8 +72,10 @@ impl NodeContext {
 /// Outcome returned by a node execution.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeOutcome {
-    /// Node succeeded; advance to the next step (or complete if this is the final step).
+    /// Node succeeded without structured JSON output; advance to next step.
     Continue,
+    /// Node succeeded and produced structured JSON output (persisted to `steps/<id>.json`).
+    ContinueWithOutput { output: JsonValue },
     /// Transient failure; remain on the current step and retry after backoff or `after`.
     Retry {
         reason: String,
