@@ -284,6 +284,35 @@ fn send_line(writer: &mut dyn Write, line: &str) -> Result<(), BridgeError> {
         .map_err(|e| BridgeError::Process(format!("pty write failed: {e}")))
 }
 
+/// Sends a command at the `ishell` `>>>` prompt and drains the echoed command line
+/// (including `ishell`'s per-character `>>> ` redraws) up to the first `\n` after it.
+/// Any bytes received *after* that newline are returned so subsequent reads never lose data.
+fn send_shell_command(
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+    cmd: &str,
+) -> Result<String, BridgeError> {
+    send_line(writer, cmd)?;
+    let mut buf = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut chunk = [0u8; 2048];
+
+    loop {
+        if let Some(nl) = buf.find('\n') {
+            return Ok(buf[nl + 1..].to_string());
+        }
+        if Instant::now() >= deadline {
+            return Ok(buf);
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(buf),
+            Ok(n) => buf.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(BridgeError::Process(format!("pty read failed: {err}"))),
+        }
+    }
+}
+
 fn run_cli_info(bridge_bin: &str) -> Result<String, BridgeError> {
     let BridgePtySession {
         mut reader,
@@ -291,12 +320,16 @@ fn run_cli_info(bridge_bin: &str) -> Result<String, BridgeError> {
         mut child,
     } = spawn_bridge_cli_pty(bridge_bin)?;
     let mut buf = String::new();
-    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(10))?;
+    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(15))?;
 
-    buf.clear();
-    send_line(&mut *writer, "info")?;
-    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(10))?;
-    let captured = strip_ansi(&buf);
+    let mut out = send_shell_command(&mut *reader, &mut *writer, "info")?;
+    let _ = read_until_any(
+        &mut *reader,
+        &mut out,
+        &[">>>", "no active accounts"],
+        Duration::from_secs(15),
+    )?;
+    let captured = strip_ansi(&out);
 
     let _ = send_line(&mut *writer, "exit");
     let _ = child.kill();
@@ -311,9 +344,24 @@ fn run_cli_logout(bridge_bin: &str) -> Result<(), BridgeError> {
         mut child,
     } = spawn_bridge_cli_pty(bridge_bin)?;
     let mut buf = String::new();
-    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(10))?;
-    let _ = send_line(&mut *writer, "logout 0");
-    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(10))?;
+    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(15))?;
+
+    let mut out = send_shell_command(&mut *reader, &mut *writer, "logout 0")?;
+    let matched = read_until_any(
+        &mut *reader,
+        &mut out,
+        &["are you sure", ">>>"],
+        Duration::from_secs(15),
+    )?;
+    if matched == Some(0) {
+        let mut confirm_out = send_shell_command(&mut *reader, &mut *writer, "yes")?;
+        let _ = read_until_any(
+            &mut *reader,
+            &mut confirm_out,
+            &[">>>"],
+            Duration::from_secs(15),
+        )?;
+    }
     let _ = send_line(&mut *writer, "exit");
     let _ = child.kill();
     let _ = child.wait();
@@ -339,24 +387,22 @@ fn run_cli_login(
         ));
     }
 
-    buf.clear();
-    send_line(&mut *writer, "login")?;
+    let mut buf = send_shell_command(&mut *reader, &mut *writer, "login")?;
     let matched = read_until_any(
         &mut *reader,
         &mut buf,
-        &["username:", "already logged in", ">>>"],
+        &["username:", "already logged in"],
         Duration::from_secs(15),
     )?;
     if matched != Some(0) {
         let _ = send_line(&mut *writer, "exit");
         let _ = child.kill();
         return Err(BridgeError::AuthFailed(
-            "unexpected prompt after 'login' command".to_string(),
+            "did not receive Username prompt from proton-bridge".to_string(),
         ));
     }
 
-    buf.clear();
-    send_line(&mut *writer, req.email.trim())?;
+    let mut buf = send_shell_command(&mut *reader, &mut *writer, req.email.trim())?;
     let matched = read_until_any(
         &mut *reader,
         &mut buf,
@@ -366,15 +412,15 @@ fn run_cli_login(
     if matched.is_none() {
         let _ = child.kill();
         return Err(BridgeError::AuthFailed(
-            "did not receive password prompt from proton-bridge".to_string(),
+            "did not receive Password prompt from proton-bridge".to_string(),
         ));
     }
 
-    buf.clear();
+    // `Password:` disables echo in ishell, so send directly and inspect post-auth output.
+    let mut buf = String::new();
     send_line(&mut *writer, &req.password)?;
 
-    // Handle optional 2FA, optional mailbox password, success, or auth failure
-    for _ in 0..4 {
+    for _ in 0..5 {
         let state = read_until_any(
             &mut *reader,
             &mut buf,
@@ -383,11 +429,12 @@ fn run_cli_login(
                 "mailbox password:",
                 "was added successfully",
                 "incorrect",
-                "failed",
                 "invalid",
+                "failed",
+                "wrong",
                 ">>>",
             ],
-            Duration::from_secs(30),
+            Duration::from_secs(45),
         )?;
 
         match state {
@@ -399,8 +446,7 @@ fn run_cli_login(
                         "2FA code is required for this Proton account".to_string(),
                     ));
                 };
-                buf.clear();
-                send_line(&mut *writer, totp)?;
+                buf = send_shell_command(&mut *reader, &mut *writer, totp)?;
             }
             Some(1) => {
                 let Some(mb_pw) = req.mailbox_password.as_deref().filter(|s| !s.is_empty()) else {
@@ -409,20 +455,20 @@ fn run_cli_login(
                         "mailbox password is required for two-password Proton accounts".to_string(),
                     ));
                 };
-                buf.clear();
+                buf = String::new();
                 send_line(&mut *writer, mb_pw)?;
             }
             Some(2) => {
                 let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(15))?;
                 break;
             }
-            Some(3..=5) => {
+            Some(3..=6) => {
                 let _ = child.kill();
                 return Err(BridgeError::AuthFailed(
                     "invalid Proton credentials or 2FA code".to_string(),
                 ));
             }
-            Some(6) => break,
+            Some(7) => break,
             None => {
                 let _ = child.kill();
                 return Err(BridgeError::AuthFailed(
@@ -433,10 +479,14 @@ fn run_cli_login(
         }
     }
 
-    buf.clear();
-    send_line(&mut *writer, "info")?;
-    let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(15))?;
-    let info_output = strip_ansi(&buf);
+    let mut info_buf = send_shell_command(&mut *reader, &mut *writer, "info")?;
+    let _ = read_until_any(
+        &mut *reader,
+        &mut info_buf,
+        &[">>>", "no active accounts"],
+        Duration::from_secs(15),
+    )?;
+    let info_output = strip_ansi(&info_buf);
 
     let _ = send_line(&mut *writer, "exit");
     let _ = child.kill();
