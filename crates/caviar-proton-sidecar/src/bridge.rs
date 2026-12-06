@@ -340,41 +340,64 @@ fn send_shell_command(
     }
 }
 
-fn is_locked_info_output(clean: &str) -> bool {
-    let lower = clean.to_ascii_lowercase();
-    lower.contains("currently locked") || lower.contains("please wait")
-}
-
-/// Runs `info` inside an active `proton-bridge --cli` PTY session, retrying while
-/// Proton Bridge is still asynchronously unlocking a persisted user from `vault.enc`.
+/// Runs `info` inside an active `proton-bridge --cli` PTY session, matching on
+/// semantic `info` output (`Security:`, `currently locked`, `no active accounts`)
+/// instead of `>>>` so async `Sync (...)` log lines and `ishell` prompt redraws
+/// can never prematurely truncate the response.
 fn query_cli_info_until_unlocked(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
 ) -> Result<String, BridgeError> {
     let mut last_captured = String::new();
-    for attempt in 0..20 {
+    let mut empty_attempts = 0u32;
+
+    for attempt in 0..15 {
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_secs(2));
         }
         let mut out = send_shell_command(reader, writer, "info")?;
-        let _ = read_until_any(
+        let matched = read_until_any(
             reader,
             &mut out,
-            &[">>>", "no active accounts"],
-            Duration::from_secs(15),
+            &[
+                "security:",
+                "no active accounts",
+                "no accounts",
+                "please add an account",
+                "currently locked",
+                "please wait",
+            ],
+            Duration::from_secs(4),
         )?;
         let captured = strip_ansi(&out);
         if parse_bridge_info_output(&captured).is_some() {
             return Ok(captured);
         }
+        let lower = captured.to_ascii_lowercase();
         last_captured = captured;
-        if !is_locked_info_output(&last_captured) {
-            break;
+
+        match matched {
+            Some(1..=3) => break, // Definitely no accounts configured.
+            Some(4 | 5) => {
+                tracing::debug!(
+                    attempt = attempt + 1,
+                    "proton-bridge account still unlocking; retrying 'info'"
+                );
+            }
+            _ => {
+                if lower.contains("sync") || lower.contains("configuration for") {
+                    tracing::debug!(
+                        attempt = attempt + 1,
+                        "proton-bridge emitted sync/partial output during 'info'; retrying"
+                    );
+                } else {
+                    empty_attempts += 1;
+                    if empty_attempts >= 2 {
+                        break;
+                    }
+                }
+            }
         }
-        tracing::debug!(
-            attempt = attempt + 1,
-            "proton-bridge account still unlocking; retrying 'info'"
-        );
     }
     Ok(last_captured)
 }
@@ -628,9 +651,5 @@ mod tests {
     fn returns_none_when_no_account_configured() {
         let empty = "No active accounts found.\n>>> ";
         assert!(parse_bridge_info_output(empty).is_none());
-        assert!(!is_locked_info_output(empty));
-        assert!(is_locked_info_output(
-            "User example is currently locked. Please wait and try again."
-        ));
     }
 }
