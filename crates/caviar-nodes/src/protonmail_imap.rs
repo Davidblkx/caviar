@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use async_imap::Client;
 use async_trait::async_trait;
-use caviar_core::{Trigger, TriggerContext, TriggerError, TriggerKind, TriggerReport};
+use caviar_core::{
+    Trigger, TriggerContext, TriggerError, TriggerHandler, TriggerKind, TriggerReport,
+};
 use caviar_protocol::{
-    ApiErrorResponse, ProtonAuthRequest, ProtonBridgeStatus, ProtonSearchRequest,
-    ProtonSearchResponse,
+    ApiErrorResponse, ConfigFieldSchema, ConfigFieldType, OutputFieldSchema, ProtonAuthRequest,
+    ProtonBridgeStatus, ProtonSearchRequest, ProtonSearchResponse, TriggerTypeDescriptor,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::TryStreamExt;
@@ -576,6 +578,44 @@ pub struct ProtonMailImapTrigger {
     sidecar: Option<ProtonSidecarClient>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct ProtonMailTriggerParams {
+    #[serde(default = "default_folder")]
+    folder: String,
+    #[serde(default = "default_lookback_hours")]
+    lookback_hours: u64,
+    #[serde(default)]
+    sender_filter: String,
+    #[serde(default)]
+    subject_contains: String,
+    #[serde(default)]
+    require_pdf: bool,
+}
+
+impl Default for ProtonMailTriggerParams {
+    fn default() -> Self {
+        Self {
+            folder: default_folder(),
+            lookback_hours: default_lookback_hours(),
+            sender_filter: String::new(),
+            subject_contains: String::new(),
+            require_pdf: false,
+        }
+    }
+}
+
+impl From<&ProtonMailImapConfig> for ProtonMailTriggerParams {
+    fn from(cfg: &ProtonMailImapConfig) -> Self {
+        Self {
+            folder: cfg.folder.clone(),
+            lookback_hours: cfg.lookback_hours,
+            sender_filter: cfg.sender_filter.clone(),
+            subject_contains: cfg.subject_contains.clone(),
+            require_pdf: cfg.require_pdf,
+        }
+    }
+}
+
 impl ProtonMailImapTrigger {
     /// Builds a production [`ProtonMailImapTrigger`]: uses HTTP sidecar mode when
     /// `config.sidecar_url` is set, otherwise falls back to direct `async-imap`.
@@ -607,17 +647,29 @@ impl ProtonMailImapTrigger {
         }
     }
 
+    async fn run_with_params(
+        &self,
+        ctx: &TriggerContext,
+        params: &ProtonMailTriggerParams,
+    ) -> Result<TriggerReport, TriggerError> {
+        if let Some(sidecar) = &self.sidecar {
+            return self.run_via_sidecar(sidecar, ctx, params).await;
+        }
+        self.run_via_imap(ctx, params).await
+    }
+
     async fn run_via_sidecar(
         &self,
         sidecar: &ProtonSidecarClient,
         ctx: &TriggerContext,
+        params: &ProtonMailTriggerParams,
     ) -> Result<TriggerReport, TriggerError> {
         let req = ProtonSearchRequest {
-            folder: self.config.folder.clone(),
-            lookback_hours: self.config.lookback_hours,
-            sender_filter: self.config.sender_filter.clone(),
-            subject_contains: self.config.subject_contains.clone(),
-            require_pdf: self.config.require_pdf,
+            folder: params.folder.clone(),
+            lookback_hours: params.lookback_hours,
+            sender_filter: params.sender_filter.clone(),
+            subject_contains: params.subject_contains.clone(),
+            require_pdf: params.require_pdf,
         };
 
         let batch = sidecar
@@ -637,8 +689,12 @@ impl ProtonMailImapTrigger {
                 continue;
             }
 
-            let draft = ctx
-                .create_job(
+            let is_dynamic = ctx.workflow_id().is_some();
+            let draft = if is_dynamic {
+                ctx.create_job_for_workflow(Some(msg.message_id.clone()), json!({}))
+                    .await?
+            } else {
+                ctx.create_job(
                     self.config.topic.clone(),
                     Some(msg.message_id.clone()),
                     json!({
@@ -647,12 +703,13 @@ impl ProtonMailImapTrigger {
                         "uid": msg.uid,
                     }),
                 )
-                .await?;
+                .await?
+            };
 
             let mut saved_attachments = Vec::with_capacity(msg.attachments.len());
             for att in &msg.attachments {
                 let bytes = sidecar
-                    .download_attachment(&self.config.folder, msg.uid, att.index)
+                    .download_attachment(&params.folder, msg.uid, att.index)
                     .await
                     .map_err(|err| TriggerError::Execution(err.to_string()))?;
                 draft.workspace().write_bytes(&att.filename, &bytes).await?;
@@ -668,17 +725,23 @@ impl ProtonMailImapTrigger {
                 body_text: msg.body_text,
                 attachments: saved_attachments,
             };
-            draft
-                .workspace()
-                .write_json(EMAIL_METADATA_FILE, &email_meta)
-                .await?;
+            if is_dynamic {
+                let trigger_val = serde_json::to_value(&email_meta)
+                    .map_err(|err| TriggerError::Execution(err.to_string()))?;
+                draft.workspace().write_trigger_output(&trigger_val).await?;
+            } else {
+                draft
+                    .workspace()
+                    .write_json(EMAIL_METADATA_FILE, &email_meta)
+                    .await?;
+            }
 
             match draft.commit().await? {
                 Some(job_id) => {
                     tracing::info!(
                         %job_id,
                         uid = msg.uid,
-                        topic = %self.config.topic,
+                        trigger_id = ctx.trigger_id(),
                         "enqueued job from ProtonMail HTTP sidecar"
                     );
                     report.jobs_enqueued += 1;
@@ -698,53 +761,15 @@ impl ProtonMailImapTrigger {
         Ok(report)
     }
 
-    /// Builds the IMAP `UID SEARCH` query string from lookback and optional filters.
-    #[must_use]
-    pub fn build_search_query(&self) -> String {
-        let since = Utc::now()
-            - ChronoDuration::hours(i64::try_from(self.config.lookback_hours.max(1)).unwrap_or(24));
-        let since_str = since.format("%d-%b-%Y").to_string();
-
-        let mut parts = vec![format!("SINCE {since_str}")];
-        if !self.config.sender_filter.trim().is_empty() {
-            let escaped = escape_imap_quoted(self.config.sender_filter.trim());
-            parts.push(format!("FROM \"{escaped}\""));
-        }
-        if !self.config.subject_contains.trim().is_empty() {
-            let escaped = escape_imap_quoted(self.config.subject_contains.trim());
-            parts.push(format!("SUBJECT \"{escaped}\""));
-        }
-        parts.join(" ")
-    }
-}
-
-fn escape_imap_quoted(input: &str) -> String {
-    input.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-#[async_trait]
-impl Trigger for ProtonMailImapTrigger {
-    fn id(&self) -> &str {
-        TRIGGER_ID
-    }
-
-    fn kind(&self) -> TriggerKind {
-        if self.config.enabled {
-            TriggerKind::Interval(Duration::from_secs(self.config.poll_interval_secs.max(60)))
-        } else {
-            TriggerKind::ManualOnly
-        }
-    }
-
-    async fn run(&self, ctx: &TriggerContext) -> Result<TriggerReport, TriggerError> {
-        if let Some(sidecar) = &self.sidecar {
-            return self.run_via_sidecar(sidecar, ctx).await;
-        }
-
-        let query = self.build_search_query();
+    async fn run_via_imap(
+        &self,
+        ctx: &TriggerContext,
+        params: &ProtonMailTriggerParams,
+    ) -> Result<TriggerReport, TriggerError> {
+        let query = build_search_query_for(params);
         let batch = self
             .fetcher
-            .fetch_matching(&self.config.folder, &query)
+            .fetch_matching(&params.folder, &query)
             .await
             .map_err(|err| TriggerError::Execution(err.to_string()))?;
 
@@ -763,8 +788,8 @@ impl Trigger for ProtonMailImapTrigger {
             let from_text = format_from_header(&parsed);
             let subject = parsed.subject().unwrap_or_default().to_string();
 
-            if !matches_filter(&from_text, &self.config.sender_filter)
-                || !matches_filter(&subject, &self.config.subject_contains)
+            if !matches_filter(&from_text, &params.sender_filter)
+                || !matches_filter(&subject, &params.subject_contains)
             {
                 report.events_skipped += 1;
                 continue;
@@ -785,7 +810,7 @@ impl Trigger for ProtonMailImapTrigger {
             }
 
             let pdf_attachments = extract_pdf_attachments(&parsed);
-            if self.config.require_pdf && pdf_attachments.is_empty() {
+            if params.require_pdf && pdf_attachments.is_empty() {
                 tracing::debug!(
                     uid = raw_msg.uid,
                     subject = %subject,
@@ -815,22 +840,29 @@ impl Trigger for ProtonMailImapTrigger {
                 attachments: attachment_names,
             };
 
-            let draft = ctx
-                .create_job(
-                    self.config.topic.clone(),
-                    Some(external_id),
-                    json!({
-                        "sender": from_text,
-                        "subject": subject,
-                        "uid": raw_msg.uid,
-                    }),
-                )
-                .await?;
-
-            draft
-                .workspace()
-                .write_json(EMAIL_METADATA_FILE, &email_meta)
-                .await?;
+            let is_dynamic = ctx.workflow_id().is_some();
+            let draft = if is_dynamic {
+                let trigger_val = serde_json::to_value(&email_meta)
+                    .map_err(|err| TriggerError::Execution(err.to_string()))?;
+                ctx.create_job_for_workflow(Some(external_id), trigger_val)
+                    .await?
+            } else {
+                let d = ctx
+                    .create_job(
+                        self.config.topic.clone(),
+                        Some(external_id),
+                        json!({
+                            "sender": from_text,
+                            "subject": subject,
+                            "uid": raw_msg.uid,
+                        }),
+                    )
+                    .await?;
+                d.workspace()
+                    .write_json(EMAIL_METADATA_FILE, &email_meta)
+                    .await?;
+                d
+            };
 
             for (filename, bytes) in pdf_attachments {
                 draft.workspace().write_bytes(&filename, &bytes).await?;
@@ -841,7 +873,7 @@ impl Trigger for ProtonMailImapTrigger {
                     tracing::info!(
                         %job_id,
                         uid = raw_msg.uid,
-                        topic = %self.config.topic,
+                        trigger_id = ctx.trigger_id(),
                         "enqueued job from ProtonMail IMAP message"
                     );
                     report.jobs_enqueued += 1;
@@ -861,6 +893,161 @@ impl Trigger for ProtonMailImapTrigger {
         }
 
         Ok(report)
+    }
+
+    /// Builds the IMAP `UID SEARCH` query string from lookback and optional filters.
+    #[must_use]
+    pub fn build_search_query(&self) -> String {
+        build_search_query_for(&ProtonMailTriggerParams::from(&self.config))
+    }
+}
+
+fn build_search_query_for(params: &ProtonMailTriggerParams) -> String {
+    let since = Utc::now()
+        - ChronoDuration::hours(i64::try_from(params.lookback_hours.max(1)).unwrap_or(24));
+    let since_str = since.format("%d-%b-%Y").to_string();
+
+    let mut parts = vec![format!("SINCE {since_str}")];
+    if !params.sender_filter.trim().is_empty() {
+        let escaped = escape_imap_quoted(params.sender_filter.trim());
+        parts.push(format!("FROM \"{escaped}\""));
+    }
+    if !params.subject_contains.trim().is_empty() {
+        let escaped = escape_imap_quoted(params.subject_contains.trim());
+        parts.push(format!("SUBJECT \"{escaped}\""));
+    }
+    parts.join(" ")
+}
+
+fn escape_imap_quoted(input: &str) -> String {
+    input.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[async_trait]
+impl Trigger for ProtonMailImapTrigger {
+    fn id(&self) -> &str {
+        TRIGGER_ID
+    }
+
+    fn kind(&self) -> TriggerKind {
+        if self.config.enabled {
+            TriggerKind::Interval(Duration::from_secs(self.config.poll_interval_secs.max(60)))
+        } else {
+            TriggerKind::ManualOnly
+        }
+    }
+
+    async fn run(&self, ctx: &TriggerContext) -> Result<TriggerReport, TriggerError> {
+        let params = ProtonMailTriggerParams::from(&self.config);
+        self.run_with_params(ctx, &params).await
+    }
+}
+
+#[async_trait]
+impl TriggerHandler for ProtonMailImapTrigger {
+    fn descriptor(&self) -> TriggerTypeDescriptor {
+        TriggerTypeDescriptor {
+            type_id: TRIGGER_ID.to_string(),
+            display_name: "Proton Mail IMAP".to_string(),
+            description: "Polls Proton Mail Bridge (HTTP sidecar or direct IMAP) for matching emails and saves trigger.json + PDF attachments."
+                .to_string(),
+            supports_schedule: true,
+            config_schema: vec![
+                ConfigFieldSchema {
+                    key: "folder".to_string(),
+                    label: "Mailbox Folder".to_string(),
+                    field_type: ConfigFieldType::String,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!("INBOX")),
+                    description: "IMAP folder to poll (e.g. INBOX).".to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "lookback_hours".to_string(),
+                    label: "Lookback Hours".to_string(),
+                    field_type: ConfigFieldType::Integer,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!(24)),
+                    description: "How many hours back to search for messages.".to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "sender_filter".to_string(),
+                    label: "Sender Filter".to_string(),
+                    field_type: ConfigFieldType::String,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!("")),
+                    description: "Case-insensitive substring matched against the From header."
+                        .to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "subject_contains".to_string(),
+                    label: "Subject Contains".to_string(),
+                    field_type: ConfigFieldType::String,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!("")),
+                    description: "Case-insensitive substring matched against the Subject header."
+                        .to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "require_pdf".to_string(),
+                    label: "Require PDF Attachment".to_string(),
+                    field_type: ConfigFieldType::Boolean,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!(false)),
+                    description: "When checked, skip matching emails that do not include a PDF."
+                        .to_string(),
+                },
+            ],
+            outputs_schema: vec![
+                OutputFieldSchema {
+                    key: "message_id".to_string(),
+                    description: "Email Message-ID (or UID fallback).".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "uid".to_string(),
+                    description: "IMAP message UID.".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "from".to_string(),
+                    description: "Sender email address.".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "subject".to_string(),
+                    description: "Email subject line.".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "date".to_string(),
+                    description: "RFC 3339 timestamp string (or null).".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "body_text".to_string(),
+                    description: "Plain text body of the email.".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "attachments".to_string(),
+                    description: "Array of saved PDF filenames in the job workspace.".to_string(),
+                },
+            ],
+        }
+    }
+
+    async fn run(
+        &self,
+        ctx: &TriggerContext,
+        config: &serde_json::Value,
+    ) -> Result<TriggerReport, TriggerError> {
+        let params: ProtonMailTriggerParams = if config.is_null() {
+            ProtonMailTriggerParams::default()
+        } else {
+            serde_json::from_value(config.clone()).map_err(|err| {
+                TriggerError::Execution(format!("invalid protonmail_imap trigger config: {err}"))
+            })?
+        };
+        self.run_with_params(ctx, &params).await
     }
 }
 

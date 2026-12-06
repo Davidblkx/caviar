@@ -6,16 +6,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use caviar_core::config::{ENV_PREFIX, NestedEnvConfigLayer};
 use caviar_core::{
-    RetryPolicy, TriggerScheduler, WorkerConfig, Workflow, WorkflowEngine, WorkflowRegistry,
-    WorkflowStore, WorkspaceManager,
+    ConfigManager, NodeCatalog, RetryPolicy, TriggerCatalog, TriggerScheduler, WorkerConfig,
+    Workflow, WorkflowEngine, WorkflowRegistry, WorkflowStore, WorkspaceManager,
 };
 use caviar_nodes::{
     CleanupNode, EvInvoiceExtractorConfig, EvInvoiceExtractorNode, ImapError, ImapFetchBatch,
     ImapFetcher, PdfParserConfig, PdfParserNode, ProtonMailImapConfig, ProtonMailImapTrigger,
-    RawImapMessage, TOPIC_EV_CHARGING_INVOICE, TelegramSenderConfig, TelegramSenderNode,
+    RawImapMessage, RegexExtractorHandler, TOPIC_EV_CHARGING_INVOICE, TelegramSenderConfig,
+    TelegramSenderNode, seed_default_workflow_if_empty,
 };
-use caviar_protocol::HistoryStatus;
+use caviar_protocol::{HistoryStatus, WorkflowDefinition, WorkflowStepDef, WorkflowTriggerDef};
 use caviar_storage::SqliteStore;
 use serde_json::json;
 use tempfile::TempDir;
@@ -544,4 +546,295 @@ async fn ev_invoice_pipeline_via_http_sidecar_deduplicates_before_downloading_pd
     assert_eq!(history[0].summary["amount"], "11.20");
     assert_eq!(history[0].summary["kwh"], "19.5");
     assert_eq!(history[0].summary["telegram_message_id"], 9901);
+}
+
+#[tokio::test]
+async fn dynamic_db_workflow_email_body_ev_charging_e2e() {
+    let temp = TempDir::new().expect("temp dir");
+    let store = Arc::new(SqliteStore::connect_in_memory().await.expect("sqlite"));
+    let workspaces = Arc::new(WorkspaceManager::new(temp.path().join("workspace")));
+
+    let sidecar_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/messages/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "uid_validity": 12,
+            "messages": [
+                {
+                    "uid": 801,
+                    "message_id": "bmw-session-1@bmw-public-charging.com",
+                    "from": "no-reply@bmw-public-charging.com",
+                    "subject": "A sua última sessão de carregamento",
+                    "date": "2026-12-06T08:00:00Z",
+                    "body_text": "Sessão em 06-12-2026\nEnergia: 23,660 kWh\nTotal: 9,39 EUR",
+                    "attachments": []
+                }
+            ]
+        })))
+        .mount(&sidecar_server)
+        .await;
+
+    let telegram_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/botDYN_TG/sendMessage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": { "message_id": 5511 }
+        })))
+        .expect(1)
+        .mount(&telegram_server)
+        .await;
+
+    // Seed default EV workflow into SQLite from CaviarConfig defaults.
+    let cfg_manager = ConfigManager::with_env_layer(
+        None,
+        false,
+        NestedEnvConfigLayer::from_pairs(ENV_PREFIX, vec![]),
+    )
+    .expect("cfg manager");
+    let config = cfg_manager.load().expect("load config");
+    assert!(
+        seed_default_workflow_if_empty(store.as_ref(), &config)
+            .await
+            .expect("seed default")
+    );
+    // Second call is a no-op because workflows table is no longer empty.
+    assert!(
+        !seed_default_workflow_if_empty(store.as_ref(), &config)
+            .await
+            .expect("seed noop")
+    );
+
+    let mut node_catalog = NodeCatalog::new();
+    node_catalog.register(Arc::new(PdfParserNode::from_config(
+        PdfParserConfig::default(),
+    )));
+    node_catalog.register(Arc::new(RegexExtractorHandler));
+    node_catalog.register(Arc::new(
+        TelegramSenderNode::from_config(TelegramSenderConfig {
+            api_base_url: telegram_server.uri(),
+            bot_token: "DYN_TG".to_string(),
+            chat_id: "777".to_string(),
+            timeout_secs: 5,
+        })
+        .expect("telegram"),
+    ));
+    node_catalog.register(Arc::new(CleanupNode));
+
+    let mut trigger_catalog = TriggerCatalog::new();
+    trigger_catalog.register(Arc::new(ProtonMailImapTrigger::from_config(
+        ProtonMailImapConfig {
+            sidecar_url: sidecar_server.uri(),
+            ..Default::default()
+        },
+    )));
+
+    let engine = WorkflowEngine::new_dynamic(
+        store.clone(),
+        Arc::new(node_catalog),
+        workspaces.clone(),
+        test_worker_config(),
+    );
+    let scheduler = TriggerScheduler::new_dynamic(
+        store.clone(),
+        Arc::new(trigger_catalog),
+        workspaces.clone(),
+        engine.enqueue_notify(),
+    );
+
+    let report = scheduler
+        .run_workflow_now(TOPIC_EV_CHARGING_INVOICE)
+        .await
+        .expect("run workflow trigger");
+    assert_eq!(report.jobs_enqueued, 1);
+
+    // Execute all 3 dynamic steps: extract -> notify -> cleanup
+    for _ in 0..3 {
+        assert!(engine.process_one_due_job().await.unwrap());
+    }
+    assert!(!engine.process_one_due_job().await.unwrap());
+
+    let history = store.list_history(10, 0).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].workflow_id, TOPIC_EV_CHARGING_INVOICE);
+    assert_eq!(history[0].status, HistoryStatus::Completed);
+    assert_eq!(history[0].summary["amount"], "9.39");
+    assert_eq!(history[0].summary["kwh"], "23.660");
+    assert_eq!(history[0].summary["date"], "06-12-2026");
+    assert_eq!(history[0].summary["telegram_message_id"], 5511);
+    assert!(!workspaces.workspace_dir(history[0].id).exists());
+
+    let requests = telegram_server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let text = body["text"].as_str().unwrap();
+    assert!(text.contains("9.39 EUR"));
+    assert!(text.contains("23.660 kWh"));
+    assert!(text.contains("A sua última sessão de carregamento"));
+}
+
+#[tokio::test]
+async fn dynamic_db_workflow_pdf_attachment_e2e() {
+    let temp = TempDir::new().expect("temp dir");
+    let store = Arc::new(SqliteStore::connect_in_memory().await.expect("sqlite"));
+    let workspaces = Arc::new(WorkspaceManager::new(temp.path().join("workspace")));
+
+    let pdf_bytes = build_synthetic_invoice_pdf(&[
+        "Utility Bill Receipt",
+        "Date: 2026-12-06",
+        "Total Due: 58,40 EUR",
+    ]);
+    let email_bytes = build_multipart_invoice_email(
+        "util-bill-1@utility.example",
+        "billing@utility.example",
+        "Monthly Utility Bill",
+        &pdf_bytes,
+    );
+    let fetcher = Arc::new(MockImapFetcher {
+        batch: ImapFetchBatch {
+            uid_validity: Some(21),
+            messages: vec![RawImapMessage {
+                uid: 10,
+                raw_rfc822: email_bytes,
+            }],
+        },
+    });
+
+    let telegram_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/botPDF_TG/sendMessage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": { "message_id": 6622 }
+        })))
+        .expect(1)
+        .mount(&telegram_server)
+        .await;
+
+    let wf = WorkflowDefinition {
+        id: "utility_bill_pdf".to_string(),
+        name: "Utility Bill PDF Alert".to_string(),
+        enabled: true,
+        version: 1,
+        trigger: WorkflowTriggerDef {
+            trigger_type: "protonmail_imap".to_string(),
+            schedule_secs: Some(300),
+            config: json!({
+                "folder": "INBOX",
+                "lookback_hours": 48,
+                "sender_filter": "billing@utility.example",
+                "subject_contains": "Utility Bill",
+                "require_pdf": true
+            }),
+        },
+        steps: vec![
+            WorkflowStepDef {
+                id: "parse_pdf".to_string(),
+                node_type: "pdf_parser".to_string(),
+                name: "Parse PDF".to_string(),
+                config: json!({ "fail_if_empty": true }),
+                retry_policy: None,
+                when: None,
+            },
+            WorkflowStepDef {
+                id: "extract".to_string(),
+                node_type: "regex_extractor".to_string(),
+                name: "Extract Amount".to_string(),
+                config: json!({
+                    "input_text": "{{ steps.parse_pdf.full_text }}",
+                    "fields": {
+                        "amount": {
+                            "regex": "(?i)total[^\\d]*(\\d+[.,]\\d{2})",
+                            "required": true,
+                            "normalize_decimal": true
+                        }
+                    }
+                }),
+                retry_policy: None,
+                when: None,
+            },
+            WorkflowStepDef {
+                id: "notify".to_string(),
+                node_type: "telegram_sender".to_string(),
+                name: "Notify".to_string(),
+                config: json!({
+                    "format": "plain",
+                    "text": "Bill {{ trigger.subject }}: {{ steps.extract.amount }} EUR (pages: {{ steps.parse_pdf.page_count }})"
+                }),
+                retry_policy: None,
+                when: None,
+            },
+            WorkflowStepDef {
+                id: "cleanup".to_string(),
+                node_type: "cleanup".to_string(),
+                name: "Cleanup".to_string(),
+                config: json!({}),
+                retry_policy: None,
+                when: None,
+            },
+        ],
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+    };
+    store.create_workflow(&wf).await.expect("create wf");
+
+    let mut node_catalog = NodeCatalog::new();
+    node_catalog.register(Arc::new(PdfParserNode::from_config(
+        PdfParserConfig::default(),
+    )));
+    node_catalog.register(Arc::new(RegexExtractorHandler));
+    node_catalog.register(Arc::new(
+        TelegramSenderNode::from_config(TelegramSenderConfig {
+            api_base_url: telegram_server.uri(),
+            bot_token: "PDF_TG".to_string(),
+            chat_id: "333".to_string(),
+            timeout_secs: 5,
+        })
+        .expect("telegram"),
+    ));
+    node_catalog.register(Arc::new(CleanupNode));
+
+    let mut trigger_catalog = TriggerCatalog::new();
+    trigger_catalog.register(Arc::new(ProtonMailImapTrigger::with_fetcher(
+        ProtonMailImapConfig::default(),
+        fetcher,
+    )));
+
+    let engine = WorkflowEngine::new_dynamic(
+        store.clone(),
+        Arc::new(node_catalog),
+        workspaces.clone(),
+        test_worker_config(),
+    );
+    let scheduler = TriggerScheduler::new_dynamic(
+        store.clone(),
+        Arc::new(trigger_catalog),
+        workspaces.clone(),
+        engine.enqueue_notify(),
+    );
+
+    let report = scheduler
+        .run_workflow_now("utility_bill_pdf")
+        .await
+        .expect("run");
+    assert_eq!(report.jobs_enqueued, 1);
+
+    for _ in 0..4 {
+        assert!(engine.process_one_due_job().await.unwrap());
+    }
+
+    let history = store.list_history(10, 0).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].workflow_id, "utility_bill_pdf");
+    assert_eq!(history[0].status, HistoryStatus::Completed);
+    // Default cleanup summary collected all step outputs automatically!
+    assert_eq!(history[0].summary["extract"]["amount"], "58.40");
+    assert_eq!(history[0].summary["parse_pdf"]["page_count"], 1);
+    assert_eq!(history[0].summary["notify"]["message_id"], 6622);
+
+    let requests = telegram_server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["text"],
+        "Bill Monthly Utility Bill: 58.40 EUR (pages: 1)"
+    );
 }

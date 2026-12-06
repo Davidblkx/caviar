@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use caviar_core::{Node, NodeContext, NodeOutcome};
-use serde_json::{Map, Value as JsonValue};
+use caviar_core::{Node, NodeContext, NodeHandler, NodeOutcome};
+use caviar_protocol::{ConfigFieldSchema, ConfigFieldType, NodeTypeDescriptor, OutputFieldSchema};
+use serde_json::{Map, Value as JsonValue, json};
 
 use crate::ev_invoice_extractor::{MESSAGE_FILE, NotificationMessage};
 use crate::telegram_sender::{TELEGRAM_RESULT_FILE, TelegramDeliveryResult};
@@ -62,6 +63,58 @@ impl Node for CleanupNode {
     }
 }
 
+#[async_trait]
+impl NodeHandler for CleanupNode {
+    fn descriptor(&self) -> NodeTypeDescriptor {
+        NodeTypeDescriptor {
+            type_id: NODE_ID.to_string(),
+            display_name: "Cleanup Workspace".to_string(),
+            description: "Records a summary in job history and deletes the job workspace directory idempotently."
+                .to_string(),
+            config_schema: vec![ConfigFieldSchema {
+                key: "summary".to_string(),
+                label: "History Summary (JSON)".to_string(),
+                field_type: ConfigFieldType::Json,
+                required: false,
+                supports_templates: true,
+                default_value: Some(json!({})),
+                description:
+                    "Structured summary object stored in job_history; if omitted, all step outputs are collected."
+                        .to_string(),
+            }],
+            outputs_schema: vec![OutputFieldSchema {
+                key: "cleaned".to_string(),
+                description: "Always true once workspace is removed.".to_string(),
+            }],
+        }
+    }
+
+    async fn execute(&self, ctx: &NodeContext, config: &JsonValue) -> NodeOutcome {
+        let summary = match config.get("summary") {
+            Some(val) if !val.is_null() && val != &json!({}) => val.clone(),
+            _ => {
+                // Default: gather all persisted step outputs into a summary object.
+                let mut map = Map::new();
+                if let Ok(steps) = ctx.workspace.read_all_step_outputs().await {
+                    for (step_id, val) in steps {
+                        map.insert(step_id, val);
+                    }
+                }
+                JsonValue::Object(map)
+            }
+        };
+
+        if let Err(err) = ctx.delete_workspace().await {
+            return NodeOutcome::Retry {
+                reason: format!("failed to remove workspace directory: {err}"),
+                after: Some(Duration::from_secs(5)),
+            };
+        }
+
+        NodeOutcome::Complete { summary }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,7 +159,7 @@ mod tests {
             workspace: workspace.clone(),
         };
 
-        let outcome = CleanupNode.execute(&ctx).await;
+        let outcome = Node::execute(&CleanupNode, &ctx).await;
         assert_eq!(
             outcome,
             NodeOutcome::Complete {
@@ -120,7 +173,7 @@ mod tests {
         assert!(!workspace.path().exists());
 
         // Idempotent on retry when directory is already gone
-        let second = CleanupNode.execute(&ctx).await;
+        let second = Node::execute(&CleanupNode, &ctx).await;
         assert_eq!(second, NodeOutcome::Complete { summary: json!({}) });
     }
 }

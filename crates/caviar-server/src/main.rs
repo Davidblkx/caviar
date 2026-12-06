@@ -4,12 +4,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use caviar_core::{
-    ConfigManager, TriggerScheduler, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
-};
+use caviar_core::{ConfigManager, TriggerScheduler, WorkflowEngine, WorkspaceManager};
 use caviar_nodes::{
-    NodeSecrets, ProtonMailImapTrigger, ProtonSidecarClient, build_ev_invoice_workflow,
-    load_protonmail_config,
+    NodeSecrets, ProtonSidecarClient, build_builtin_node_catalog, build_builtin_trigger_catalog,
+    load_protonmail_config, seed_default_workflow_if_empty,
 };
 use caviar_server::{AppState, AuthService, build_router};
 use caviar_storage::SqliteStore;
@@ -35,14 +33,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let workspaces = Arc::new(WorkspaceManager::new(config.storage.workspace_root()));
 
     let secrets = NodeSecrets::from_env();
-    let mut registry = WorkflowRegistry::new();
-    let ev_workflow = build_ev_invoice_workflow(&config, &secrets)?;
-    registry.register(ev_workflow)?;
-    let registry = Arc::new(registry);
+    seed_default_workflow_if_empty(store.as_ref(), &config).await?;
 
-    let engine = WorkflowEngine::new(
+    let node_catalog = Arc::new(build_builtin_node_catalog(&config, &secrets)?);
+    let engine = WorkflowEngine::new_dynamic(
         store.clone(),
-        registry.clone(),
+        node_catalog,
         workspaces.clone(),
         config.worker.clone(),
     );
@@ -57,17 +53,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             proton_cfg.sidecar_token.clone(),
         ))
     };
-    let mut scheduler = TriggerScheduler::new(
+    let trigger_catalog = Arc::new(build_builtin_trigger_catalog(proton_cfg));
+    let scheduler = Arc::new(TriggerScheduler::new_dynamic(
         store.clone(),
-        registry,
+        trigger_catalog,
         workspaces.clone(),
         enqueue_notify.clone(),
-    );
-    scheduler.register(Arc::new(ProtonMailImapTrigger::from_config(proton_cfg)));
-    let scheduler = Arc::new(scheduler);
+    ));
 
     let shutdown = CancellationToken::new();
-    let trigger_handles = scheduler.spawn_all(shutdown.clone());
+    scheduler.start_dynamic_schedules(shutdown.clone()).await?;
 
     let worker_cancel = shutdown.clone();
     let worker_handle = tokio::spawn(async move {
@@ -95,9 +90,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     shutdown.cancel();
-    for handle in trigger_handles {
-        let _ = handle.await;
-    }
     let _ = worker_handle.await;
 
     Ok(())

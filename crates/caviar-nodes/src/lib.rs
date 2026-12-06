@@ -11,12 +11,18 @@ pub mod cleanup;
 pub mod ev_invoice_extractor;
 pub mod pdf_parser;
 pub mod protonmail_imap;
+pub mod regex_extractor;
 pub mod telegram_sender;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use caviar_core::{CaviarConfig, RetryPolicy, Workflow};
+use caviar_core::engine::now_epoch_ms;
+use caviar_core::{
+    CaviarConfig, NodeCatalog, RetryPolicy, StoreError, TriggerCatalog, Workflow, WorkflowStore,
+};
+use caviar_protocol::{StepRetryPolicy, WorkflowDefinition, WorkflowStepDef, WorkflowTriggerDef};
+use serde_json::{Map, json};
 use thiserror::Error;
 
 pub use cleanup::CleanupNode;
@@ -33,6 +39,7 @@ pub use protonmail_imap::{
     ImapTlsMode, ProtonMailImapConfig, ProtonMailImapTrigger, ProtonSidecarClient, RawImapMessage,
     SIDECAR_TOKEN_HEADER, SidecarClientError,
 };
+pub use regex_extractor::{RegexExtractorHandler, RegexExtractorStepConfig, RegexFieldSpec};
 pub use telegram_sender::{
     TELEGRAM_RESULT_FILE, TelegramDeliveryResult, TelegramSenderConfig, TelegramSenderNode,
 };
@@ -51,6 +58,9 @@ pub enum NodeBuildError {
 
     #[error("telegram client error: {0}")]
     Telegram(#[from] telegram_sender::TelegramClientError),
+
+    #[error("storage error: {0}")]
+    Store(#[from] StoreError),
 }
 
 /// Runtime secrets supplied via environment variables (kept separate from `config.toml`).
@@ -145,6 +155,184 @@ pub fn build_ev_invoice_workflow(
         .add_step(Arc::new(CleanupNode));
 
     Ok(workflow)
+}
+
+/// Builds the default [`NodeCatalog`] containing all built-in stateless node handlers
+/// (`pdf_parser`, `regex_extractor`, `telegram_sender`, `cleanup`).
+pub fn build_builtin_node_catalog(
+    config: &CaviarConfig,
+    secrets: &NodeSecrets,
+) -> Result<NodeCatalog, NodeBuildError> {
+    let pdf_cfg: PdfParserConfig = config.node_config(pdf_parser::NODE_ID)?.unwrap_or_default();
+    let mut telegram_cfg: TelegramSenderConfig = config
+        .node_config(telegram_sender::NODE_ID)?
+        .unwrap_or_default();
+    if let Some(token) = &secrets.telegram_bot_token {
+        telegram_cfg.bot_token = token.clone();
+    }
+    if let Some(chat_id) = &secrets.telegram_chat_id {
+        telegram_cfg.chat_id = chat_id.clone();
+    }
+
+    let mut catalog = NodeCatalog::new();
+    catalog.register(Arc::new(PdfParserNode::from_config(pdf_cfg)));
+    catalog.register(Arc::new(RegexExtractorHandler));
+    catalog.register(Arc::new(TelegramSenderNode::from_config(telegram_cfg)?));
+    catalog.register(Arc::new(CleanupNode));
+    Ok(catalog)
+}
+
+/// Builds the default [`TriggerCatalog`] containing all built-in trigger handlers
+/// (`protonmail_imap`).
+#[must_use]
+pub fn build_builtin_trigger_catalog(proton_cfg: ProtonMailImapConfig) -> TriggerCatalog {
+    let mut catalog = TriggerCatalog::new();
+    catalog.register(Arc::new(ProtonMailImapTrigger::from_config(proton_cfg)));
+    catalog
+}
+
+/// Constructs the default DB-backed `ev_charging_invoice` [`WorkflowDefinition`]
+/// migrated from any existing `config.toml` trigger/extractor settings.
+pub fn build_default_ev_workflow_definition(
+    config: &CaviarConfig,
+) -> Result<WorkflowDefinition, NodeBuildError> {
+    let proton_cfg: ProtonMailImapConfig = config
+        .trigger_config(protonmail_imap::TRIGGER_ID)?
+        .unwrap_or_default();
+    let extractor_cfg: EvInvoiceExtractorConfig = config
+        .node_config(ev_invoice_extractor::NODE_ID)?
+        .unwrap_or_default();
+
+    let mut fields = Map::new();
+    fields.insert(
+        "amount".to_string(),
+        json!({
+            "regex": extractor_cfg.amount_regex,
+            "required": true,
+            "normalize_decimal": true
+        }),
+    );
+    if let Some(kwh_re) = extractor_cfg
+        .kwh_regex
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        fields.insert(
+            "kwh".to_string(),
+            json!({
+                "regex": kwh_re,
+                "required": false,
+                "normalize_decimal": true
+            }),
+        );
+    }
+    if let Some(date_re) = extractor_cfg
+        .date_regex
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        fields.insert(
+            "date".to_string(),
+            json!({
+                "regex": date_re,
+                "required": false
+            }),
+        );
+    }
+
+    let currency = extractor_cfg.currency;
+    let now = now_epoch_ms();
+    let message_template = format!(
+        "<b>EV Charging Session</b>\n\
+         Amount: <b>{{{{ steps.extract.amount }}}} {currency}</b>\n\
+         Energy: {{{{ steps.extract.kwh | default(\"N/A\") }}}} kWh\n\
+         Date: {{{{ steps.extract.date | default(\"N/A\") }}}}\n\
+         Subject: {{{{ trigger.subject }}}}"
+    );
+
+    Ok(WorkflowDefinition {
+        id: TOPIC_EV_CHARGING_INVOICE.to_string(),
+        name: "EV Charging Invoice Alert".to_string(),
+        enabled: proton_cfg.enabled,
+        version: 1,
+        trigger: WorkflowTriggerDef {
+            trigger_type: protonmail_imap::TRIGGER_ID.to_string(),
+            schedule_secs: Some(proton_cfg.poll_interval_secs.max(60)),
+            config: json!({
+                "folder": proton_cfg.folder,
+                "lookback_hours": proton_cfg.lookback_hours,
+                "sender_filter": proton_cfg.sender_filter,
+                "subject_contains": proton_cfg.subject_contains,
+                "require_pdf": proton_cfg.require_pdf,
+            }),
+        },
+        steps: vec![
+            WorkflowStepDef {
+                id: "extract".to_string(),
+                node_type: regex_extractor::NODE_ID.to_string(),
+                name: "Extract EV Charging Totals".to_string(),
+                config: json!({
+                    "input_text": "{{ trigger.body_text }}",
+                    "fields": fields,
+                }),
+                retry_policy: None,
+                when: None,
+            },
+            WorkflowStepDef {
+                id: "notify".to_string(),
+                node_type: telegram_sender::NODE_ID.to_string(),
+                name: "Send Telegram Alert".to_string(),
+                config: json!({
+                    "format": "html",
+                    "text": message_template,
+                }),
+                retry_policy: Some(StepRetryPolicy {
+                    max_attempts: config.worker.default_max_attempts.max(1),
+                    base_delay_secs: 30,
+                    max_delay_secs: 3600,
+                }),
+                when: None,
+            },
+            WorkflowStepDef {
+                id: "cleanup".to_string(),
+                node_type: cleanup::NODE_ID.to_string(),
+                name: "Cleanup Workspace".to_string(),
+                config: json!({
+                    "summary": {
+                        "amount": "{{ steps.extract.amount }}",
+                        "currency": currency,
+                        "kwh": "{{ steps.extract.kwh | default(null) }}",
+                        "date": "{{ steps.extract.date | default(null) }}",
+                        "telegram_message_id": "{{ steps.notify.message_id }}",
+                    }
+                }),
+                retry_policy: None,
+                when: None,
+            },
+        ],
+        created_at_ms: now,
+        updated_at_ms: now,
+    })
+}
+
+/// Seeds the default `ev_charging_invoice` workflow into SQLite on first boot
+/// (only when the `workflows` table is completely empty).
+pub async fn seed_default_workflow_if_empty(
+    store: &dyn WorkflowStore,
+    config: &CaviarConfig,
+) -> Result<bool, NodeBuildError> {
+    if !store.list_workflows().await?.is_empty() {
+        return Ok(false);
+    }
+
+    let workflow = build_default_ev_workflow_definition(config)?;
+    store.create_workflow(&workflow).await?;
+    tracing::info!(
+        workflow_id = %workflow.id,
+        enabled = workflow.enabled,
+        "seeded default dynamic workflow into SQLite from configuration"
+    );
+    Ok(true)
 }
 
 #[cfg(test)]

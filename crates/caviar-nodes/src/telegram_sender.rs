@@ -4,9 +4,11 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use caviar_core::{Node, NodeContext, NodeOutcome};
+use caviar_core::{Node, NodeContext, NodeHandler, NodeOutcome};
+use caviar_protocol::{ConfigFieldSchema, ConfigFieldType, NodeTypeDescriptor, OutputFieldSchema};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as JsonValue, json};
 use thiserror::Error;
 
 use crate::ev_invoice_extractor::{MESSAGE_FILE, NotificationMessage};
@@ -114,31 +116,20 @@ impl TelegramSenderNode {
             .build()?;
         Ok(Self { client, config })
     }
-}
 
-#[async_trait]
-impl Node for TelegramSenderNode {
-    fn id(&self) -> &str {
-        NODE_ID
-    }
-
-    async fn execute(&self, ctx: &NodeContext) -> NodeOutcome {
-        if self.config.bot_token.trim().is_empty() || self.config.chat_id.trim().is_empty() {
-            return NodeOutcome::FailPermanent {
+    async fn send_message_internal(
+        &self,
+        chat_id: &str,
+        text: &str,
+        format: &str,
+    ) -> Result<i64, NodeOutcome> {
+        if self.config.bot_token.trim().is_empty() || chat_id.trim().is_empty() {
+            return Err(NodeOutcome::FailPermanent {
                 reason: "telegram bot_token or chat_id is not configured".to_string(),
-            };
+            });
         }
 
-        let message: NotificationMessage = match ctx.workspace.read_json(MESSAGE_FILE).await {
-            Ok(msg) => msg,
-            Err(err) => {
-                return NodeOutcome::FailPermanent {
-                    reason: format!("failed to read '{MESSAGE_FILE}': {err}"),
-                };
-            }
-        };
-
-        let parse_mode = match message.format.to_ascii_lowercase().as_str() {
+        let parse_mode = match format.to_ascii_lowercase().as_str() {
             "html" => Some("HTML"),
             "markdown" | "markdownv2" => Some("MarkdownV2"),
             _ => None,
@@ -147,18 +138,18 @@ impl Node for TelegramSenderNode {
         let base = self.config.api_base_url.trim_end_matches('/');
         let url = format!("{base}/bot{}/sendMessage", self.config.bot_token);
         let payload = SendMessageRequest {
-            chat_id: &self.config.chat_id,
-            text: &message.text,
+            chat_id,
+            text,
             parse_mode,
         };
 
         let response = match self.client.post(&url).json(&payload).send().await {
             Ok(resp) => resp,
             Err(err) => {
-                return NodeOutcome::Retry {
+                return Err(NodeOutcome::Retry {
                     reason: format!("telegram network/timeout error: {err}"),
                     after: None,
-                };
+                });
             }
         };
 
@@ -174,28 +165,16 @@ impl Node for TelegramSenderNode {
                     .description
                     .clone()
                     .unwrap_or_else(|| "telegram returned ok=false".to_string());
-                return NodeOutcome::FailPermanent {
+                return Err(NodeOutcome::FailPermanent {
                     reason: format!("telegram rejected request: {description}"),
-                };
+                });
             }
 
             let message_id = parsed
                 .as_ref()
                 .and_then(|r| r.result.as_ref())
                 .map_or(0, |r| r.message_id);
-
-            if let Err(err) = ctx
-                .workspace
-                .write_json(TELEGRAM_RESULT_FILE, &TelegramDeliveryResult { message_id })
-                .await
-            {
-                return NodeOutcome::Retry {
-                    reason: format!("failed to persist telegram result: {err}"),
-                    after: Some(Duration::from_secs(1)),
-                };
-            }
-
-            return NodeOutcome::Continue;
+            return Ok(message_id);
         }
 
         let description = parsed
@@ -211,25 +190,149 @@ impl Node for TelegramSenderNode {
                 .and_then(|p| p.retry_after)
                 .map(Duration::from_secs);
 
-            return NodeOutcome::Retry {
+            return Err(NodeOutcome::Retry {
                 reason: format!("telegram rate limited (429): {description}"),
                 after: retry_after,
-            };
+            });
         }
 
         if status.is_server_error() {
-            return NodeOutcome::Retry {
+            return Err(NodeOutcome::Retry {
                 reason: format!("telegram server error ({}): {description}", status.as_u16()),
                 after: None,
-            };
+            });
         }
 
         // 400, 401, 403, 404 etc. are non-recoverable without operator intervention.
-        NodeOutcome::FailPermanent {
+        Err(NodeOutcome::FailPermanent {
             reason: format!(
                 "telegram rejected request ({}): {description}",
                 status.as_u16()
             ),
+        })
+    }
+}
+
+#[async_trait]
+impl Node for TelegramSenderNode {
+    fn id(&self) -> &str {
+        NODE_ID
+    }
+
+    async fn execute(&self, ctx: &NodeContext) -> NodeOutcome {
+        let message: NotificationMessage = match ctx.workspace.read_json(MESSAGE_FILE).await {
+            Ok(msg) => msg,
+            Err(err) => {
+                return NodeOutcome::FailPermanent {
+                    reason: format!("failed to read '{MESSAGE_FILE}': {err}"),
+                };
+            }
+        };
+
+        let message_id = match self
+            .send_message_internal(&self.config.chat_id, &message.text, &message.format)
+            .await
+        {
+            Ok(id) => id,
+            Err(outcome) => return outcome,
+        };
+
+        if let Err(err) = ctx
+            .workspace
+            .write_json(TELEGRAM_RESULT_FILE, &TelegramDeliveryResult { message_id })
+            .await
+        {
+            return NodeOutcome::Retry {
+                reason: format!("failed to persist telegram result: {err}"),
+                after: Some(Duration::from_secs(1)),
+            };
+        }
+
+        NodeOutcome::Continue
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TelegramStepConfig {
+    text: String,
+    #[serde(default = "default_format")]
+    format: String,
+    #[serde(default)]
+    chat_id: Option<String>,
+}
+
+fn default_format() -> String {
+    "html".to_string()
+}
+
+#[async_trait]
+impl NodeHandler for TelegramSenderNode {
+    fn descriptor(&self) -> NodeTypeDescriptor {
+        NodeTypeDescriptor {
+            type_id: NODE_ID.to_string(),
+            display_name: "Telegram Sender".to_string(),
+            description: "Sends a formatted notification via the Telegram Bot API with automatic 429/5xx retries."
+                .to_string(),
+            config_schema: vec![
+                ConfigFieldSchema {
+                    key: "text".to_string(),
+                    label: "Message Text".to_string(),
+                    field_type: ConfigFieldType::Multiline,
+                    required: true,
+                    supports_templates: true,
+                    default_value: Some(json!("<b>Alert</b>\n{{ trigger.subject }}")),
+                    description: "Message body to send (supports {{ ... }} templates).".to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "format".to_string(),
+                    label: "Format".to_string(),
+                    field_type: ConfigFieldType::String,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!("html")),
+                    description: "Telegram parse_mode: html, markdown, or plain.".to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "chat_id".to_string(),
+                    label: "Chat ID Override (optional)".to_string(),
+                    field_type: ConfigFieldType::String,
+                    required: false,
+                    supports_templates: true,
+                    default_value: None,
+                    description: "Optional target Telegram chat ID (uses CAVIAR_TELEGRAM_CHAT_ID when empty).".to_string(),
+                },
+            ],
+            outputs_schema: vec![OutputFieldSchema {
+                key: "message_id".to_string(),
+                description: "Numeric Telegram message_id returned by sendMessage.".to_string(),
+            }],
+        }
+    }
+
+    async fn execute(&self, _ctx: &NodeContext, config: &JsonValue) -> NodeOutcome {
+        let step_cfg: TelegramStepConfig = match serde_json::from_value(config.clone()) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                return NodeOutcome::FailPermanent {
+                    reason: format!("invalid telegram_sender config: {err}"),
+                };
+            }
+        };
+
+        let chat_id = step_cfg
+            .chat_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.config.chat_id);
+
+        match self
+            .send_message_internal(chat_id, &step_cfg.text, &step_cfg.format)
+            .await
+        {
+            Ok(message_id) => NodeOutcome::ContinueWithOutput {
+                output: json!({ "message_id": message_id }),
+            },
+            Err(outcome) => outcome,
         }
     }
 }
@@ -295,7 +398,7 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(node.execute(&ctx).await, NodeOutcome::Continue);
+        assert_eq!(Node::execute(&node, &ctx).await, NodeOutcome::Continue);
         let result: TelegramDeliveryResult = ctx
             .workspace
             .read_json(TELEGRAM_RESULT_FILE)
@@ -346,7 +449,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            rate_node.execute(&ctx).await,
+            Node::execute(&rate_node, &ctx).await,
             NodeOutcome::Retry {
                 reason: "telegram rate limited (429): Too Many Requests: retry after 17"
                     .to_string(),
@@ -362,7 +465,7 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(
-            err5xx_node.execute(&ctx).await,
+            Node::execute(&err5xx_node, &ctx).await,
             NodeOutcome::Retry { after: None, .. }
         ));
 
@@ -374,7 +477,7 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(
-            bad_token_node.execute(&ctx).await,
+            Node::execute(&bad_token_node, &ctx).await,
             NodeOutcome::FailPermanent { .. }
         ));
     }

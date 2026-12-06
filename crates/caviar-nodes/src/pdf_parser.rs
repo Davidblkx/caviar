@@ -5,8 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use caviar_core::{Node, NodeContext, NodeOutcome};
+use caviar_core::{Node, NodeContext, NodeHandler, NodeOutcome};
+use caviar_protocol::{ConfigFieldSchema, ConfigFieldType, NodeTypeDescriptor, OutputFieldSchema};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as JsonValue, json};
 use thiserror::Error;
 use tokio::process::Command;
 
@@ -237,6 +239,164 @@ impl Node for PdfParserNode {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct PdfParserStepConfig {
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default = "default_fail_if_empty")]
+    fail_if_empty: bool,
+}
+
+const fn default_fail_if_empty() -> bool {
+    true
+}
+
+#[async_trait]
+impl NodeHandler for PdfParserNode {
+    fn descriptor(&self) -> NodeTypeDescriptor {
+        NodeTypeDescriptor {
+            type_id: NODE_ID.to_string(),
+            display_name: "PDF Parser".to_string(),
+            description: "Extracts UTF-8 text from PDF attachments in the job workspace using pdftotext."
+                .to_string(),
+            config_schema: vec![
+                ConfigFieldSchema {
+                    key: "files".to_string(),
+                    label: "PDF Files (optional JSON array)".to_string(),
+                    field_type: ConfigFieldType::Json,
+                    required: false,
+                    supports_templates: true,
+                    default_value: Some(json!([])),
+                    description:
+                        "Specific PDF filenames to parse (e.g. {{ trigger.attachments }}); leave empty to parse all *.pdf files in the workspace."
+                            .to_string(),
+                },
+                ConfigFieldSchema {
+                    key: "fail_if_empty".to_string(),
+                    label: "Fail if no PDFs found".to_string(),
+                    field_type: ConfigFieldType::Boolean,
+                    required: false,
+                    supports_templates: false,
+                    default_value: Some(json!(true)),
+                    description: "Move job to dead_letter when no *.pdf attachments exist."
+                        .to_string(),
+                },
+            ],
+            outputs_schema: vec![
+                OutputFieldSchema {
+                    key: "files".to_string(),
+                    description: "List of parsed PDF filenames.".to_string(),
+                },
+                OutputFieldSchema {
+                    key: "full_text".to_string(),
+                    description: "Concatenated UTF-8 text extracted from all parsed PDFs."
+                        .to_string(),
+                },
+                OutputFieldSchema {
+                    key: "page_count".to_string(),
+                    description: "Total page count across all parsed PDFs.".to_string(),
+                },
+            ],
+        }
+    }
+
+    async fn execute(&self, ctx: &NodeContext, config: &JsonValue) -> NodeOutcome {
+        let step_cfg: PdfParserStepConfig = if config.is_null() {
+            PdfParserStepConfig {
+                files: vec![],
+                fail_if_empty: true,
+            }
+        } else {
+            match serde_json::from_value(config.clone()) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    return NodeOutcome::FailPermanent {
+                        reason: format!("invalid pdf_parser config: {err}"),
+                    };
+                }
+            }
+        };
+
+        let pdf_files: Vec<String> = if step_cfg.files.is_empty() {
+            match ctx.workspace.list_files().await {
+                Ok(files) => files
+                    .into_iter()
+                    .filter(|name| name.to_ascii_lowercase().ends_with(".pdf"))
+                    .collect(),
+                Err(err) => {
+                    return NodeOutcome::FailPermanent {
+                        reason: format!("failed to list workspace files: {err}"),
+                    };
+                }
+            }
+        } else {
+            step_cfg
+                .files
+                .into_iter()
+                .filter(|name| name.to_ascii_lowercase().ends_with(".pdf"))
+                .collect()
+        };
+
+        if pdf_files.is_empty() {
+            if step_cfg.fail_if_empty {
+                return NodeOutcome::FailPermanent {
+                    reason: "no *.pdf files found in workspace".to_string(),
+                };
+            }
+            return NodeOutcome::ContinueWithOutput {
+                output: json!({
+                    "files": [],
+                    "full_text": "",
+                    "page_count": 0
+                }),
+            };
+        }
+
+        let mut parsed_files = Vec::with_capacity(pdf_files.len());
+        let mut combined_text = Vec::with_capacity(pdf_files.len());
+        let mut total_pages = 0usize;
+
+        for filename in pdf_files {
+            let pdf_path = match ctx.workspace.resolve(&filename) {
+                Ok(path) => path,
+                Err(err) => {
+                    return NodeOutcome::FailPermanent {
+                        reason: format!("invalid PDF filename '{filename}': {err}"),
+                    };
+                }
+            };
+
+            let parsed = match self.extractor.extract(&pdf_path, &filename).await {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return NodeOutcome::FailPermanent {
+                        reason: format!("failed to parse '{filename}': {err}"),
+                    };
+                }
+            };
+
+            let out_name = format!("{filename}.json");
+            if let Err(err) = ctx.workspace.write_json(&out_name, &parsed).await {
+                return NodeOutcome::FailPermanent {
+                    reason: format!("failed to write '{out_name}': {err}"),
+                };
+            }
+
+            total_pages += parsed.page_count;
+            combined_text.push(parsed.full_text);
+            parsed_files.push(filename);
+        }
+
+        NodeOutcome::ContinueWithOutput {
+            output: json!({
+                "files": parsed_files,
+                "full_text": combined_text.join("\n\n"),
+                "page_count": total_pages,
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,7 +497,7 @@ mod tests {
             workspace: workspace.clone(),
         };
 
-        let outcome = node.execute(&ctx).await;
+        let outcome = Node::execute(&node, &ctx).await;
         assert_eq!(outcome, NodeOutcome::Continue);
 
         let parsed: ParsedPdf = workspace
@@ -368,7 +528,7 @@ mod tests {
             workspace,
         };
 
-        let outcome = node.execute(&ctx).await;
+        let outcome = Node::execute(&node, &ctx).await;
         assert!(matches!(outcome, NodeOutcome::FailPermanent { .. }));
     }
 }
