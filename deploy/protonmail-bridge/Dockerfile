@@ -1,16 +1,21 @@
 # syntax=docker/dockerfile:1.7
 
-# Stage 1: Build Proton's official headless `proton-bridge` from source at a pinned release tag
+# Stage 1: Build Proton's official headless `bridge` from source at a pinned release tag
 FROM golang:1-bookworm AS bridge-builder
 ARG PROTON_BRIDGE_VERSION=v3.27.2
+ENV GOTOOLCHAIN=auto
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
       git \
       make \
       gcc \
+      g++ \
       pkg-config \
+      libcbor-dev \
+      libfido2-dev \
       libsecret-1-dev \
+      libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -48,7 +53,10 @@ RUN apt-get update \
       ca-certificates \
       curl \
       gnupg \
+      libcbor0.8 \
+      libfido2-1 \
       libsecret-1-0 \
+      libssl3 \
       pass \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10002 bridge \
@@ -64,13 +72,14 @@ COPY --from=sidecar-builder /app/target/release/caviar-proton-sidecar /app/cavia
 COPY deploy/protonmail-bridge/entrypoint.sh /app/entrypoint.sh
 
 RUN chmod +x /app/entrypoint.sh /usr/local/bin/bridge /usr/local/bin/proton-bridge /app/caviar-proton-sidecar \
-    && chown -R bridge:bridge /app
+    && chown -R bridge:bridge /app \
+    && /usr/local/bin/bridge --version
 
 ENV HOME=/data \
     GNUPGHOME=/data/.gnupg \
     PASSWORD_STORE_DIR=/data/.password-store \
     PROTON_SIDECAR_BIND=0.0.0.0:8090 \
-    PROTON_BRIDGE_BIN=/usr/local/bin/proton-bridge \
+    PROTON_BRIDGE_BIN=/usr/local/bin/bridge \
     PROTON_IMAP_HOST=127.0.0.1 \
     PROTON_IMAP_PORT=1143
 
