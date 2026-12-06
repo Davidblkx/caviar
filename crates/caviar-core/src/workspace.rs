@@ -1,14 +1,22 @@
 //! Isolated per-job filesystem workspaces under `<data_dir>/workspace/<job_id>/`
 //! with atomic writes (`.tmp` + rename) and draft cleanup on uncommitted drop.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use caviar_protocol::JobId;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
+
+/// Standard workspace filename storing the trigger's JSON output payload.
+pub const TRIGGER_OUTPUT_FILE: &str = "trigger.json";
+
+/// Standard workspace subdirectory storing per-step JSON output payloads (`steps/<step_id>.json`).
+pub const STEPS_DIR: &str = "steps";
 
 /// Errors returned by workspace operations.
 #[derive(Debug, Error)]
@@ -278,15 +286,56 @@ impl WorkspaceHandle {
             })
     }
 
-    /// Lists top-level files (excluding hidden `.tmp` files) sorted lexicographically.
-    pub async fn list_files(&self) -> Result<Vec<String>, WorkspaceError> {
-        let mut files = Vec::new();
-        let mut entries = match tokio::fs::read_dir(&self.dir).await {
+    /// Atomically writes the trigger's JSON output to `trigger.json`.
+    pub async fn write_trigger_output(
+        &self,
+        output: &JsonValue,
+    ) -> Result<PathBuf, WorkspaceError> {
+        self.write_json(TRIGGER_OUTPUT_FILE, output).await
+    }
+
+    /// Reads `trigger.json` if present, returning `Ok(None)` if it does not exist.
+    pub async fn read_trigger_output(&self) -> Result<Option<JsonValue>, WorkspaceError> {
+        if !self.exists(TRIGGER_OUTPUT_FILE).await? {
+            return Ok(None);
+        }
+        self.read_json(TRIGGER_OUTPUT_FILE).await.map(Some)
+    }
+
+    /// Atomically writes a step's JSON output to `steps/<step_id>.json`.
+    pub async fn write_step_output(
+        &self,
+        step_id: &str,
+        output: &JsonValue,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let rel = format!("{STEPS_DIR}/{step_id}.json");
+        self.write_json(&rel, output).await
+    }
+
+    /// Reads a step's JSON output from `steps/<step_id>.json` if present.
+    pub async fn read_step_output(
+        &self,
+        step_id: &str,
+    ) -> Result<Option<JsonValue>, WorkspaceError> {
+        let rel = format!("{STEPS_DIR}/{step_id}.json");
+        if !self.exists(&rel).await? {
+            return Ok(None);
+        }
+        self.read_json(&rel).await.map(Some)
+    }
+
+    /// Loads all persisted step outputs from `steps/*.json` keyed by `step_id`.
+    pub async fn read_all_step_outputs(
+        &self,
+    ) -> Result<HashMap<String, JsonValue>, WorkspaceError> {
+        let mut outputs = HashMap::new();
+        let steps_dir = self.dir.join(STEPS_DIR);
+        let mut entries = match tokio::fs::read_dir(&steps_dir).await {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(outputs),
             Err(source) => {
                 return Err(WorkspaceError::Io {
-                    path: self.dir.clone(),
+                    path: steps_dir,
                     source,
                 });
             }
@@ -296,7 +345,7 @@ impl WorkspaceHandle {
             .next_entry()
             .await
             .map_err(|source| WorkspaceError::Io {
-                path: self.dir.clone(),
+                path: steps_dir.clone(),
                 source,
             })?
         {
@@ -307,11 +356,76 @@ impl WorkspaceHandle {
                     path: entry.path(),
                     source,
                 })?;
-            if file_type.is_file()
-                && let Some(name) = entry.file_name().to_str()
-                && !name.ends_with(".tmp")
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if name.ends_with(".tmp") {
+                continue;
+            }
+            let Some(step_id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let rel = format!("{STEPS_DIR}/{name}");
+            let value: JsonValue = self.read_json(&rel).await?;
+            outputs.insert(step_id.to_string(), value);
+        }
+
+        Ok(outputs)
+    }
+
+    /// Lists all files in the workspace recursively (including `steps/*.json`, excluding
+    /// hidden `.tmp` files) as forward-slash relative paths sorted lexicographically.
+    pub async fn list_files(&self) -> Result<Vec<String>, WorkspaceError> {
+        let mut files = Vec::new();
+        let mut stack: Vec<(PathBuf, String)> = vec![(self.dir.clone(), String::new())];
+
+        while let Some((dir_path, prefix)) = stack.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir_path).await {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(WorkspaceError::Io {
+                        path: dir_path,
+                        source,
+                    });
+                }
+            };
+
+            while let Some(entry) =
+                entries
+                    .next_entry()
+                    .await
+                    .map_err(|source| WorkspaceError::Io {
+                        path: dir_path.clone(),
+                        source,
+                    })?
             {
-                files.push(name.to_string());
+                let file_type = entry
+                    .file_type()
+                    .await
+                    .map_err(|source| WorkspaceError::Io {
+                        path: entry.path(),
+                        source,
+                    })?;
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if name.ends_with(".tmp") {
+                    continue;
+                }
+                let rel = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if file_type.is_dir() {
+                    stack.push((entry.path(), rel));
+                } else if file_type.is_file() {
+                    files.push(rel);
+                }
             }
         }
 
@@ -445,5 +559,58 @@ mod tests {
                 .expect_err("path should be rejected");
             assert!(matches!(err, WorkspaceError::InvalidPath(_)));
         }
+    }
+
+    #[tokio::test]
+    async fn writes_and_reads_trigger_and_step_outputs_recursively() {
+        let temp = TempDir::new().expect("temp dir");
+        let manager = WorkspaceManager::new(temp.path().join("workspace"));
+        let handle = manager.open(JobId::new()).await.expect("open workspace");
+
+        assert!(
+            handle
+                .read_trigger_output()
+                .await
+                .expect("read missing trigger")
+                .is_none()
+        );
+        assert!(
+            handle
+                .read_all_step_outputs()
+                .await
+                .expect("read empty steps")
+                .is_empty()
+        );
+
+        handle
+            .write_trigger_output(&serde_json::json!({ "subject": "EV Session" }))
+            .await
+            .expect("write trigger");
+        handle
+            .write_step_output("extract", &serde_json::json!({ "amount": "9.39" }))
+            .await
+            .expect("write extract");
+        handle
+            .write_step_output("notify", &serde_json::json!({ "message_id": 77 }))
+            .await
+            .expect("write notify");
+
+        let trigger = handle
+            .read_trigger_output()
+            .await
+            .expect("read trigger")
+            .expect("trigger exists");
+        assert_eq!(trigger["subject"], "EV Session");
+
+        let steps = handle.read_all_step_outputs().await.expect("read steps");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps["extract"]["amount"], "9.39");
+        assert_eq!(steps["notify"]["message_id"], 77);
+
+        let files = handle.list_files().await.expect("list files");
+        assert_eq!(
+            files,
+            vec!["steps/extract.json", "steps/notify.json", "trigger.json"]
+        );
     }
 }

@@ -1,10 +1,10 @@
 //! Tokio workflow execution engine, job worker loop, and trigger scheduler.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use caviar_protocol::{JobId, NodeTraceEntry, TriggerRunStatus};
+use caviar_protocol::{JobId, NodeTraceEntry, TriggerRunStatus, WorkflowDefinition};
 use serde_json::{Map, Value as JsonValue};
 use thiserror::Error;
 use tokio::sync::{Notify, Semaphore};
@@ -12,10 +12,13 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
+use crate::catalog::{NodeCatalog, TriggerCatalog};
 use crate::config::WorkerConfig;
 use crate::store::{NewQueueJob, QueueJob, StoreError, TriggerStateRecord, WorkflowStore};
+use crate::template::{TemplateContext, evaluate_when, resolve_value};
 use crate::workflow::{
-    NodeContext, NodeOutcome, Trigger, TriggerError, TriggerKind, TriggerReport, WorkflowRegistry,
+    NodeContext, NodeOutcome, RetryPolicy, Trigger, TriggerError, TriggerKind, TriggerReport,
+    WorkflowRegistry,
 };
 use crate::workspace::{WorkspaceDraft, WorkspaceError, WorkspaceHandle, WorkspaceManager};
 
@@ -38,10 +41,11 @@ pub fn now_epoch_ms() -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// Context passed to [`Trigger::run`] for deduplication, cursor persistence,
-/// and atomic job emission.
+/// Context passed to [`Trigger::run`] and [`crate::TriggerHandler::run`] for
+/// deduplication, cursor persistence, and atomic job emission.
 pub struct TriggerContext {
     trigger_id: String,
+    workflow: Option<WorkflowDefinition>,
     store: Arc<dyn WorkflowStore>,
     registry: Arc<WorkflowRegistry>,
     workspaces: Arc<WorkspaceManager>,
@@ -49,10 +53,17 @@ pub struct TriggerContext {
 }
 
 impl TriggerContext {
-    /// Returns the ID of the currently executing trigger.
+    /// Returns the ID of the currently executing trigger (for dynamic DB workflows,
+    /// this is the owning `workflow.id`).
     #[must_use]
     pub fn trigger_id(&self) -> &str {
         &self.trigger_id
+    }
+
+    /// Returns the owning dynamic workflow ID, if this trigger belongs to a DB workflow.
+    #[must_use]
+    pub fn workflow_id(&self) -> Option<&str> {
+        self.workflow.as_ref().map(|wf| wf.id.as_str())
     }
 
     /// Loads the trigger's persisted JSON cursor (or `{}` if none exists yet).
@@ -91,7 +102,51 @@ impl TriggerContext {
             .await
     }
 
-    /// Allocates a new UUID v7 job draft and its isolated workspace directory.
+    /// Allocates a new UUID v7 job draft for the owning dynamic workflow, writes
+    /// `trigger_output` to `trigger.json` inside the isolated workspace, and returns
+    /// a [`JobDraft`] ready for any binary attachments and [`JobDraft::commit`].
+    pub async fn create_job_for_workflow(
+        &self,
+        external_id: Option<String>,
+        trigger_output: JsonValue,
+    ) -> Result<JobDraft<'_>, TriggerError> {
+        let workflow = self.workflow.as_ref().ok_or_else(|| {
+            TriggerError::Execution(
+                "create_job_for_workflow called without an associated dynamic workflow".to_string(),
+            )
+        })?;
+
+        let job_id = JobId::new();
+        let workspace_draft = self.workspaces.create_draft(job_id).await?;
+        workspace_draft
+            .handle()
+            .write_trigger_output(&trigger_output)
+            .await?;
+
+        let (current_node_id, max_attempts) = match workflow.steps.first() {
+            Some(first_step) => (
+                first_step.id.clone(),
+                RetryPolicy::from_step_policy(first_step.retry_policy.as_ref()).max_attempts,
+            ),
+            None => (String::new(), 1),
+        };
+
+        Ok(JobDraft {
+            ctx: self,
+            job_id,
+            workflow_id: workflow.id.clone(),
+            topic: workflow.id.clone(),
+            workflow_name: workflow.name.clone(),
+            current_node_id,
+            max_attempts,
+            external_id,
+            metadata: trigger_output,
+            workspace_draft,
+        })
+    }
+
+    /// Allocates a new UUID v7 job draft and its isolated workspace directory for a
+    /// legacy topic-routed workflow.
     ///
     /// Call [`JobDraft::commit`] once all initial workspace files have been written.
     /// Dropping an uncommitted draft deletes the temporary workspace directory.
@@ -121,6 +176,7 @@ impl TriggerContext {
         Ok(JobDraft {
             ctx: self,
             job_id,
+            workflow_id: topic.clone(),
             topic,
             workflow_name,
             current_node_id,
@@ -136,6 +192,7 @@ impl TriggerContext {
 pub struct JobDraft<'a> {
     ctx: &'a TriggerContext,
     job_id: JobId,
+    workflow_id: String,
     topic: String,
     workflow_name: String,
     current_node_id: String,
@@ -167,6 +224,7 @@ impl JobDraft<'_> {
         let now = now_epoch_ms();
         let new_job = NewQueueJob {
             id: self.job_id,
+            workflow_id: self.workflow_id,
             topic: self.topic,
             workflow_name: self.workflow_name,
             current_node_id: self.current_node_id,
@@ -196,13 +254,14 @@ impl JobDraft<'_> {
 pub struct WorkflowEngine {
     store: Arc<dyn WorkflowStore>,
     registry: Arc<WorkflowRegistry>,
+    node_catalog: Arc<NodeCatalog>,
     workspaces: Arc<WorkspaceManager>,
     enqueue_notify: Arc<Notify>,
     worker_config: WorkerConfig,
 }
 
 impl WorkflowEngine {
-    /// Creates a new workflow engine instance.
+    /// Creates a new workflow engine instance backed by a legacy static [`WorkflowRegistry`].
     #[must_use]
     pub fn new(
         store: Arc<dyn WorkflowStore>,
@@ -213,10 +272,37 @@ impl WorkflowEngine {
         Self {
             store,
             registry,
+            node_catalog: Arc::new(NodeCatalog::new()),
             workspaces,
             enqueue_notify: Arc::new(Notify::new()),
             worker_config,
         }
+    }
+
+    /// Creates a new workflow engine instance executing DB-backed dynamic workflows
+    /// via a stateless [`NodeCatalog`].
+    #[must_use]
+    pub fn new_dynamic(
+        store: Arc<dyn WorkflowStore>,
+        node_catalog: Arc<NodeCatalog>,
+        workspaces: Arc<WorkspaceManager>,
+        worker_config: WorkerConfig,
+    ) -> Self {
+        Self {
+            store,
+            registry: Arc::new(WorkflowRegistry::new()),
+            node_catalog,
+            workspaces,
+            enqueue_notify: Arc::new(Notify::new()),
+            worker_config,
+        }
+    }
+
+    /// Attaches a [`NodeCatalog`] for dynamic workflow execution alongside any static registry.
+    #[must_use]
+    pub fn with_node_catalog(mut self, node_catalog: Arc<NodeCatalog>) -> Self {
+        self.node_catalog = node_catalog;
+        self
     }
 
     /// Returns the shared notification handle used to wake the worker immediately when
@@ -341,9 +427,19 @@ impl WorkflowEngine {
     }
 
     async fn execute_job(&self, job: QueueJob) -> Result<(), EngineError> {
+        let lookup_id = if job.workflow_id.is_empty() {
+            job.topic.as_str()
+        } else {
+            job.workflow_id.as_str()
+        };
+
+        if let Some(workflow_def) = self.store.get_workflow(lookup_id).await? {
+            return self.execute_dynamic_job(job, workflow_def).await;
+        }
+
         let Some(workflow) = self.registry.get_by_topic(&job.topic) else {
-            let reason = format!("no workflow registered for topic '{}'", job.topic);
-            tracing::warn!(job_id = %job.id, topic = %job.topic, "{reason}");
+            let reason = format!("no workflow registered for '{lookup_id}'");
+            tracing::warn!(job_id = %job.id, workflow_id = %lookup_id, "{reason}");
             self.store
                 .mark_job_dead_letter(job.id, &reason, &job.node_trace, now_epoch_ms())
                 .await?;
@@ -383,12 +479,7 @@ impl WorkflowEngine {
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let finished_at_ms = now_epoch_ms();
 
-        let (outcome_label, trace_error) = match &outcome {
-            NodeOutcome::Continue | NodeOutcome::ContinueWithOutput { .. } => ("continue", None),
-            NodeOutcome::Retry { reason, .. } => ("retry", Some(reason.clone())),
-            NodeOutcome::FailPermanent { reason } => ("fail_permanent", Some(reason.clone())),
-            NodeOutcome::Complete { .. } => ("complete", None),
-        };
+        let (outcome_label, trace_error) = outcome_trace_fields(&outcome);
 
         let mut trace = job.node_trace.clone();
         trace.push(NodeTraceEntry {
@@ -480,6 +571,255 @@ impl WorkflowEngine {
 
         Ok(())
     }
+
+    async fn execute_dynamic_job(
+        &self,
+        job: QueueJob,
+        workflow: WorkflowDefinition,
+    ) -> Result<(), EngineError> {
+        let Some(step) = workflow.steps.get(job.step_index) else {
+            tracing::warn!(
+                job_id = %job.id,
+                workflow_id = %workflow.id,
+                step_index = job.step_index,
+                "job step_index exceeds workflow length; completing job"
+            );
+            self.store
+                .complete_job(
+                    &job,
+                    &JsonValue::Object(Map::new()),
+                    &job.node_trace,
+                    now_epoch_ms(),
+                )
+                .await?;
+            return Ok(());
+        };
+
+        let workspace = self.workspaces.open(job.id).await?;
+        let trigger_output = workspace
+            .read_trigger_output()
+            .await?
+            .unwrap_or_else(|| job.metadata.clone());
+        let step_outputs = workspace.read_all_step_outputs().await?;
+        let template_ctx = TemplateContext {
+            trigger: trigger_output,
+            steps: step_outputs,
+            job: serde_json::json!({
+                "id": job.id.to_string(),
+                "workflow_id": workflow.id,
+                "workflow_name": workflow.name,
+                "step_index": job.step_index,
+                "attempt": job.attempt,
+            }),
+        };
+
+        // 1. Optional `when` conditional guard.
+        if let Some(when_expr) = &step.when {
+            match evaluate_when(when_expr, &template_ctx) {
+                Ok(false) => {
+                    let finished_at_ms = now_epoch_ms();
+                    let mut trace = job.node_trace.clone();
+                    trace.push(NodeTraceEntry {
+                        node_id: step.id.clone(),
+                        step_index: job.step_index,
+                        attempt: job.attempt + 1,
+                        outcome: "skipped".to_string(),
+                        duration_ms: 0,
+                        error: None,
+                        finished_at_ms,
+                    });
+                    self.advance_or_complete_dynamic(
+                        &job,
+                        &workflow,
+                        &trace,
+                        JsonValue::Object(Map::new()),
+                        finished_at_ms,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                Ok(true) => {}
+                Err(err) => {
+                    let reason = format!("invalid `when` condition on step '{}': {err}", step.id);
+                    let finished_at_ms = now_epoch_ms();
+                    let mut trace = job.node_trace.clone();
+                    trace.push(NodeTraceEntry {
+                        node_id: step.id.clone(),
+                        step_index: job.step_index,
+                        attempt: job.attempt + 1,
+                        outcome: "fail_permanent".to_string(),
+                        duration_ms: 0,
+                        error: Some(reason.clone()),
+                        finished_at_ms,
+                    });
+                    self.store
+                        .mark_job_dead_letter(job.id, &reason, &trace, finished_at_ms)
+                        .await?;
+                    return Ok(());
+                }
+            }
+        }
+
+        // 2. Resolve handler & templated config.
+        let started = Instant::now();
+        let outcome = match self.node_catalog.get(&step.node_type) {
+            None => NodeOutcome::FailPermanent {
+                reason: format!(
+                    "step '{}' references unregistered node type '{}'",
+                    step.id, step.node_type
+                ),
+            },
+            Some(handler) => match resolve_value(&step.config, &template_ctx) {
+                Err(err) => NodeOutcome::FailPermanent {
+                    reason: format!("template error in step '{}': {err}", step.id),
+                },
+                Ok(resolved_config) => {
+                    let ctx = NodeContext {
+                        job_id: job.id,
+                        topic: workflow.id.clone(),
+                        workflow_name: workflow.name.clone(),
+                        step_index: job.step_index,
+                        attempt: job.attempt,
+                        metadata: job.metadata.clone(),
+                        workspace: workspace.clone(),
+                    };
+                    handler.execute(&ctx, &resolved_config).await
+                }
+            },
+        };
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let finished_at_ms = now_epoch_ms();
+
+        let (outcome_label, trace_error) = outcome_trace_fields(&outcome);
+        let mut trace = job.node_trace.clone();
+        trace.push(NodeTraceEntry {
+            node_id: step.id.clone(),
+            step_index: job.step_index,
+            attempt: job.attempt + 1,
+            outcome: outcome_label.to_string(),
+            duration_ms,
+            error: trace_error,
+            finished_at_ms,
+        });
+
+        let retry_policy = RetryPolicy::from_step_policy(step.retry_policy.as_ref());
+
+        match outcome {
+            NodeOutcome::Continue => {
+                self.advance_or_complete_dynamic(
+                    &job,
+                    &workflow,
+                    &trace,
+                    JsonValue::Object(Map::new()),
+                    finished_at_ms,
+                )
+                .await?;
+            }
+            NodeOutcome::ContinueWithOutput { output } => {
+                workspace.write_step_output(&step.id, &output).await?;
+                self.advance_or_complete_dynamic(&job, &workflow, &trace, output, finished_at_ms)
+                    .await?;
+            }
+            NodeOutcome::Retry { reason, after } => {
+                let next_attempt = job.attempt + 1;
+                let max_attempts = retry_policy.max_attempts.max(1);
+                if next_attempt >= max_attempts {
+                    let exhausted = format!(
+                        "max attempts ({max_attempts}) exhausted on step '{}': {reason}",
+                        step.id
+                    );
+                    tracing::error!(job_id = %job.id, workflow_id = %workflow.id, "{exhausted}");
+                    self.store
+                        .mark_job_dead_letter(job.id, &exhausted, &trace, finished_at_ms)
+                        .await?;
+                } else {
+                    let delay =
+                        after.unwrap_or_else(|| retry_policy.delay_for_attempt(next_attempt));
+                    let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+                    let next_run_at_ms = finished_at_ms.saturating_add(delay_ms);
+                    tracing::warn!(
+                        job_id = %job.id,
+                        workflow_id = %workflow.id,
+                        step_id = %step.id,
+                        attempt = next_attempt,
+                        max_attempts,
+                        delay_ms,
+                        reason = %reason,
+                        "scheduling transient retry"
+                    );
+                    self.store
+                        .schedule_job_retry(
+                            job.id,
+                            next_attempt,
+                            next_run_at_ms,
+                            &reason,
+                            &trace,
+                            finished_at_ms,
+                        )
+                        .await?;
+                }
+            }
+            NodeOutcome::FailPermanent { reason } => {
+                tracing::error!(
+                    job_id = %job.id,
+                    workflow_id = %workflow.id,
+                    step_id = %step.id,
+                    reason = %reason,
+                    "step failed permanently; moving job to dead_letter"
+                );
+                self.store
+                    .mark_job_dead_letter(job.id, &reason, &trace, finished_at_ms)
+                    .await?;
+            }
+            NodeOutcome::Complete { summary } => {
+                self.store
+                    .complete_job(&job, &summary, &trace, finished_at_ms)
+                    .await?;
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn advance_or_complete_dynamic(
+        &self,
+        job: &QueueJob,
+        workflow: &WorkflowDefinition,
+        trace: &[NodeTraceEntry],
+        fallback_summary: JsonValue,
+        finished_at_ms: i64,
+    ) -> Result<(), EngineError> {
+        let next_index = job.step_index + 1;
+        if let Some(next_step) = workflow.steps.get(next_index) {
+            let next_max_attempts =
+                RetryPolicy::from_step_policy(next_step.retry_policy.as_ref()).max_attempts;
+            self.store
+                .advance_job_step(
+                    job.id,
+                    next_index,
+                    &next_step.id,
+                    next_max_attempts,
+                    trace,
+                    finished_at_ms,
+                )
+                .await?;
+            self.enqueue_notify.notify_one();
+        } else {
+            self.store
+                .complete_job(job, &fallback_summary, trace, finished_at_ms)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn outcome_trace_fields(outcome: &NodeOutcome) -> (&'static str, Option<String>) {
+    match outcome {
+        NodeOutcome::Continue | NodeOutcome::ContinueWithOutput { .. } => ("continue", None),
+        NodeOutcome::Retry { reason, .. } => ("retry", Some(reason.clone())),
+        NodeOutcome::FailPermanent { reason } => ("fail_permanent", Some(reason.clone())),
+        NodeOutcome::Complete { .. } => ("complete", None),
+    }
 }
 
 fn log_task_result(res: Result<Result<(), EngineError>, tokio::task::JoinError>) {
@@ -490,17 +830,28 @@ fn log_task_result(res: Result<Result<(), EngineError>, tokio::task::JoinError>)
     }
 }
 
-/// Manages periodic and manual execution of registered [`Trigger`] implementations.
+struct DynamicScheduleEntry {
+    trigger_type: String,
+    schedule_secs: u64,
+    cancel: CancellationToken,
+    _handle: JoinHandle<()>,
+}
+
+/// Manages periodic and manual execution of registered legacy [`Trigger`]s and
+/// live-reloading DB-backed dynamic workflows via [`TriggerCatalog`].
 pub struct TriggerScheduler {
     triggers: HashMap<String, Arc<dyn Trigger>>,
+    trigger_catalog: Arc<TriggerCatalog>,
     store: Arc<dyn WorkflowStore>,
     registry: Arc<WorkflowRegistry>,
     workspaces: Arc<WorkspaceManager>,
     enqueue_notify: Arc<Notify>,
+    dynamic_tasks: Mutex<HashMap<String, DynamicScheduleEntry>>,
+    root_cancel: Mutex<Option<CancellationToken>>,
 }
 
 impl TriggerScheduler {
-    /// Creates a new trigger scheduler connected to the engine's store and notify channel.
+    /// Creates a new trigger scheduler backed by a legacy static [`WorkflowRegistry`].
     #[must_use]
     pub fn new(
         store: Arc<dyn WorkflowStore>,
@@ -510,19 +861,49 @@ impl TriggerScheduler {
     ) -> Self {
         Self {
             triggers: HashMap::new(),
+            trigger_catalog: Arc::new(TriggerCatalog::new()),
             store,
             registry,
             workspaces,
             enqueue_notify,
+            dynamic_tasks: Mutex::new(HashMap::new()),
+            root_cancel: Mutex::new(None),
         }
     }
 
-    /// Registers a trigger by its unique [`Trigger::id`].
+    /// Creates a new trigger scheduler for DB-backed dynamic workflows using [`TriggerCatalog`].
+    #[must_use]
+    pub fn new_dynamic(
+        store: Arc<dyn WorkflowStore>,
+        trigger_catalog: Arc<TriggerCatalog>,
+        workspaces: Arc<WorkspaceManager>,
+        enqueue_notify: Arc<Notify>,
+    ) -> Self {
+        Self {
+            triggers: HashMap::new(),
+            trigger_catalog,
+            store,
+            registry: Arc::new(WorkflowRegistry::new()),
+            workspaces,
+            enqueue_notify,
+            dynamic_tasks: Mutex::new(HashMap::new()),
+            root_cancel: Mutex::new(None),
+        }
+    }
+
+    /// Attaches a [`TriggerCatalog`] to an existing scheduler.
+    #[must_use]
+    pub fn with_trigger_catalog(mut self, trigger_catalog: Arc<TriggerCatalog>) -> Self {
+        self.trigger_catalog = trigger_catalog;
+        self
+    }
+
+    /// Registers a legacy trigger by its unique [`Trigger::id`].
     pub fn register(&mut self, trigger: Arc<dyn Trigger>) {
         self.triggers.insert(trigger.id().to_string(), trigger);
     }
 
-    /// Returns all registered trigger IDs in sorted order.
+    /// Returns all registered legacy trigger IDs in sorted order.
     #[must_use]
     pub fn trigger_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.triggers.keys().cloned().collect();
@@ -530,7 +911,7 @@ impl TriggerScheduler {
         ids
     }
 
-    /// Returns `(id, TriggerKind)` descriptors for all registered triggers sorted by ID.
+    /// Returns `(id, TriggerKind)` descriptors for all registered legacy triggers sorted by ID.
     #[must_use]
     pub fn trigger_descriptors(&self) -> Vec<(String, TriggerKind)> {
         let mut items: Vec<(String, TriggerKind)> = self
@@ -542,7 +923,187 @@ impl TriggerScheduler {
         items
     }
 
-    /// Executes a registered trigger once immediately and persists its run status.
+    /// Returns the number of currently active dynamic workflow schedule tasks.
+    #[must_use]
+    pub fn active_dynamic_schedule_count(&self) -> usize {
+        self.dynamic_tasks
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
+    }
+
+    /// Starts live-reloading background interval tasks for all enabled DB workflows.
+    pub async fn start_dynamic_schedules(
+        self: &Arc<Self>,
+        cancel: CancellationToken,
+    ) -> Result<(), StoreError> {
+        if let Ok(mut guard) = self.root_cancel.lock() {
+            *guard = Some(cancel);
+        }
+        self.sync_from_store_inner(true).await
+    }
+
+    /// Reconciles active background trigger tasks with the current `workflows` table in SQLite.
+    ///
+    /// - Disabled or deleted workflows have their child cancellation tokens cancelled.
+    /// - Newly enabled workflows or workflows whose `trigger_type`/`schedule_secs` changed
+    ///   have fresh interval tasks spawned immediately without restarting the server.
+    pub async fn sync_from_store(self: &Arc<Self>) -> Result<(), StoreError> {
+        self.sync_from_store_inner(false).await
+    }
+
+    async fn sync_from_store_inner(
+        self: &Arc<Self>,
+        poll_immediately: bool,
+    ) -> Result<(), StoreError> {
+        let root_cancel = self.root_cancel.lock().ok().and_then(|guard| guard.clone());
+        let Some(root_cancel) = root_cancel else {
+            return Ok(());
+        };
+
+        let workflows = self.store.list_workflows().await?;
+        let mut desired: HashMap<String, (String, u64)> = HashMap::new();
+        for wf in workflows {
+            if !wf.enabled {
+                continue;
+            }
+            let Some(secs) = wf.trigger.schedule_secs.filter(|s| *s > 0) else {
+                continue;
+            };
+            if self.trigger_catalog.get(&wf.trigger.trigger_type).is_none() {
+                tracing::warn!(
+                    workflow_id = %wf.id,
+                    trigger_type = %wf.trigger.trigger_type,
+                    "skipping schedule for workflow with unknown trigger type"
+                );
+                continue;
+            }
+            desired.insert(wf.id, (wf.trigger.trigger_type, secs));
+        }
+
+        let mut tasks = self
+            .dynamic_tasks
+            .lock()
+            .map_err(|_| StoreError::Backend("scheduler mutex poisoned".to_string()))?;
+
+        // Cancel removed, disabled, or changed schedule tasks.
+        let existing_ids: HashSet<String> = tasks.keys().cloned().collect();
+        for wf_id in existing_ids {
+            let should_keep = desired.get(&wf_id).zip(tasks.get(&wf_id)).is_some_and(
+                |((t_type, secs), entry)| {
+                    entry.trigger_type == *t_type && entry.schedule_secs == *secs
+                },
+            );
+            if !should_keep && let Some(entry) = tasks.remove(&wf_id) {
+                tracing::info!(workflow_id = %wf_id, "stopping dynamic workflow schedule");
+                entry.cancel.cancel();
+            }
+        }
+
+        // Spawn newly active schedule tasks.
+        for (wf_id, (trigger_type, schedule_secs)) in desired {
+            if tasks.contains_key(&wf_id) {
+                continue;
+            }
+            let child_cancel = root_cancel.child_token();
+            let scheduler = Arc::clone(self);
+            let task_wf_id = wf_id.clone();
+            let task_token = child_cancel.clone();
+            let period = Duration::from_secs(schedule_secs);
+
+            tracing::info!(
+                workflow_id = %wf_id,
+                %trigger_type,
+                schedule_secs,
+                "starting dynamic workflow schedule"
+            );
+
+            let handle = tokio::spawn(async move {
+                let mut ticker = if poll_immediately {
+                    tokio::time::interval(period)
+                } else {
+                    tokio::time::interval_at(tokio::time::Instant::now() + period, period)
+                };
+                ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+                loop {
+                    tokio::select! {
+                        () = task_token.cancelled() => {
+                            tracing::debug!(workflow_id = %task_wf_id, "dynamic workflow trigger task cancelled");
+                            break;
+                        }
+                        _ = ticker.tick() => {
+                            match scheduler.run_workflow_now(&task_wf_id).await {
+                                Ok(report) => {
+                                    tracing::debug!(
+                                        workflow_id = %task_wf_id,
+                                        jobs_enqueued = report.jobs_enqueued,
+                                        events_skipped = report.events_skipped,
+                                        "dynamic workflow trigger poll completed"
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::error!(
+                                        workflow_id = %task_wf_id,
+                                        %err,
+                                        "dynamic workflow trigger poll failed"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            tasks.insert(
+                wf_id,
+                DynamicScheduleEntry {
+                    trigger_type,
+                    schedule_secs,
+                    cancel: child_cancel,
+                    _handle: handle,
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Executes a DB-backed workflow's trigger once immediately and records its
+    /// status in `trigger_state` keyed on `workflow_id`.
+    pub async fn run_workflow_now(&self, workflow_id: &str) -> Result<TriggerReport, TriggerError> {
+        let workflow = self
+            .store
+            .get_workflow(workflow_id)
+            .await?
+            .ok_or_else(|| TriggerError::NotFound(workflow_id.to_string()))?;
+
+        let handler = self
+            .trigger_catalog
+            .get(&workflow.trigger.trigger_type)
+            .ok_or_else(|| {
+                TriggerError::Execution(format!(
+                    "unregistered trigger type '{}' for workflow '{}'",
+                    workflow.trigger.trigger_type, workflow.id
+                ))
+            })?;
+
+        let config = workflow.trigger.config.clone();
+        let ctx = TriggerContext {
+            trigger_id: workflow.id.clone(),
+            workflow: Some(workflow),
+            store: Arc::clone(&self.store),
+            registry: Arc::clone(&self.registry),
+            workspaces: Arc::clone(&self.workspaces),
+            enqueue_notify: Arc::clone(&self.enqueue_notify),
+        };
+
+        let result = handler.run(&ctx, &config).await;
+        self.record_trigger_outcome(workflow_id, &result).await?;
+        result
+    }
+
+    /// Executes a registered legacy trigger once immediately and persists its run status.
     pub async fn run_trigger_now(&self, trigger_id: &str) -> Result<TriggerReport, TriggerError> {
         let trigger = self
             .triggers
@@ -552,6 +1113,7 @@ impl TriggerScheduler {
 
         let ctx = TriggerContext {
             trigger_id: trigger_id.to_string(),
+            workflow: None,
             store: Arc::clone(&self.store),
             registry: Arc::clone(&self.registry),
             workspaces: Arc::clone(&self.workspaces),
@@ -559,8 +1121,16 @@ impl TriggerScheduler {
         };
 
         let result = trigger.run(&ctx).await;
-        let run_at_ms = now_epoch_ms();
+        self.record_trigger_outcome(trigger_id, &result).await?;
+        result
+    }
 
+    async fn record_trigger_outcome(
+        &self,
+        trigger_id: &str,
+        result: &Result<TriggerReport, TriggerError>,
+    ) -> Result<(), StoreError> {
+        let run_at_ms = now_epoch_ms();
         let existing_cursor = self
             .store
             .get_trigger_state(trigger_id)
@@ -568,7 +1138,7 @@ impl TriggerScheduler {
             .map(|s| s.cursor)
             .unwrap_or_else(|| JsonValue::Object(Map::new()));
 
-        let state = match &result {
+        let state = match result {
             Ok(_) => TriggerStateRecord {
                 trigger_id: trigger_id.to_string(),
                 cursor: existing_cursor,
@@ -584,12 +1154,10 @@ impl TriggerScheduler {
                 last_error: Some(err.to_string()),
             },
         };
-        self.store.upsert_trigger_state(&state).await?;
-
-        result
+        self.store.upsert_trigger_state(&state).await
     }
 
-    /// Spawns background Tokio tasks for all [`TriggerKind::Interval`] triggers.
+    /// Spawns background Tokio tasks for all legacy [`TriggerKind::Interval`] triggers.
     #[must_use]
     pub fn spawn_all(self: &Arc<Self>, cancel: CancellationToken) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();

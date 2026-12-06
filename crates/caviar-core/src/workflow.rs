@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use caviar_protocol::JobId;
+use caviar_protocol::{JobId, StepRetryPolicy};
 use serde_json::Value as JsonValue;
 use thiserror::Error;
 
@@ -38,6 +38,19 @@ impl RetryPolicy {
             max_attempts,
             base_delay,
             max_delay,
+        }
+    }
+
+    /// Converts an optional DB [`StepRetryPolicy`] into a runtime [`RetryPolicy`].
+    #[must_use]
+    pub fn from_step_policy(policy: Option<&StepRetryPolicy>) -> Self {
+        match policy {
+            Some(p) => Self {
+                max_attempts: p.max_attempts.max(1),
+                base_delay: Duration::from_secs(p.base_delay_secs.max(1)),
+                max_delay: Duration::from_secs(p.max_delay_secs.max(p.base_delay_secs.max(1))),
+            },
+            None => Self::default(),
         }
     }
 

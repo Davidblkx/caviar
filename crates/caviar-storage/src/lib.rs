@@ -2,6 +2,7 @@
 //! `trigger_state`, `processed_events`, and authentication tables).
 
 pub mod auth;
+mod workflows;
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -13,7 +14,9 @@ use async_trait::async_trait;
 use caviar_core::{
     JobHistoryEntry, NewQueueJob, QueueJob, StoreError, TriggerStateRecord, WorkflowStore,
 };
-use caviar_protocol::{HistoryStatus, JobId, JobStatus, NodeTraceEntry, TriggerRunStatus};
+use caviar_protocol::{
+    HistoryStatus, JobId, JobStatus, NodeTraceEntry, TriggerRunStatus, WorkflowDefinition,
+};
 use serde_json::Value as JsonValue;
 use sqlx::Row;
 use sqlx::sqlite::{
@@ -106,10 +109,10 @@ impl SqliteStore {
         let status_str = status.map(HistoryStatus::as_str);
         let rows = sqlx::query(
             "SELECT
-                 id, topic, workflow_name, status, trigger_source,
+                 id, workflow_id, topic, workflow_name, status, trigger_source,
                  summary_json, node_trace_json, started_at, finished_at
              FROM job_history
-             WHERE (?1 IS NULL OR topic = ?1)
+             WHERE (?1 IS NULL OR topic = ?1 OR workflow_id = ?1)
                AND (?2 IS NULL OR status = ?2)
              ORDER BY finished_at DESC, id DESC
              LIMIT ?3 OFFSET ?4",
@@ -186,15 +189,21 @@ impl WorkflowStore for SqliteStore {
 
         let metadata_json = serialize_json(&job.metadata)?;
         let max_attempts = i64::from(job.max_attempts);
+        let workflow_id = if job.workflow_id.is_empty() {
+            &job.topic
+        } else {
+            &job.workflow_id
+        };
 
         sqlx::query(
             "INSERT INTO queue_jobs (
-                id, topic, workflow_name, step_index, current_node_id, status,
+                id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                 attempt, max_attempts, next_run_at, trigger_source, metadata_json,
                 node_trace_json, last_error, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, 0, ?4, ?5, 0, ?6, ?7, ?8, ?9, '[]', NULL, ?10, ?10)",
+             ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 0, ?7, ?8, ?9, ?10, '[]', NULL, ?11, ?11)",
         )
         .bind(&job_id_str)
+        .bind(workflow_id)
         .bind(&job.topic)
         .bind(&job.workflow_name)
         .bind(&job.current_node_id)
@@ -223,7 +232,7 @@ impl WorkflowStore for SqliteStore {
                  LIMIT 1
              )
              RETURNING
-                 id, topic, workflow_name, step_index, current_node_id, status,
+                 id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
                  node_trace_json, last_error, created_at, updated_at",
         )
@@ -363,13 +372,20 @@ impl WorkflowStore for SqliteStore {
         let trace_json = serialize_json(trace)?;
         let id_str = job.id.to_string();
 
+        let workflow_id = if job.workflow_id.is_empty() {
+            &job.topic
+        } else {
+            &job.workflow_id
+        };
+
         sqlx::query(
             "INSERT INTO job_history (
-                id, topic, workflow_name, status, trigger_source,
+                id, workflow_id, topic, workflow_name, status, trigger_source,
                 summary_json, node_trace_json, started_at, finished_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(&id_str)
+        .bind(workflow_id)
         .bind(&job.topic)
         .bind(&job.workflow_name)
         .bind(HistoryStatus::Completed.as_str())
@@ -424,7 +440,7 @@ impl WorkflowStore for SqliteStore {
 
         let existing = sqlx::query(
             "SELECT
-                 id, topic, workflow_name, step_index, current_node_id, status,
+                 id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
                  node_trace_json, last_error, created_at, updated_at
              FROM queue_jobs WHERE id = ?1",
@@ -442,14 +458,20 @@ impl WorkflowStore for SqliteStore {
         let job = parse_queue_job_row(row)?;
         let summary_json = serialize_json(&serde_json::json!({ "reason": reason }))?;
         let trace_json = serialize_json(&job.node_trace)?;
+        let workflow_id = if job.workflow_id.is_empty() {
+            &job.topic
+        } else {
+            &job.workflow_id
+        };
 
         sqlx::query(
             "INSERT INTO job_history (
-                id, topic, workflow_name, status, trigger_source,
+                id, workflow_id, topic, workflow_name, status, trigger_source,
                 summary_json, node_trace_json, started_at, finished_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(&id_str)
+        .bind(workflow_id)
         .bind(&job.topic)
         .bind(&job.workflow_name)
         .bind(HistoryStatus::Cancelled.as_str())
@@ -475,7 +497,7 @@ impl WorkflowStore for SqliteStore {
     async fn get_job(&self, job_id: JobId) -> Result<Option<QueueJob>, StoreError> {
         let row = sqlx::query(
             "SELECT
-                 id, topic, workflow_name, step_index, current_node_id, status,
+                 id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
                  node_trace_json, last_error, created_at, updated_at
              FROM queue_jobs WHERE id = ?1",
@@ -491,7 +513,7 @@ impl WorkflowStore for SqliteStore {
     async fn list_queue_jobs(&self) -> Result<Vec<QueueJob>, StoreError> {
         let rows = sqlx::query(
             "SELECT
-                 id, topic, workflow_name, step_index, current_node_id, status,
+                 id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
                  node_trace_json, last_error, created_at, updated_at
              FROM queue_jobs
@@ -511,7 +533,7 @@ impl WorkflowStore for SqliteStore {
     ) -> Result<Vec<JobHistoryEntry>, StoreError> {
         let rows = sqlx::query(
             "SELECT
-                 id, topic, workflow_name, status, trigger_source,
+                 id, workflow_id, topic, workflow_name, status, trigger_source,
                  summary_json, node_trace_json, started_at, finished_at
              FROM job_history
              ORDER BY finished_at DESC, id DESC
@@ -578,13 +600,44 @@ impl WorkflowStore for SqliteStore {
 
         rows.into_iter().map(parse_trigger_state_row).collect()
     }
+
+    async fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>, StoreError> {
+        workflows::list_workflows(&self.pool).await
+    }
+
+    async fn get_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowDefinition>, StoreError> {
+        workflows::get_workflow(&self.pool, workflow_id).await
+    }
+
+    async fn create_workflow(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<WorkflowDefinition, StoreError> {
+        workflows::create_workflow(&self.pool, workflow).await
+    }
+
+    async fn update_workflow(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<WorkflowDefinition, StoreError> {
+        workflows::update_workflow(&self.pool, workflow).await
+    }
+
+    async fn delete_workflow(&self, workflow_id: &str) -> Result<bool, StoreError> {
+        workflows::delete_workflow(&self.pool, workflow_id).await
+    }
 }
 
 pub(crate) fn map_sqlx_err(err: sqlx::Error) -> StoreError {
     StoreError::Backend(err.to_string())
 }
 
-fn serialize_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<String, StoreError> {
+pub(crate) fn serialize_json<T: serde::Serialize + ?Sized>(
+    value: &T,
+) -> Result<String, StoreError> {
     serde_json::to_string(value).map_err(|err| StoreError::CorruptData(err.to_string()))
 }
 
@@ -616,9 +669,18 @@ fn parse_queue_job_row(row: SqliteRow) -> Result<QueueJob, StoreError> {
     let node_trace: Vec<NodeTraceEntry> = serde_json::from_str(&trace_str)
         .map_err(|err| StoreError::CorruptData(format!("invalid node_trace_json: {err}")))?;
 
+    let topic: String = row.try_get("topic").map_err(map_sqlx_err)?;
+    let workflow_id: String = row.try_get("workflow_id").map_err(map_sqlx_err)?;
+    let workflow_id = if workflow_id.is_empty() {
+        topic.clone()
+    } else {
+        workflow_id
+    };
+
     Ok(QueueJob {
         id,
-        topic: row.try_get("topic").map_err(map_sqlx_err)?,
+        workflow_id,
+        topic,
         workflow_name: row.try_get("workflow_name").map_err(map_sqlx_err)?,
         step_index,
         current_node_id: row.try_get("current_node_id").map_err(map_sqlx_err)?,
@@ -651,9 +713,18 @@ fn parse_history_row(row: SqliteRow) -> Result<JobHistoryEntry, StoreError> {
     let node_trace: Vec<NodeTraceEntry> = serde_json::from_str(&trace_str)
         .map_err(|err| StoreError::CorruptData(format!("invalid node_trace_json: {err}")))?;
 
+    let topic: String = row.try_get("topic").map_err(map_sqlx_err)?;
+    let workflow_id: String = row.try_get("workflow_id").map_err(map_sqlx_err)?;
+    let workflow_id = if workflow_id.is_empty() {
+        topic.clone()
+    } else {
+        workflow_id
+    };
+
     Ok(JobHistoryEntry {
         id,
-        topic: row.try_get("topic").map_err(map_sqlx_err)?,
+        workflow_id,
+        topic,
         workflow_name: row.try_get("workflow_name").map_err(map_sqlx_err)?,
         status,
         trigger_source: row.try_get("trigger_source").map_err(map_sqlx_err)?,

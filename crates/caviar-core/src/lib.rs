@@ -27,4 +27,7 @@ pub use workflow::{
     Node, NodeContext, NodeOutcome, NodeStep, RegistryError, RetryPolicy, Trigger, TriggerError,
     TriggerKind, TriggerReport, Workflow, WorkflowRegistry,
 };
-pub use workspace::{WorkspaceDraft, WorkspaceError, WorkspaceHandle, WorkspaceManager};
+pub use workspace::{
+    STEPS_DIR, TRIGGER_OUTPUT_FILE, WorkspaceDraft, WorkspaceError, WorkspaceHandle,
+    WorkspaceManager,
+};

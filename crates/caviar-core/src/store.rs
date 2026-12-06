@@ -3,7 +3,9 @@
 //! Concrete persistence (SQLite via `sqlx`) is implemented in `caviar-storage`.
 
 use async_trait::async_trait;
-use caviar_protocol::{HistoryStatus, JobId, JobStatus, NodeTraceEntry, TriggerRunStatus};
+use caviar_protocol::{
+    HistoryStatus, JobId, JobStatus, NodeTraceEntry, TriggerRunStatus, WorkflowDefinition,
+};
 use serde_json::Value as JsonValue;
 use thiserror::Error;
 
@@ -18,12 +20,19 @@ pub enum StoreError {
 
     #[error("job '{0}' not found")]
     JobNotFound(JobId),
+
+    #[error("workflow '{0}' not found")]
+    WorkflowNotFound(String),
+
+    #[error("workflow '{0}' already exists")]
+    WorkflowAlreadyExists(String),
 }
 
 /// Active durable job stored in `queue_jobs`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueJob {
     pub id: JobId,
+    pub workflow_id: String,
     pub topic: String,
     pub workflow_name: String,
     pub step_index: usize,
@@ -44,6 +53,7 @@ pub struct QueueJob {
 #[derive(Debug, Clone)]
 pub struct NewQueueJob {
     pub id: JobId,
+    pub workflow_id: String,
     pub topic: String,
     pub workflow_name: String,
     pub current_node_id: String,
@@ -59,6 +69,7 @@ pub struct NewQueueJob {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobHistoryEntry {
     pub id: JobId,
+    pub workflow_id: String,
     pub topic: String,
     pub workflow_name: String,
     pub status: HistoryStatus,
@@ -178,4 +189,28 @@ pub trait WorkflowStore: Send + Sync {
 
     /// Lists persisted state for all triggers.
     async fn list_trigger_states(&self) -> Result<Vec<TriggerStateRecord>, StoreError>;
+
+    /// Lists all dynamic workflow definitions ordered by `id ASC`.
+    async fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>, StoreError>;
+
+    /// Fetches a single dynamic workflow definition by `workflow_id`.
+    async fn get_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowDefinition>, StoreError>;
+
+    /// Inserts a new dynamic workflow definition (`version = 1`).
+    async fn create_workflow(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<WorkflowDefinition, StoreError>;
+
+    /// Updates an existing dynamic workflow definition, incrementing `version`.
+    async fn update_workflow(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<WorkflowDefinition, StoreError>;
+
+    /// Deletes a dynamic workflow definition by ID. Returns `true` if a row was deleted.
+    async fn delete_workflow(&self, workflow_id: &str) -> Result<bool, StoreError>;
 }
