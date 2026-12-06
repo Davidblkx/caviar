@@ -5,11 +5,12 @@ services:
     restart: unless-stopped
     environment:
       CAVIAR_SIDECAR_TOKEN: ${CAVIAR_SIDECAR_TOKEN:-}
+      GOMEMLIMIT: 480MiB
     volumes:
       - bridge_data:/data
     networks:
       - caviar_internal
-    mem_limit: 384m
+    mem_limit: 640m
 
   caviar:
     image: ghcr.io/davidblkx/caviar:latest

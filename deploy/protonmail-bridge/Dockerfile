@@ -78,6 +78,7 @@ RUN chmod +x /app/entrypoint.sh /usr/local/bin/bridge /usr/local/bin/proton-brid
 ENV HOME=/data \
     GNUPGHOME=/data/.gnupg \
     PASSWORD_STORE_DIR=/data/.password-store \
+    GOMEMLIMIT=480MiB \
     PROTON_SIDECAR_BIND=0.0.0.0:8090 \
     PROTON_BRIDGE_BIN=/usr/local/bin/bridge \
     PROTON_IMAP_HOST=127.0.0.1 \

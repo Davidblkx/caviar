@@ -123,9 +123,11 @@ impl CliBridgeController {
 
     async fn wait_for_imap_port(&self) {
         let addr = format!("{}:{}", self.imap_host, self.imap_port);
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             if TcpStream::connect(&addr).await.is_ok() {
+                // Allow Gluon a brief moment to finish unlocking the local IMAP user DB.
+                tokio::time::sleep(Duration::from_secs(2)).await;
                 return;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -137,8 +139,33 @@ impl CliBridgeController {
 #[async_trait]
 impl BridgeController for CliBridgeController {
     async fn credentials(&self) -> Option<BridgeCredentials> {
-        let guard = self.state.lock().await;
-        guard.credentials.clone()
+        let mut guard = self.state.lock().await;
+        let creds = guard.credentials.clone()?;
+
+        let needs_restart = match guard.daemon.as_mut() {
+            None => true,
+            Some(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    tracing::warn!(
+                        ?status,
+                        "local proton-bridge daemon exited unexpectedly; restarting"
+                    );
+                    guard.daemon = None;
+                    true
+                }
+                Ok(None) => false,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to poll proton-bridge daemon status; restarting");
+                    true
+                }
+            },
+        };
+
+        if needs_restart && let Err(err) = self.start_daemon_locked(&mut guard).await {
+            tracing::error!(%err, "failed to restart local proton-bridge daemon");
+        }
+
+        Some(creds)
     }
 
     async fn bootstrap(&self) -> Result<Option<BridgeCredentials>, BridgeError> {
@@ -313,6 +340,45 @@ fn send_shell_command(
     }
 }
 
+fn is_locked_info_output(clean: &str) -> bool {
+    let lower = clean.to_ascii_lowercase();
+    lower.contains("currently locked") || lower.contains("please wait")
+}
+
+/// Runs `info` inside an active `proton-bridge --cli` PTY session, retrying while
+/// Proton Bridge is still asynchronously unlocking a persisted user from `vault.enc`.
+fn query_cli_info_until_unlocked(
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<String, BridgeError> {
+    let mut last_captured = String::new();
+    for attempt in 0..20 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        let mut out = send_shell_command(reader, writer, "info")?;
+        let _ = read_until_any(
+            reader,
+            &mut out,
+            &[">>>", "no active accounts"],
+            Duration::from_secs(15),
+        )?;
+        let captured = strip_ansi(&out);
+        if parse_bridge_info_output(&captured).is_some() {
+            return Ok(captured);
+        }
+        last_captured = captured;
+        if !is_locked_info_output(&last_captured) {
+            break;
+        }
+        tracing::debug!(
+            attempt = attempt + 1,
+            "proton-bridge account still unlocking; retrying 'info'"
+        );
+    }
+    Ok(last_captured)
+}
+
 fn run_cli_info(bridge_bin: &str) -> Result<String, BridgeError> {
     let BridgePtySession {
         mut reader,
@@ -322,14 +388,7 @@ fn run_cli_info(bridge_bin: &str) -> Result<String, BridgeError> {
     let mut buf = String::new();
     let _ = read_until_any(&mut *reader, &mut buf, &[">>>"], Duration::from_secs(15))?;
 
-    let mut out = send_shell_command(&mut *reader, &mut *writer, "info")?;
-    let _ = read_until_any(
-        &mut *reader,
-        &mut out,
-        &[">>>", "no active accounts"],
-        Duration::from_secs(15),
-    )?;
-    let captured = strip_ansi(&out);
+    let captured = query_cli_info_until_unlocked(&mut *reader, &mut *writer)?;
 
     let _ = send_line(&mut *writer, "exit");
     let _ = child.kill();
@@ -479,14 +538,7 @@ fn run_cli_login(
         }
     }
 
-    let mut info_buf = send_shell_command(&mut *reader, &mut *writer, "info")?;
-    let _ = read_until_any(
-        &mut *reader,
-        &mut info_buf,
-        &[">>>", "no active accounts"],
-        Duration::from_secs(15),
-    )?;
-    let info_output = strip_ansi(&info_buf);
+    let info_output = query_cli_info_until_unlocked(&mut *reader, &mut *writer)?;
 
     let _ = send_line(&mut *writer, "exit");
     let _ = child.kill();
@@ -576,5 +628,9 @@ mod tests {
     fn returns_none_when_no_account_configured() {
         let empty = "No active accounts found.\n>>> ";
         assert!(parse_bridge_info_output(empty).is_none());
+        assert!(!is_locked_info_output(empty));
+        assert!(is_locked_info_output(
+            "User example is currently locked. Please wait and try again."
+        ));
     }
 }
