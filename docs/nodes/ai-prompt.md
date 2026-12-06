@@ -4,7 +4,7 @@ Calls OpenRouter (or any OpenAI-compatible `/chat/completions` API) with a templ
 
 ## Configuration
 
-- Runtime env var: `CAVIAR_AI_API_KEY` (or `OPENROUTER_API_KEY`), optional `CAVIAR_AI_BASE_URL` (defaults to `https://openrouter.ai/api/v1`), optional `CAVIAR_AI_DEFAULT_MODEL` (defaults to `google/gemini-2.5-flash`).
+- Runtime env var: `CAVIAR_AI_API_KEY` (or `OPENROUTER_API_KEY`), optional `CAVIAR_AI_BASE_URL` (defaults to `https://openrouter.ai/api/v1`), optional `CAVIAR_AI_DEFAULT_MODEL` (defaults to `google/gemini-3.1-flash-lite`).
 - Step config keys: `model`, `system_prompt`, `prompt`, `expect_json` (default `true`), `json_schema` (optional), `max_input_chars` (default `12000`), `temperature`, `max_tokens`.
 
 ## Outputs

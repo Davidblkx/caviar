@@ -17,10 +17,10 @@ Add your OpenRouter API key to your `.env` file on the server (and restart `cavi
 CAVIAR_AI_API_KEY=sk-or-v1-...
 # Optional overrides:
 # CAVIAR_AI_BASE_URL=https://openrouter.ai/api/v1
-# CAVIAR_AI_DEFAULT_MODEL=google/gemini-2.5-flash
+# CAVIAR_AI_DEFAULT_MODEL=google/gemini-3.1-flash-lite
 ```
 
-Every `ai_prompt` and `ledger_classify` step can override `model` individually (e.g., `google/gemini-2.5-flash-lite` for cheap inbox triage, `google/gemini-2.5-flash` or `anthropic/claude-haiku-4.5` for extraction & classification).
+Every `ai_prompt` and `ledger_classify` step can override `model` individually (e.g., `google/gemini-2.5-flash-lite` for cheap inbox triage, `google/gemini-3.1-flash-lite` or `anthropic/claude-haiku-4.5` for extraction & classification).
 
 ## Universal Invoice Triage Workflow (JSON)
 
@@ -86,7 +86,7 @@ In the **Workflows** tab, click **+ New Workflow** → **Raw JSON**, paste the J
       "name": "Extract Invoice Fields",
       "when": "{{ steps.triage.is_invoice }} == true",
       "config": {
-        "model": "google/gemini-2.5-flash",
+        "model": "google/gemini-3.1-flash-lite",
         "system_prompt": "Extract invoice details in EUR. Return ONLY valid JSON with keys: vendor (string), invoice_date (YYYY-MM-DD), amount_eur (positive decimal string like \"42.50\"), category_id (one of: housing_utilities, groceries, ev_transport, health, insurance_taxes, phone_internet, dining_out, shopping, entertainment, subscriptions, travel, other_non_essential), essentiality (\"essential\" or \"non_essential\").",
         "prompt": "Subject: {{ trigger.subject }}\nFrom: {{ trigger.from }}\nPDF Text:\n{{ steps.parse_pdf.full_text | default(\"\") }}\nEmail Body:\n{{ trigger.body_text }}",
         "expect_json": true,

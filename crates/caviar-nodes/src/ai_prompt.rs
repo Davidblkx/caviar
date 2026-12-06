@@ -62,7 +62,7 @@ fn default_api_base_url() -> String {
 }
 
 fn default_model() -> String {
-    "google/gemini-2.5-flash".to_string()
+    "google/gemini-3.1-flash-lite".to_string()
 }
 
 const fn default_timeout_secs() -> u64 {
@@ -430,8 +430,8 @@ impl NodeHandler for AiPromptNode {
                     field_type: ConfigFieldType::String,
                     required: false,
                     supports_templates: false,
-                    default_value: Some(json!("google/gemini-2.5-flash")),
-                    description: "OpenRouter model slug (e.g. google/gemini-2.5-flash, google/gemini-2.5-flash-lite, anthropic/claude-haiku-4.5)."
+                    default_value: Some(json!("google/gemini-3.1-flash-lite")),
+                    description: "OpenRouter model slug (e.g. google/gemini-3.1-flash-lite, google/gemini-2.5-flash-lite, anthropic/claude-haiku-4.5)."
                         .to_string(),
                 },
                 ConfigFieldSchema {

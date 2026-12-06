@@ -603,7 +603,7 @@ impl NodeHandler for LedgerClassifyNode {
                     field_type: ConfigFieldType::String,
                     required: false,
                     supports_templates: false,
-                    default_value: Some(json!("google/gemini-2.5-flash")),
+                    default_value: Some(json!("google/gemini-3.1-flash-lite")),
                     description: "Optional model ID override for Tier-3 AI classification."
                         .to_string(),
                 },
