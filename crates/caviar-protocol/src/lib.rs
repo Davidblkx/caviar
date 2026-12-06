@@ -1,6 +1,10 @@
 //! Shared protocol DTOs, identifiers, and status enums used across
 //! the Caviar server, web dashboard, and future mobile clients.
 
+pub mod finance;
+
+pub use finance::*;
+
 use std::fmt;
 use std::str::FromStr;
 

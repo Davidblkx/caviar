@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod config;
 pub mod engine;
+pub mod finance;
 pub mod store;
 pub mod template;
 pub mod workflow;
@@ -19,6 +20,12 @@ pub use config::{
 pub use engine::{
     EngineError, HumanInputSubmitError, JobDraft, TriggerContext, TriggerScheduler, WorkflowEngine,
     submit_job_human_input,
+};
+pub use finance::{
+    FinanceStore, LedgerQueryFilter, MerchantMemoryMatch, ParsedBankCsvRow,
+    compute_bank_row_fingerprint, format_eur_cents, iso_date_to_days, match_classification_rule,
+    normalize_text, parse_bank_csv, parse_date_iso, parse_eur_to_cents,
+    score_reconciliation_candidate, split_csv_line,
 };
 pub use store::{
     JobHistoryEntry, NewQueueJob, QueueJob, StoreError, TriggerStateRecord, WorkflowStore,

@@ -2,6 +2,7 @@
 //! `trigger_state`, `processed_events`, and authentication tables).
 
 pub mod auth;
+mod finance;
 mod workflows;
 
 use std::path::{Path, PathBuf};
