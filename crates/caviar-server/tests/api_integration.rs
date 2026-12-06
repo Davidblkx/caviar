@@ -6,14 +6,16 @@ use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{Method, Request, StatusCode};
 use caviar_core::{
-    Node, NodeContext, NodeOutcome, Trigger, TriggerContext, TriggerError, TriggerKind,
-    TriggerReport, TriggerScheduler, WorkerConfig, Workflow, WorkflowEngine, WorkflowRegistry,
-    WorkspaceManager,
+    Node, NodeCatalog, NodeContext, NodeOutcome, Trigger, TriggerCatalog, TriggerContext,
+    TriggerError, TriggerHandler, TriggerKind, TriggerReport, TriggerScheduler, WorkerConfig,
+    Workflow, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
 };
+use caviar_nodes::{CleanupNode, RegexExtractorHandler};
 use caviar_protocol::{
-    AuthKind, AuthMeResponse, CreateTokenResponse, HistoryListResponse, HistoryStatus, JobStatus,
-    QueueJobSummary, TriggerRunResponse, TriggerSummary, WorkspaceFileContentResponse,
-    WorkspaceFilesResponse,
+    AuthKind, AuthMeResponse, CatalogResponse, CreateTokenResponse, HistoryListResponse,
+    HistoryStatus, JobStatus, QueueJobSummary, TriggerRunResponse, TriggerSummary,
+    TriggerTypeDescriptor, WorkflowDefinition, WorkflowRunResponse, WorkflowSummary,
+    WorkspaceFileContentResponse, WorkspaceFilesResponse,
 };
 use caviar_server::{AppState, AuthService, SESSION_COOKIE_NAME, build_router};
 use caviar_storage::SqliteStore;
@@ -75,6 +77,47 @@ impl Node for FailThenPassNode {
     }
 }
 
+struct StaticDynamicTrigger;
+
+#[async_trait]
+impl TriggerHandler for StaticDynamicTrigger {
+    fn descriptor(&self) -> TriggerTypeDescriptor {
+        TriggerTypeDescriptor {
+            type_id: "static_test".to_string(),
+            display_name: "Static Test Trigger".to_string(),
+            description: "Emits a static payload for API tests".to_string(),
+            supports_schedule: true,
+            config_schema: vec![],
+            outputs_schema: vec![],
+        }
+    }
+
+    async fn run(
+        &self,
+        ctx: &TriggerContext,
+        config: &serde_json::Value,
+    ) -> Result<TriggerReport, TriggerError> {
+        let body_text = config
+            .get("body_text")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Total: 19,50 EUR");
+        let draft = ctx
+            .create_job_for_workflow(
+                None,
+                json!({
+                    "subject": "API Dynamic Test",
+                    "body_text": body_text,
+                }),
+            )
+            .await?;
+        draft.commit().await?;
+        Ok(TriggerReport {
+            jobs_enqueued: 1,
+            events_skipped: 0,
+        })
+    }
+}
+
 async fn setup_test_app(
     password: &str,
     ui_dir: Option<std::path::PathBuf>,
@@ -94,6 +137,15 @@ async fn setup_test_app(
         .expect("register");
     let registry = Arc::new(registry);
 
+    let mut node_catalog = NodeCatalog::new();
+    node_catalog.register(Arc::new(RegexExtractorHandler));
+    node_catalog.register(Arc::new(CleanupNode));
+    let node_catalog = Arc::new(node_catalog);
+
+    let mut trigger_catalog = TriggerCatalog::new();
+    trigger_catalog.register(Arc::new(StaticDynamicTrigger));
+    let trigger_catalog = Arc::new(trigger_catalog);
+
     let engine = WorkflowEngine::new(
         store.clone(),
         registry.clone(),
@@ -104,7 +156,8 @@ async fn setup_test_app(
             default_max_attempts: 3,
             shutdown_timeout_secs: 5,
         },
-    );
+    )
+    .with_node_catalog(node_catalog.clone());
     let enqueue_notify = engine.enqueue_notify();
 
     let mut scheduler = TriggerScheduler::new(
@@ -112,7 +165,8 @@ async fn setup_test_app(
         registry,
         workspaces.clone(),
         enqueue_notify.clone(),
-    );
+    )
+    .with_trigger_catalog(trigger_catalog.clone());
     scheduler.register(Arc::new(MockApiTrigger {
         topic: "test_topic",
     }));
@@ -121,6 +175,8 @@ async fn setup_test_app(
     let state = AppState {
         store,
         workspaces,
+        node_catalog,
+        trigger_catalog,
         scheduler: Arc::new(scheduler),
         enqueue_notify,
         auth,
@@ -473,4 +529,290 @@ async fn serves_spa_fallback_and_json_404_for_unknown_api_routes() {
         .await
         .unwrap();
     assert_eq!(missing_api.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn dynamic_workflows_catalog_crud_validation_run_and_nested_files() {
+    let (_temp, app, engine, _) = setup_test_app("dyn-secret", None).await;
+
+    // Login & mint Bearer token (simulating an AI agent or dashboard client).
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"password": "dyn-secret"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = extract_cookie_pair(&login_resp);
+
+    let token_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/tokens")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"name": "agent"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let token: CreateTokenResponse = read_json(token_resp).await;
+    let bearer = format!("Bearer {}", token.plaintext_token);
+
+    // 1. Inspect /api/v1/catalog
+    let catalog_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/catalog")
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(catalog_resp.status(), StatusCode::OK);
+    let catalog: CatalogResponse = read_json(catalog_resp).await;
+    assert!(
+        catalog
+            .trigger_types
+            .iter()
+            .any(|t| t.type_id == "static_test")
+    );
+    assert!(
+        catalog
+            .node_types
+            .iter()
+            .any(|n| n.type_id == "regex_extractor")
+    );
+
+    // 2. Reject invalid workflow with forward step reference (400 Bad Request)
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows")
+                .header(AUTHORIZATION, &bearer)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "bad_wf",
+                        "name": "Bad",
+                        "enabled": true,
+                        "trigger": { "trigger_type": "static_test", "config": {} },
+                        "steps": [
+                            {
+                                "id": "first",
+                                "node_type": "regex_extractor",
+                                "config": { "input_text": "{{ steps.second.val }}", "fields": { "a": "a" } }
+                            },
+                            {
+                                "id": "second",
+                                "node_type": "cleanup",
+                                "config": {}
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Create valid dynamic workflow (201 Created)
+    let wf_body = json!({
+        "id": "agent_ev_wf",
+        "name": "Agent EV Flow",
+        "enabled": true,
+        "trigger": {
+            "trigger_type": "static_test",
+            "schedule_secs": 300,
+            "config": { "body_text": "Total: 27,80 EUR" }
+        },
+        "steps": [
+            {
+                "id": "extract",
+                "node_type": "regex_extractor",
+                "name": "Extract",
+                "config": {
+                    "input_text": "{{ trigger.body_text }}",
+                    "fields": {
+                        "amount": {
+                            "regex": "(?i)total[^\\d]*(\\d+[.,]\\d{2})",
+                            "required": true,
+                            "normalize_decimal": true
+                        }
+                    }
+                }
+            },
+            {
+                "id": "cleanup",
+                "node_type": "cleanup",
+                "name": "Cleanup",
+                "config": {
+                    "summary": { "paid": "{{ steps.extract.amount }}" }
+                }
+            }
+        ]
+    });
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows")
+                .header(AUTHORIZATION, &bearer)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(wf_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: WorkflowDefinition = read_json(create_resp).await;
+    assert_eq!(created.id, "agent_ev_wf");
+    assert_eq!(created.version, 1);
+
+    // Duplicate ID returns 409 Conflict
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows")
+                .header(AUTHORIZATION, &bearer)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(wf_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+
+    // 4. List & Update workflow (bumps version to 2)
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/workflows")
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let summaries: Vec<WorkflowSummary> = read_json(list_resp).await;
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].workflow.id, "agent_ev_wf");
+
+    let mut updated_body = wf_body.clone();
+    updated_body["name"] = json!("Agent EV Flow v2");
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/workflows/agent_ev_wf")
+                .header(AUTHORIZATION, &bearer)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(updated_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let updated: WorkflowDefinition = read_json(put_resp).await;
+    assert_eq!(updated.version, 2);
+    assert_eq!(updated.name, "Agent EV Flow v2");
+
+    // 5. Run workflow trigger, execute step 0 only, and inspect nested steps/extract.json via API!
+    let run_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows/agent_ev_wf/run")
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+    let run_out: WorkflowRunResponse = read_json(run_resp).await;
+    assert_eq!(run_out.jobs_enqueued, 1);
+
+    assert!(engine.process_one_due_job().await.expect("step 0"));
+
+    let queue_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/queue")
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let queue: Vec<QueueJobSummary> = read_json(queue_resp).await;
+    assert_eq!(queue.len(), 1);
+    let job_id = queue[0].id;
+
+    let files_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/queue/{job_id}/files"))
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let files: WorkspaceFilesResponse = read_json(files_resp).await;
+    assert_eq!(files.files, vec!["steps/extract.json", "trigger.json"]);
+
+    let nested_file_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/queue/{job_id}/files/steps/extract.json"))
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(nested_file_resp.status(), StatusCode::OK);
+    let content: WorkspaceFileContentResponse = read_json(nested_file_resp).await;
+    assert!(content.content.contains("27.80"));
+
+    // Finish step 1 (cleanup) and verify history
+    assert!(engine.process_one_due_job().await.expect("step 1"));
+
+    // 6. Delete workflow
+    let del_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/api/v1/workflows/agent_ev_wf")
+                .header(AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
 }

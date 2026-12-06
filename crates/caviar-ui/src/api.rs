@@ -1,10 +1,10 @@
 //! Typed HTTP client for Caviar's `/api/v1/*` JSON REST API.
 
 use caviar_protocol::{
-    ApiErrorResponse, ApiTokenSummary, AuthMeResponse, CreateTokenRequest, CreateTokenResponse,
-    HistoryListResponse, JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus,
-    QueueJobSummary, TriggerRunResponse, TriggerSummary, WorkspaceFileContentResponse,
-    WorkspaceFilesResponse,
+    ApiErrorResponse, ApiTokenSummary, AuthMeResponse, CatalogResponse, CreateTokenRequest,
+    CreateTokenResponse, HistoryListResponse, JobId, LoginRequest, ProtonAuthRequest,
+    ProtonBridgeStatus, QueueJobSummary, UpsertWorkflowRequest, WorkflowDefinition,
+    WorkflowRunResponse, WorkflowSummary, WorkspaceFileContentResponse, WorkspaceFilesResponse,
 };
 use gloo_net::http::{Request, Response};
 use serde::Serialize;
@@ -94,14 +94,41 @@ pub async fn list_history(
     get_json(&url).await
 }
 
-/// Lists registered triggers and their latest persisted run states.
-pub async fn list_triggers() -> Result<Vec<TriggerSummary>, String> {
-    get_json(&format!("{API_BASE}/triggers")).await
+/// Fetches available trigger and node types and their configuration schemas.
+pub async fn get_catalog() -> Result<CatalogResponse, String> {
+    get_json(&format!("{API_BASE}/catalog")).await
 }
 
-/// Manually runs a trigger immediately.
-pub async fn run_trigger(trigger_id: &str) -> Result<TriggerRunResponse, String> {
-    let resp = Request::post(&format!("{API_BASE}/triggers/{trigger_id}/run"))
+/// Lists all DB-backed workflows with their latest trigger run status.
+pub async fn list_workflows() -> Result<Vec<WorkflowSummary>, String> {
+    get_json(&format!("{API_BASE}/workflows")).await
+}
+
+/// Creates a new dynamic workflow definition.
+pub async fn create_workflow(req: &UpsertWorkflowRequest) -> Result<WorkflowDefinition, String> {
+    post_json(&format!("{API_BASE}/workflows"), req).await
+}
+
+/// Updates an existing dynamic workflow definition.
+pub async fn update_workflow(
+    workflow_id: &str,
+    req: &UpsertWorkflowRequest,
+) -> Result<WorkflowDefinition, String> {
+    put_json(&format!("{API_BASE}/workflows/{workflow_id}"), req).await
+}
+
+/// Deletes a dynamic workflow definition.
+pub async fn delete_workflow(workflow_id: &str) -> Result<(), String> {
+    let resp = Request::delete(&format!("{API_BASE}/workflows/{workflow_id}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    ensure_ok(resp).await
+}
+
+/// Runs a workflow's trigger immediately.
+pub async fn run_workflow(workflow_id: &str) -> Result<WorkflowRunResponse, String> {
+    let resp = Request::post(&format!("{API_BASE}/workflows/{workflow_id}/run"))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -163,6 +190,16 @@ async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
 
 async fn post_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Result<T, String> {
     let resp = Request::post(url)
+        .json(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+async fn put_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Result<T, String> {
+    let resp = Request::put(url)
         .json(body)
         .map_err(|e| e.to_string())?
         .send()

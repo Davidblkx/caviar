@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node_catalog = Arc::new(build_builtin_node_catalog(&config, &secrets)?);
     let engine = WorkflowEngine::new_dynamic(
         store.clone(),
-        node_catalog,
+        node_catalog.clone(),
         workspaces.clone(),
         config.worker.clone(),
     );
@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let trigger_catalog = Arc::new(build_builtin_trigger_catalog(proton_cfg));
     let scheduler = Arc::new(TriggerScheduler::new_dynamic(
         store.clone(),
-        trigger_catalog,
+        trigger_catalog.clone(),
         workspaces.clone(),
         enqueue_notify.clone(),
     ));
@@ -74,6 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_state = AppState {
         store,
         workspaces,
+        node_catalog,
+        trigger_catalog,
         scheduler,
         enqueue_notify,
         auth,

@@ -1,11 +1,11 @@
 //! Caviar operational web dashboard built with Dioxus 0.7 (Web WASM).
 
 mod api;
+mod workflows;
 
 use caviar_protocol::{
     ApiTokenSummary, HistoryEntrySummary, HistoryStatus, JobId, JobStatus, ProtonAuthRequest,
-    ProtonBridgeStatus, QueueJobSummary, TriggerRunStatus, TriggerSummary,
-    WorkspaceFileContentResponse,
+    ProtonBridgeStatus, QueueJobSummary, WorkspaceFileContentResponse,
 };
 use dioxus::prelude::*;
 
@@ -79,13 +79,32 @@ pre {
   background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
   padding: 0.75rem; overflow-x: auto; font-size: 0.82rem; margin: 0.5rem 0 0;
 }
+.field-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem;
+}
+.field-label {
+  display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.3rem; font-weight: 600;
+}
+.pipe-arrow {
+  text-align: center; color: var(--muted); font-size: 1.25rem; line-height: 1; margin: 0.25rem 0 0.5rem;
+}
+.chip-row {
+  display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.4rem;
+}
+.chip {
+  display: inline-block; padding: 0.15rem 0.45rem; border-radius: 5px;
+  border: 1px solid var(--border); background: #1e2433; color: #b7c7ff;
+  font-size: 0.75rem;
+}
+.chip-btn { cursor: pointer; }
+.chip-btn:hover { border-color: var(--accent); background: #26314a; }
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Queue,
     History,
-    Triggers,
+    Workflows,
     Tokens,
 }
 
@@ -214,9 +233,9 @@ fn DashboardView(on_logged_out: EventHandler<()>) -> Element {
                         "History"
                     }
                     button {
-                        class: if active_tab() == Tab::Triggers { "btn btn-active" } else { "btn" },
-                        onclick: move |_| active_tab.set(Tab::Triggers),
-                        "Triggers"
+                        class: if active_tab() == Tab::Workflows { "btn btn-active" } else { "btn" },
+                        onclick: move |_| active_tab.set(Tab::Workflows),
+                        "Workflows"
                     }
                     button {
                         class: if active_tab() == Tab::Tokens { "btn btn-active" } else { "btn" },
@@ -241,7 +260,10 @@ fn DashboardView(on_logged_out: EventHandler<()>) -> Element {
             match active_tab() {
                 Tab::Queue => rsx! { QueuePanel { refresh_nonce: refresh_nonce() } },
                 Tab::History => rsx! { HistoryPanel { refresh_nonce: refresh_nonce() } },
-                Tab::Triggers => rsx! { TriggersPanel { refresh_nonce: refresh_nonce() } },
+                Tab::Workflows => rsx! {
+                    ProtonBridgeCard { refresh_nonce: refresh_nonce() }
+                    workflows::WorkflowsPanel { refresh_nonce: refresh_nonce() }
+                },
                 Tab::Tokens => rsx! { TokensPanel { refresh_nonce: refresh_nonce() } },
             }
         }
@@ -696,97 +718,6 @@ fn ProtonBridgeCard(refresh_nonce: u64) -> Element {
                             r#type: "submit",
                             disabled: submitting(),
                             if submitting() { "Connecting..." } else { "Authenticate Bridge" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn TriggersPanel(refresh_nonce: u64) -> Element {
-    let mut triggers = use_signal(Vec::<TriggerSummary>::new);
-    let mut notice = use_signal(|| None::<String>);
-    let mut error = use_signal(|| None::<String>);
-    let mut running_id = use_signal(|| None::<String>);
-    let mut local_reload = use_signal(|| 0u64);
-
-    use_effect(move || {
-        let _ = refresh_nonce;
-        let _ = local_reload();
-        spawn(async move {
-            match api::list_triggers().await {
-                Ok(list) => {
-                    error.set(None);
-                    triggers.set(list);
-                }
-                Err(msg) => error.set(Some(msg)),
-            }
-        });
-    });
-
-    rsx! {
-        ProtonBridgeCard { refresh_nonce }
-        div { class: "card",
-            h3 { style: "margin-top: 0;", "Triggers" }
-            if let Some(msg) = notice() {
-                div { class: "banner banner-ok", "{msg}" }
-            }
-            if let Some(err) = error() {
-                div { class: "banner banner-err", "{err}" }
-            }
-            if triggers().is_empty() {
-                p { class: "muted", "No triggers registered." }
-            } else {
-                for trig in triggers() {
-                    {
-                        let id = trig.id.clone();
-                        let is_running = running_id().as_deref() == Some(id.as_str());
-                        let badge = match trig.last_status {
-                            TriggerRunStatus::Ok => "badge badge-ok",
-                            TriggerRunStatus::Error => "badge badge-err",
-                            TriggerRunStatus::Idle => "badge badge-muted",
-                        };
-                        let cursor_str = serde_json::to_string(&trig.cursor).unwrap_or_default();
-                        rsx! {
-                            div { key: "{id}", class: "card",
-                                div { class: "row", style: "justify-content: space-between;",
-                                    div {
-                                        strong { class: "mono", "{id}" }
-                                        span { style: "margin-left: 0.75rem;", class: "{badge}", "{trig.last_status}" }
-                                        span { style: "margin-left: 0.75rem;", class: "muted mono", "{trig.schedule}" }
-                                    }
-                                    button {
-                                        class: "btn btn-primary",
-                                        disabled: is_running,
-                                        onclick: move |_| {
-                                            let target = id.clone();
-                                            running_id.set(Some(target.clone()));
-                                            notice.set(None);
-                                            error.set(None);
-                                            spawn(async move {
-                                                match api::run_trigger(&target).await {
-                                                    Ok(res) => {
-                                                        notice.set(Some(format!(
-                                                            "Trigger '{}' completed: {} enqueued, {} skipped",
-                                                            res.trigger_id, res.jobs_enqueued, res.events_skipped
-                                                        )));
-                                                    }
-                                                    Err(e) => error.set(Some(e)),
-                                                }
-                                                running_id.set(None);
-                                                local_reload.set(local_reload() + 1);
-                                            });
-                                        },
-                                        if is_running { "Running..." } else { "Run Now" }
-                                    }
-                                }
-                                if let Some(err_msg) = &trig.last_error {
-                                    div { class: "banner banner-err", style: "margin-top: 0.75rem; margin-bottom: 0;", "{err_msg}" }
-                                }
-                                div { class: "muted mono", style: "margin-top: 0.5rem;", "cursor: {cursor_str}" }
-                            }
                         }
                     }
                 }

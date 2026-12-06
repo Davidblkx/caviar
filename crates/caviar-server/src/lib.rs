@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use caviar_core::{TriggerScheduler, WorkspaceManager};
+use caviar_core::{NodeCatalog, TriggerCatalog, TriggerScheduler, WorkspaceManager};
 use caviar_nodes::ProtonSidecarClient;
 use caviar_storage::SqliteStore;
 use tokio::sync::Notify;
@@ -22,6 +22,8 @@ pub use auth::{AuthInitError, AuthService, SESSION_COOKIE_NAME};
 pub struct AppState {
     pub store: Arc<SqliteStore>,
     pub workspaces: Arc<WorkspaceManager>,
+    pub node_catalog: Arc<NodeCatalog>,
+    pub trigger_catalog: Arc<TriggerCatalog>,
     pub scheduler: Arc<TriggerScheduler>,
     pub enqueue_notify: Arc<Notify>,
     pub auth: Arc<AuthService>,

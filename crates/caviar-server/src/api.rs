@@ -11,14 +11,16 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use caviar_core::engine::now_epoch_ms;
 use caviar_core::{
-    JobHistoryEntry, QueueJob, TriggerError, TriggerKind, WorkflowStore, WorkspaceError,
+    JobHistoryEntry, QueueJob, StoreError, TriggerError, TriggerKind, WorkflowStore,
+    WorkspaceError, build_catalog_response, validate_workflow_definition,
 };
 use caviar_nodes::SidecarClientError;
 use caviar_protocol::{
-    ApiErrorResponse, ApiTokenSummary, AuthKind, AuthMeResponse, CreateTokenRequest,
-    CreateTokenResponse, HealthResponse, HistoryEntrySummary, HistoryListResponse, HistoryStatus,
-    JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus, QueueJobSummary,
-    TriggerRunResponse, TriggerRunStatus, TriggerSummary, WorkspaceFileContentResponse,
+    ApiErrorResponse, ApiTokenSummary, AuthKind, AuthMeResponse, CatalogResponse,
+    CreateTokenRequest, CreateTokenResponse, HealthResponse, HistoryEntrySummary,
+    HistoryListResponse, HistoryStatus, JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus,
+    QueueJobSummary, TriggerRunResponse, TriggerRunStatus, TriggerSummary, UpsertWorkflowRequest,
+    WorkflowDefinition, WorkflowRunResponse, WorkflowSummary, WorkspaceFileContentResponse,
     WorkspaceFilesResponse,
 };
 use serde::Deserialize;
@@ -42,6 +44,15 @@ pub fn router() -> Router<AppState> {
         .route("/auth/me", get(auth_me))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{id}", delete(revoke_token))
+        .route("/catalog", get(get_catalog))
+        .route("/workflows", get(list_workflows).post(create_workflow))
+        .route(
+            "/workflows/{id}",
+            get(get_workflow)
+                .put(update_workflow)
+                .delete(delete_workflow),
+        )
+        .route("/workflows/{id}/run", post(run_workflow))
         .route("/triggers", get(list_triggers))
         .route("/triggers/{id}/run", post(run_trigger))
         .route("/integrations/protonmail/status", get(proton_status))
@@ -50,7 +61,7 @@ pub fn router() -> Router<AppState> {
         .route("/queue", get(list_queue))
         .route("/queue/{id}", get(get_queue_job).delete(cancel_queue_job))
         .route("/queue/{id}/files", get(list_job_files))
-        .route("/queue/{id}/files/{filename}", get(read_job_file))
+        .route("/queue/{id}/files/{*filename}", get(read_job_file))
         .route("/queue/{id}/retry", post(retry_queue_job))
         .route("/history", get(list_history))
         .fallback(api_not_found)
@@ -238,6 +249,225 @@ async fn revoke_token(
         Err(ApiError::not_found(format!(
             "active API token '{id}' not found"
         )))
+    }
+}
+
+async fn get_catalog(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+) -> Json<CatalogResponse> {
+    Json(build_catalog_response(
+        &state.trigger_catalog,
+        &state.node_catalog,
+    ))
+}
+
+async fn list_workflows(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WorkflowSummary>>, ApiError> {
+    let workflows = state
+        .store
+        .list_workflows()
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?;
+    let trigger_states = state
+        .store
+        .list_trigger_states()
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?;
+    let mut states_by_id: HashMap<_, _> = trigger_states
+        .into_iter()
+        .map(|s| (s.trigger_id.clone(), s))
+        .collect();
+
+    let summaries = workflows
+        .into_iter()
+        .map(|workflow| match states_by_id.remove(&workflow.id) {
+            Some(rec) => WorkflowSummary {
+                workflow,
+                last_run_at_ms: rec.last_run_at_ms,
+                last_status: rec.last_status,
+                last_error: rec.last_error,
+                cursor: rec.cursor,
+            },
+            None => WorkflowSummary {
+                workflow,
+                last_run_at_ms: None,
+                last_status: TriggerRunStatus::Idle,
+                last_error: None,
+                cursor: JsonValue::Object(Map::new()),
+            },
+        })
+        .collect();
+
+    Ok(Json(summaries))
+}
+
+async fn get_workflow(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkflowDefinition>, ApiError> {
+    let workflow = state
+        .store
+        .get_workflow(&id)
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?
+        .ok_or_else(|| ApiError::not_found(format!("workflow '{id}' not found")))?;
+    Ok(Json(workflow))
+}
+
+async fn create_workflow(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+    Json(payload): Json<UpsertWorkflowRequest>,
+) -> Result<(StatusCode, Json<WorkflowDefinition>), ApiError> {
+    let id = payload
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| slugify_workflow_name(&payload.name));
+
+    let now = now_epoch_ms();
+    let candidate = WorkflowDefinition {
+        id,
+        name: payload.name.trim().to_string(),
+        enabled: payload.enabled,
+        version: 1,
+        trigger: payload.trigger,
+        steps: payload.steps,
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+
+    validate_workflow_definition(&candidate, &state.trigger_catalog, &state.node_catalog)
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+
+    let created = state
+        .store
+        .create_workflow(&candidate)
+        .await
+        .map_err(|err| match err {
+            StoreError::WorkflowAlreadyExists(id) => ApiError::new(
+                StatusCode::CONFLICT,
+                format!("workflow '{id}' already exists"),
+            ),
+            other => ApiError::internal(other.to_string()),
+        })?;
+
+    if let Err(err) = state.scheduler.sync_from_store().await {
+        tracing::error!(%err, "failed to sync trigger scheduler after create_workflow");
+    }
+
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_workflow(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpsertWorkflowRequest>,
+) -> Result<Json<WorkflowDefinition>, ApiError> {
+    let existing = state
+        .store
+        .get_workflow(&id)
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?
+        .ok_or_else(|| ApiError::not_found(format!("workflow '{id}' not found")))?;
+
+    let now = now_epoch_ms();
+    let candidate = WorkflowDefinition {
+        id: id.clone(),
+        name: payload.name.trim().to_string(),
+        enabled: payload.enabled,
+        version: existing.version,
+        trigger: payload.trigger,
+        steps: payload.steps,
+        created_at_ms: existing.created_at_ms,
+        updated_at_ms: now,
+    };
+
+    validate_workflow_definition(&candidate, &state.trigger_catalog, &state.node_catalog)
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+
+    let updated = state
+        .store
+        .update_workflow(&candidate)
+        .await
+        .map_err(|err| match err {
+            StoreError::WorkflowNotFound(missing) => {
+                ApiError::not_found(format!("workflow '{missing}' not found"))
+            }
+            other => ApiError::internal(other.to_string()),
+        })?;
+
+    if let Err(err) = state.scheduler.sync_from_store().await {
+        tracing::error!(%err, "failed to sync trigger scheduler after update_workflow");
+    }
+
+    Ok(Json(updated))
+}
+
+async fn delete_workflow(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = state
+        .store
+        .delete_workflow(&id)
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?;
+
+    if !deleted {
+        return Err(ApiError::not_found(format!("workflow '{id}' not found")));
+    }
+
+    if let Err(err) = state.scheduler.sync_from_store().await {
+        tracing::error!(%err, "failed to sync trigger scheduler after delete_workflow");
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn run_workflow(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkflowRunResponse>, ApiError> {
+    match state.scheduler.run_workflow_now(&id).await {
+        Ok(report) => Ok(Json(WorkflowRunResponse {
+            workflow_id: id,
+            jobs_enqueued: report.jobs_enqueued,
+            events_skipped: report.events_skipped,
+        })),
+        Err(TriggerError::NotFound(missing)) => Err(ApiError::not_found(format!(
+            "workflow '{missing}' not found"
+        ))),
+        Err(err) => Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())),
+    }
+}
+
+fn slugify_workflow_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_sep = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_sep = false;
+        } else if !last_sep && !slug.is_empty() {
+            slug.push('_');
+            last_sep = true;
+        }
+    }
+    let slug = slug.trim_matches('_').chars().take(48).collect::<String>();
+    if slug.is_empty() {
+        format!("wf_{}", now_epoch_ms())
+    } else {
+        slug
     }
 }
 
