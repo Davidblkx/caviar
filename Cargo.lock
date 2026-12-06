@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bakunin_config",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-nodes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-proton-sidecar"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "caviar-core",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "caviar-protocol",
  "dioxus",

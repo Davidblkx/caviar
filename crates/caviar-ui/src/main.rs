@@ -1,6 +1,8 @@
 //! Caviar operational web dashboard built with Dioxus 0.7 (Web WASM).
 
 mod api;
+mod finance;
+mod pending;
 mod workflows;
 
 use caviar_protocol::{
@@ -98,10 +100,25 @@ pre {
 }
 .chip-btn { cursor: pointer; }
 .chip-btn:hover { border-color: var(--accent); background: #26314a; }
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem;
+}
+.kpi-card {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem 0.9rem;
+}
+.kpi-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-value { font-size: 1.25rem; font-weight: 700; margin-top: 0.2rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.progress-track {
+  width: 100%; height: 9px; border-radius: 999px; background: var(--bg);
+  border: 1px solid var(--border); overflow: hidden; margin-top: 0.25rem;
+}
+.progress-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Finance,
+    Pending,
     Queue,
     History,
     Workflows,
@@ -207,8 +224,22 @@ fn LoginView(on_logged_in: EventHandler<()>) -> Element {
 
 #[component]
 fn DashboardView(on_logged_out: EventHandler<()>) -> Element {
-    let mut active_tab = use_signal(|| Tab::Queue);
+    let mut active_tab = use_signal(|| Tab::Finance);
     let mut refresh_nonce = use_signal(|| 0u64);
+    let mut pending_count = use_signal(|| 0usize);
+
+    use_effect(move || {
+        let _ = refresh_nonce();
+        spawn(async move {
+            if let Ok(jobs) = api::list_queue().await {
+                let waiting = jobs
+                    .iter()
+                    .filter(|j| j.status == JobStatus::WaitingInput)
+                    .count();
+                pending_count.set(waiting);
+            }
+        });
+    });
 
     let on_logout = move |_| {
         spawn(async move {
@@ -223,6 +254,24 @@ fn DashboardView(on_logged_out: EventHandler<()>) -> Element {
                 div { class: "brand", "Caviar" }
                 nav { class: "nav",
                     button {
+                        class: if active_tab() == Tab::Finance { "btn btn-active" } else { "btn" },
+                        onclick: move |_| active_tab.set(Tab::Finance),
+                        "Finance"
+                    }
+                    button {
+                        class: if active_tab() == Tab::Pending { "btn btn-active" } else { "btn" },
+                        onclick: move |_| active_tab.set(Tab::Pending),
+                        "Action Needed"
+                        if pending_count() > 0 {
+                            span { class: "badge badge-warn", style: "margin-left: 0.4rem;", "{pending_count()}" }
+                        }
+                    }
+                    button {
+                        class: if active_tab() == Tab::Workflows { "btn btn-active" } else { "btn" },
+                        onclick: move |_| active_tab.set(Tab::Workflows),
+                        "Workflows"
+                    }
+                    button {
                         class: if active_tab() == Tab::Queue { "btn btn-active" } else { "btn" },
                         onclick: move |_| active_tab.set(Tab::Queue),
                         "Queue"
@@ -231,11 +280,6 @@ fn DashboardView(on_logged_out: EventHandler<()>) -> Element {
                         class: if active_tab() == Tab::History { "btn btn-active" } else { "btn" },
                         onclick: move |_| active_tab.set(Tab::History),
                         "History"
-                    }
-                    button {
-                        class: if active_tab() == Tab::Workflows { "btn btn-active" } else { "btn" },
-                        onclick: move |_| active_tab.set(Tab::Workflows),
-                        "Workflows"
                     }
                     button {
                         class: if active_tab() == Tab::Tokens { "btn btn-active" } else { "btn" },
@@ -258,6 +302,13 @@ fn DashboardView(on_logged_out: EventHandler<()>) -> Element {
             }
 
             match active_tab() {
+                Tab::Finance => rsx! { finance::FinancePanel { refresh_nonce: refresh_nonce() } },
+                Tab::Pending => rsx! {
+                    pending::PendingActionsPanel {
+                        refresh_nonce: refresh_nonce(),
+                        on_count_changed: move |cnt| pending_count.set(cnt),
+                    }
+                },
                 Tab::Queue => rsx! { QueuePanel { refresh_nonce: refresh_nonce() } },
                 Tab::History => rsx! { HistoryPanel { refresh_nonce: refresh_nonce() } },
                 Tab::Workflows => rsx! {

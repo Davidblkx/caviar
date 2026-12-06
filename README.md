@@ -19,6 +19,7 @@ Self-hosted personal assistant and durable workflow runner written in Rust (Toki
 ## Documentation
 
 - [Dynamic Workflows & Templating](docs/workflows.md)
+- [Personal Finance & Expense Tracking](docs/finance.md)
 - [Local Development Setup](docs/setup.md)
 - [Configuration Guide](docs/configuration.md)
 - [VPS & Docker Deployment](docs/deployment.md)

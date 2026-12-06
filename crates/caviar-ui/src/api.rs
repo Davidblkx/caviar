@@ -1,10 +1,14 @@
 //! Typed HTTP client for Caviar's `/api/v1/*` JSON REST API.
 
 use caviar_protocol::{
-    ApiErrorResponse, ApiTokenSummary, AuthMeResponse, CatalogResponse, CreateTokenRequest,
-    CreateTokenResponse, HistoryListResponse, JobId, LoginRequest, ProtonAuthRequest,
-    ProtonBridgeStatus, QueueJobSummary, UpsertWorkflowRequest, WorkflowDefinition,
-    WorkflowRunResponse, WorkflowSummary, WorkspaceFileContentResponse, WorkspaceFilesResponse,
+    ApiErrorResponse, ApiTokenSummary, AuthMeResponse, CatalogResponse, CreateAccountRequest,
+    CreateRuleRequest, CreateTokenRequest, CreateTokenResponse, CsvImportResponse, CsvProfile,
+    CsvProfileDetectResponse, FinanceAccount, FinanceBudget, FinanceCategory, FinanceDocument,
+    FinanceLedgerEntry, FinanceMonthlySummary, FinanceRule, HistoryListResponse,
+    HumanInputSubmitResponse, JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus,
+    QueueJobSummary, UpdateLedgerEntryRequest, UpsertBudgetRequest, UpsertWorkflowRequest,
+    WorkflowDefinition, WorkflowRunResponse, WorkflowSummary, WorkspaceFileContentResponse,
+    WorkspaceFilesResponse,
 };
 use gloo_net::http::{Request, Response};
 use serde::Serialize;
@@ -59,6 +63,189 @@ pub async fn retry_job(job_id: JobId) -> Result<QueueJobSummary, String> {
 /// Cancels a queued job and deletes its workspace directory.
 pub async fn cancel_job(job_id: JobId) -> Result<(), String> {
     let resp = Request::delete(&format!("{API_BASE}/queue/{job_id}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    ensure_ok(resp).await
+}
+
+/// Submits human-in-the-loop files and/or form fields to resume a `waiting_input` job.
+pub async fn submit_human_input(
+    job_id: JobId,
+    fields: &[(String, String)],
+    files: &[(String, Vec<u8>)],
+) -> Result<HumanInputSubmitResponse, String> {
+    let boundary = "----CaviarMultipartBoundary7f9a3e";
+    let body = build_multipart_body(boundary, fields, files);
+    let resp = Request::post(&format!("{API_BASE}/queue/{job_id}/submit"))
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+// ---------------------------------------------------------------------------
+// Personal Finance API
+// ---------------------------------------------------------------------------
+
+pub async fn finance_summary(month: &str) -> Result<FinanceMonthlySummary, String> {
+    get_json(&format!("{API_BASE}/finance/summary?month={month}")).await
+}
+
+pub async fn finance_list_accounts() -> Result<Vec<FinanceAccount>, String> {
+    get_json(&format!("{API_BASE}/finance/accounts")).await
+}
+
+pub async fn finance_create_account(req: &CreateAccountRequest) -> Result<FinanceAccount, String> {
+    post_json(&format!("{API_BASE}/finance/accounts"), req).await
+}
+
+pub async fn finance_delete_account(id: &str) -> Result<(), String> {
+    let resp = Request::delete(&format!("{API_BASE}/finance/accounts/{id}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    ensure_ok(resp).await
+}
+
+pub async fn finance_list_categories() -> Result<Vec<FinanceCategory>, String> {
+    get_json(&format!("{API_BASE}/finance/categories")).await
+}
+
+pub async fn finance_list_rules() -> Result<Vec<FinanceRule>, String> {
+    get_json(&format!("{API_BASE}/finance/rules")).await
+}
+
+pub async fn finance_create_rule(req: &CreateRuleRequest) -> Result<FinanceRule, String> {
+    post_json(&format!("{API_BASE}/finance/rules"), req).await
+}
+
+pub async fn finance_delete_rule(id: &str) -> Result<(), String> {
+    let resp = Request::delete(&format!("{API_BASE}/finance/rules/{id}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    ensure_ok(resp).await
+}
+
+pub async fn finance_list_entries(
+    month: &str,
+    needs_review_only: bool,
+) -> Result<Vec<FinanceLedgerEntry>, String> {
+    let mut url = format!("{API_BASE}/finance/entries?month={month}&limit=200");
+    if needs_review_only {
+        url.push_str("&needs_review=true");
+    }
+    get_json(&url).await
+}
+
+pub async fn finance_update_entry(
+    id: &str,
+    req: &UpdateLedgerEntryRequest,
+) -> Result<FinanceLedgerEntry, String> {
+    patch_json(&format!("{API_BASE}/finance/entries/{id}"), req).await
+}
+
+pub async fn finance_delete_entry(id: &str) -> Result<(), String> {
+    let resp = Request::delete(&format!("{API_BASE}/finance/entries/{id}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    ensure_ok(resp).await
+}
+
+pub async fn finance_classify_entry(id: &str) -> Result<FinanceLedgerEntry, String> {
+    let resp = Request::post(&format!("{API_BASE}/finance/entries/{id}/classify"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn finance_list_documents() -> Result<Vec<FinanceDocument>, String> {
+    get_json(&format!("{API_BASE}/finance/documents")).await
+}
+
+pub async fn finance_link_document(
+    doc_id: &str,
+    ledger_entry_id: &str,
+) -> Result<FinanceDocument, String> {
+    post_json(
+        &format!("{API_BASE}/finance/documents/{doc_id}/link"),
+        &serde_json::json!({ "ledger_entry_id": ledger_entry_id }),
+    )
+    .await
+}
+
+pub async fn finance_detect_csv(
+    filename: &str,
+    bytes: Vec<u8>,
+) -> Result<CsvProfileDetectResponse, String> {
+    let boundary = "----CaviarCsvDetectBoundary9b4c";
+    let body = build_multipart_body(boundary, &[], &[(filename.to_string(), bytes)]);
+    let resp = Request::post(&format!("{API_BASE}/finance/imports/csv/detect"))
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn finance_import_csv(
+    account_id: &str,
+    filename: &str,
+    bytes: Vec<u8>,
+    profile_override: Option<&CsvProfile>,
+    classify_with_ai: bool,
+) -> Result<CsvImportResponse, String> {
+    let boundary = "----CaviarCsvImportBoundary3d2e";
+    let mut fields = vec![
+        ("account_id".to_string(), account_id.to_string()),
+        (
+            "classify_with_ai".to_string(),
+            if classify_with_ai { "true" } else { "false" }.to_string(),
+        ),
+    ];
+    if let Some(p) = profile_override
+        && let Ok(json_str) = serde_json::to_string(p)
+    {
+        fields.push(("csv_profile_json".to_string(), json_str));
+    }
+    let body = build_multipart_body(boundary, &fields, &[(filename.to_string(), bytes)]);
+    let resp = Request::post(&format!("{API_BASE}/finance/imports/csv"))
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn finance_list_budgets() -> Result<Vec<FinanceBudget>, String> {
+    get_json(&format!("{API_BASE}/finance/budgets")).await
+}
+
+pub async fn finance_upsert_budget(req: &UpsertBudgetRequest) -> Result<FinanceBudget, String> {
+    post_json(&format!("{API_BASE}/finance/budgets"), req).await
+}
+
+pub async fn finance_delete_budget(id: &str) -> Result<(), String> {
+    let resp = Request::delete(&format!("{API_BASE}/finance/budgets/{id}"))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -206,6 +393,46 @@ async fn put_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Res
         .await
         .map_err(|e| e.to_string())?;
     parse_json(resp).await
+}
+
+async fn patch_json<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Result<T, String> {
+    let resp = Request::patch(url)
+        .json(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+fn build_multipart_body(
+    boundary: &str,
+    fields: &[(String, String)],
+    files: &[(String, Vec<u8>)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, value) in fields {
+        let safe_name = name.replace('"', "_");
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{safe_name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for (idx, (filename, bytes)) in files.iter().enumerate() {
+        let safe_filename = filename.replace('"', "_");
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file_{idx}\"; filename=\"{safe_filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    out
 }
 
 async fn parse_json<T: DeserializeOwned>(resp: Response) -> Result<T, String> {
