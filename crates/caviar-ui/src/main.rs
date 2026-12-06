@@ -324,7 +324,9 @@ fn QueuePanel(refresh_nonce: u64) -> Element {
                                 let badge_class = match status {
                                     JobStatus::Pending => "badge badge-muted",
                                     JobStatus::Running => "badge badge-ok",
-                                    JobStatus::WaitingRetry => "badge badge-warn",
+                                    JobStatus::WaitingRetry | JobStatus::WaitingInput => {
+                                        "badge badge-warn"
+                                    }
                                     JobStatus::DeadLetter => "badge badge-err",
                                 };
                                 rsx! {

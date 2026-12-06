@@ -274,6 +274,7 @@ fn collect_refs_recursive(
 /// Evaluates an optional step `when` condition against [`TemplateContext`].
 ///
 /// Supported forms:
+/// - Logical OR / AND: `"expr1 || expr2"`, `"expr1 && expr2"` (`&&` binds tighter than `||`)
 /// - Truthy expression: `"{{ steps.extract.amount }}"`
 /// - Equality / inequality: `"{{ steps.extract.currency }} == \"EUR\""`, `"{{ ... }} != \"\""`
 /// - Substring match: `"{{ trigger.subject }} contains \"EV\""`
@@ -281,6 +282,14 @@ pub fn evaluate_when(expr: &str, ctx: &TemplateContext) -> Result<bool, Template
     let trimmed = expr.trim();
     if trimmed.is_empty() {
         return Ok(true);
+    }
+
+    if let Some((lhs, rhs)) = split_outside_braces(trimmed, "||") {
+        return Ok(evaluate_when(lhs, ctx)? || evaluate_when(rhs, ctx)?);
+    }
+
+    if let Some((lhs, rhs)) = split_outside_braces(trimmed, "&&") {
+        return Ok(evaluate_when(lhs, ctx)? && evaluate_when(rhs, ctx)?);
     }
 
     if let Some((lhs, rhs)) = split_outside_braces(trimmed, "==") {
@@ -320,21 +329,29 @@ fn eval_when_operand(raw: &str, ctx: &TemplateContext) -> Result<JsonValue, Temp
 
 fn split_outside_braces<'a>(input: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
     let mut depth = 0usize;
+    let mut in_quotes = false;
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i..].starts_with(b"{{") {
-            depth += 1;
-            i += 2;
+        if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+            in_quotes = !in_quotes;
+            i += 1;
             continue;
         }
-        if bytes[i..].starts_with(b"}}") {
-            depth = depth.saturating_sub(1);
-            i += 2;
-            continue;
-        }
-        if depth == 0 && input[i..].starts_with(op) {
-            return Some((&input[..i], &input[i + op.len()..]));
+        if !in_quotes {
+            if bytes[i..].starts_with(b"{{") {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(b"}}") {
+                depth = depth.saturating_sub(1);
+                i += 2;
+                continue;
+            }
+            if depth == 0 && input[i..].starts_with(op) {
+                return Some((&input[..i], &input[i + op.len()..]));
+            }
         }
         i += 1;
     }
@@ -444,5 +461,26 @@ mod tests {
         assert!(evaluate_when("{{ steps.extract.currency }} != \"USD\"", &ctx).unwrap());
         assert!(evaluate_when("{{ trigger.subject }} contains \"charging\"", &ctx).unwrap());
         assert!(!evaluate_when("{{ trigger.subject }} contains \"receipt\"", &ctx).unwrap());
+        assert!(
+            evaluate_when(
+                "{{ steps.extract.currency }} == \"USD\" || {{ steps.extract.currency }} == \"EUR\"",
+                &ctx
+            )
+            .unwrap()
+        );
+        assert!(
+            evaluate_when(
+                "{{ steps.extract.amount }} && {{ steps.extract.currency }} == \"EUR\"",
+                &ctx
+            )
+            .unwrap()
+        );
+        assert!(
+            !evaluate_when(
+                "{{ steps.extract.amount }} && {{ steps.extract.currency }} == \"USD\"",
+                &ctx
+            )
+            .unwrap()
+        );
     }
 }

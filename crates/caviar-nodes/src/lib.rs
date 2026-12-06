@@ -7,8 +7,10 @@
 //! 4. [`telegram_sender::TelegramSenderNode`] — sends Telegram alert with retry semantics
 //! 5. [`cleanup::CleanupNode`] — records history summary and removes job workspace
 
+pub mod ai_prompt;
 pub mod cleanup;
 pub mod ev_invoice_extractor;
+pub mod human_input;
 pub mod pdf_parser;
 pub mod protonmail_imap;
 pub mod regex_extractor;
@@ -25,11 +27,16 @@ use caviar_protocol::{StepRetryPolicy, WorkflowDefinition, WorkflowStepDef, Work
 use serde_json::{Map, json};
 use thiserror::Error;
 
+pub use ai_prompt::{
+    AiClient, AiClientConfig, AiClientError, AiCompletionRequest, AiCompletionResponse,
+    AiPromptNode, AiUsage,
+};
 pub use cleanup::CleanupNode;
 pub use ev_invoice_extractor::{
     EvInvoiceExtractorConfig, EvInvoiceExtractorNode, ExtractedInvoice, MESSAGE_FILE,
     NotificationMessage,
 };
+pub use human_input::HumanInputNode;
 pub use pdf_parser::{
     ParsedPdf, ParsedPdfPage, PdfExtractError, PdfExtractor, PdfParserConfig, PdfParserNode,
     PdftotextExtractor,
@@ -59,6 +66,9 @@ pub enum NodeBuildError {
     #[error("telegram client error: {0}")]
     Telegram(#[from] telegram_sender::TelegramClientError),
 
+    #[error("AI client error: {0}")]
+    Ai(#[from] ai_prompt::AiClientError),
+
     #[error("storage error: {0}")]
     Store(#[from] StoreError),
 }
@@ -71,6 +81,9 @@ pub struct NodeSecrets {
     pub sidecar_token: Option<String>,
     pub telegram_bot_token: Option<String>,
     pub telegram_chat_id: Option<String>,
+    pub ai_api_key: Option<String>,
+    pub ai_base_url: Option<String>,
+    pub ai_default_model: Option<String>,
 }
 
 impl NodeSecrets {
@@ -83,6 +96,10 @@ impl NodeSecrets {
             sidecar_token: non_empty_env("CAVIAR_SIDECAR_TOKEN"),
             telegram_bot_token: non_empty_env("CAVIAR_TELEGRAM_BOT_TOKEN"),
             telegram_chat_id: non_empty_env("CAVIAR_TELEGRAM_CHAT_ID"),
+            ai_api_key: non_empty_env("CAVIAR_AI_API_KEY")
+                .or_else(|| non_empty_env("OPENROUTER_API_KEY")),
+            ai_base_url: non_empty_env("CAVIAR_AI_BASE_URL"),
+            ai_default_model: non_empty_env("CAVIAR_AI_DEFAULT_MODEL"),
         }
     }
 }
@@ -157,8 +174,26 @@ pub fn build_ev_invoice_workflow(
     Ok(workflow)
 }
 
+/// Builds an [`AiClient`] from `nodes.ai_prompt` merged with [`NodeSecrets`].
+pub fn build_ai_client(
+    config: &CaviarConfig,
+    secrets: &NodeSecrets,
+) -> Result<AiClient, NodeBuildError> {
+    let mut ai_cfg: AiClientConfig = config.node_config(ai_prompt::NODE_ID)?.unwrap_or_default();
+    if let Some(key) = &secrets.ai_api_key {
+        ai_cfg.api_key = key.clone();
+    }
+    if let Some(base_url) = &secrets.ai_base_url {
+        ai_cfg.api_base_url = base_url.clone();
+    }
+    if let Some(model) = &secrets.ai_default_model {
+        ai_cfg.default_model = model.clone();
+    }
+    Ok(AiClient::from_config(ai_cfg)?)
+}
+
 /// Builds the default [`NodeCatalog`] containing all built-in stateless node handlers
-/// (`pdf_parser`, `regex_extractor`, `telegram_sender`, `cleanup`).
+/// (`ai_prompt`, `cleanup`, `human_input`, `pdf_parser`, `regex_extractor`, `telegram_sender`).
 pub fn build_builtin_node_catalog(
     config: &CaviarConfig,
     secrets: &NodeSecrets,
@@ -174,10 +209,15 @@ pub fn build_builtin_node_catalog(
         telegram_cfg.chat_id = chat_id.clone();
     }
 
+    let telegram_node = Arc::new(TelegramSenderNode::from_config(telegram_cfg)?);
+    let ai_client = build_ai_client(config, secrets)?;
+
     let mut catalog = NodeCatalog::new();
     catalog.register(Arc::new(PdfParserNode::from_config(pdf_cfg)));
     catalog.register(Arc::new(RegexExtractorHandler));
-    catalog.register(Arc::new(TelegramSenderNode::from_config(telegram_cfg)?));
+    catalog.register(Arc::new(AiPromptNode::new(ai_client)));
+    catalog.register(Arc::new(HumanInputNode::new(Some(telegram_node.clone()))));
+    catalog.register(telegram_node);
     catalog.register(Arc::new(CleanupNode));
     Ok(catalog)
 }

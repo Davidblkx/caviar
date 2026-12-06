@@ -45,6 +45,7 @@ pub struct QueueJob {
     pub metadata: JsonValue,
     pub node_trace: Vec<NodeTraceEntry>,
     pub last_error: Option<String>,
+    pub input_request: Option<JsonValue>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -131,6 +132,15 @@ pub trait WorkflowStore: Send + Sync {
         attempt: u32,
         next_run_at_ms: i64,
         last_error: &str,
+        trace: &[NodeTraceEntry],
+        now_ms: i64,
+    ) -> Result<(), StoreError>;
+
+    /// Moves a job to `waiting_input`, saving the structured human prompt and preserving workspace.
+    async fn mark_job_waiting_input(
+        &self,
+        job_id: JobId,
+        input_request: &JsonValue,
         trace: &[NodeTraceEntry],
         now_ms: i64,
     ) -> Result<(), StoreError>;

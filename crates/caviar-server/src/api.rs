@@ -3,23 +3,26 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use axum::extract::{Path, Query, State};
-use axum::http::header::{SET_COOKIE, USER_AGENT};
+use axum::extract::FromRequest;
+use axum::extract::{Multipart, Path, Query, Request, State};
+use axum::http::header::{CONTENT_TYPE, SET_COOKIE, USER_AGENT};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use caviar_core::engine::now_epoch_ms;
 use caviar_core::{
-    JobHistoryEntry, QueueJob, StoreError, TriggerError, TriggerKind, WorkflowStore,
-    WorkspaceError, build_catalog_response, validate_workflow_definition,
+    HumanInputSubmitError, JobHistoryEntry, QueueJob, StoreError, TriggerError, TriggerKind,
+    WorkflowStore, WorkspaceError, build_catalog_response, submit_job_human_input,
+    validate_workflow_definition,
 };
 use caviar_nodes::SidecarClientError;
 use caviar_protocol::{
     ApiErrorResponse, ApiTokenSummary, AuthKind, AuthMeResponse, CatalogResponse,
     CreateTokenRequest, CreateTokenResponse, HealthResponse, HistoryEntrySummary,
-    HistoryListResponse, HistoryStatus, JobId, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus,
-    QueueJobSummary, TriggerRunResponse, TriggerRunStatus, TriggerSummary, UpsertWorkflowRequest,
+    HistoryListResponse, HistoryStatus, HumanInputRequest, HumanInputSubmitResponse, JobId,
+    JobStatus, LoginRequest, ProtonAuthRequest, ProtonBridgeStatus, QueueJobSummary,
+    TriggerRunResponse, TriggerRunStatus, TriggerSummary, UpsertWorkflowRequest,
     WorkflowDefinition, WorkflowRunResponse, WorkflowSummary, WorkspaceFileContentResponse,
     WorkspaceFilesResponse,
 };
@@ -63,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .route("/queue/{id}/files", get(list_job_files))
         .route("/queue/{id}/files/{*filename}", get(read_job_file))
         .route("/queue/{id}/retry", post(retry_queue_job))
+        .route("/queue/{id}/submit", post(submit_queue_job_input))
         .route("/history", get(list_history))
         .fallback(api_not_found)
 }
@@ -757,6 +761,156 @@ async fn retry_queue_job(
     Ok(Json(to_queue_summary(updated)))
 }
 
+/// Maximum single uploaded file size (15 MiB) for human-in-the-loop submissions.
+const MAX_UPLOAD_FILE_BYTES: usize = 15 * 1024 * 1024;
+
+async fn submit_queue_job_input(
+    _caller: AuthenticatedCaller,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Result<Json<HumanInputSubmitResponse>, ApiError> {
+    let job_id = parse_job_id(&id)?;
+    let existing = state
+        .store
+        .get_job(job_id)
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?
+        .ok_or_else(|| ApiError::not_found(format!("queue job '{job_id}' not found")))?;
+
+    if existing.status != JobStatus::WaitingInput {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "job '{job_id}' is in status '{}', expected 'waiting_input'",
+                existing.status
+            ),
+        ));
+    }
+
+    let content_type = req
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let mut fields = Map::new();
+    let mut uploaded_files: Vec<String> = Vec::new();
+
+    if content_type.starts_with("multipart/form-data") {
+        let mut multipart = Multipart::from_request(req, &state)
+            .await
+            .map_err(|err| ApiError::bad_request(format!("invalid multipart payload: {err}")))?;
+        let workspace = state
+            .workspaces
+            .open(job_id)
+            .await
+            .map_err(|err| ApiError::internal(err.to_string()))?;
+
+        while let Some(field) = multipart.next_field().await.map_err(|err| {
+            ApiError::bad_request(format!("failed to read multipart field: {err}"))
+        })? {
+            let field_name = field.name().unwrap_or("").to_string();
+            if let Some(raw_filename) = field.file_name().map(ToString::to_string) {
+                let bytes = field.bytes().await.map_err(|err| {
+                    ApiError::bad_request(format!("failed to read uploaded file: {err}"))
+                })?;
+                if bytes.is_empty() {
+                    continue;
+                }
+                if bytes.len() > MAX_UPLOAD_FILE_BYTES {
+                    return Err(ApiError::bad_request(format!(
+                        "uploaded file '{raw_filename}' exceeds 15 MiB limit"
+                    )));
+                }
+                let safe_name = sanitize_uploaded_filename(&raw_filename, uploaded_files.len());
+                workspace
+                    .write_bytes(&safe_name, &bytes)
+                    .await
+                    .map_err(|err| ApiError::internal(err.to_string()))?;
+                uploaded_files.push(safe_name);
+            } else if field_name == "fields_json" {
+                let text = field.text().await.map_err(|err| {
+                    ApiError::bad_request(format!("failed to read fields_json: {err}"))
+                })?;
+                if !text.trim().is_empty() {
+                    let parsed: JsonValue = serde_json::from_str(&text).map_err(|err| {
+                        ApiError::bad_request(format!("invalid fields_json: {err}"))
+                    })?;
+                    if let JsonValue::Object(map) = parsed {
+                        fields.extend(map);
+                    }
+                }
+            } else if !field_name.is_empty() {
+                let text = field.text().await.map_err(|err| {
+                    ApiError::bad_request(format!("failed to read field '{field_name}': {err}"))
+                })?;
+                fields.insert(field_name, JsonValue::String(text));
+            }
+        }
+    } else {
+        let Json(body) = Json::<JsonValue>::from_request(req, &state)
+            .await
+            .map_err(|err| ApiError::bad_request(format!("invalid JSON body: {err}")))?;
+        if let Some(obj) = body.get("fields").and_then(JsonValue::as_object) {
+            fields.extend(obj.clone());
+        } else if let JsonValue::Object(obj) = body {
+            fields.extend(obj);
+        }
+    }
+
+    let step_output = serde_json::json!({
+        "files": uploaded_files,
+        "fields": JsonValue::Object(fields),
+        "submitted_at_ms": now_epoch_ms(),
+    });
+
+    let remaining = submit_job_human_input(
+        state.store.as_ref(),
+        state.workspaces.as_ref(),
+        state.enqueue_notify.as_ref(),
+        job_id,
+        step_output,
+    )
+    .await
+    .map_err(|err| match err {
+        HumanInputSubmitError::NotFound(_) => {
+            ApiError::not_found(format!("queue job '{job_id}' not found"))
+        }
+        HumanInputSubmitError::InvalidStatus { .. } => {
+            ApiError::new(StatusCode::CONFLICT, err.to_string())
+        }
+        other => ApiError::internal(other.to_string()),
+    })?;
+
+    Ok(Json(HumanInputSubmitResponse {
+        job_id,
+        completed: remaining.is_none(),
+        files: uploaded_files,
+    }))
+}
+
+fn sanitize_uploaded_filename(raw: &str, index: usize) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        format!("upload_{index}.bin")
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
 async fn cancel_queue_job(
     _caller: AuthenticatedCaller,
     State(state): State<AppState>,
@@ -832,6 +986,9 @@ fn parse_job_id(raw: &str) -> Result<JobId, ApiError> {
 }
 
 fn to_queue_summary(job: QueueJob) -> QueueJobSummary {
+    let input_request = job
+        .input_request
+        .and_then(|val| serde_json::from_value::<HumanInputRequest>(val).ok());
     QueueJobSummary {
         id: job.id,
         topic: job.topic,
@@ -846,6 +1003,7 @@ fn to_queue_summary(job: QueueJob) -> QueueJobSummary {
         metadata: job.metadata,
         node_trace: job.node_trace,
         last_error: job.last_error,
+        input_request,
         created_at_ms: job.created_at_ms,
         updated_at_ms: job.updated_at_ms,
     }

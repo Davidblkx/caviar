@@ -16,7 +16,10 @@ pub use catalog::{
 pub use config::{
     CaviarConfig, ConfigError, ConfigManager, ServerConfig, StorageConfig, WorkerConfig,
 };
-pub use engine::{EngineError, JobDraft, TriggerContext, TriggerScheduler, WorkflowEngine};
+pub use engine::{
+    EngineError, HumanInputSubmitError, JobDraft, TriggerContext, TriggerScheduler, WorkflowEngine,
+    submit_job_human_input,
+};
 pub use store::{
     JobHistoryEntry, NewQueueJob, QueueJob, StoreError, TriggerStateRecord, WorkflowStore,
 };

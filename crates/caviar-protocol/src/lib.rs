@@ -66,6 +66,7 @@ pub enum JobStatus {
     Pending,
     Running,
     WaitingRetry,
+    WaitingInput,
     DeadLetter,
 }
 
@@ -77,6 +78,7 @@ impl JobStatus {
             Self::Pending => "pending",
             Self::Running => "running",
             Self::WaitingRetry => "waiting_retry",
+            Self::WaitingInput => "waiting_input",
             Self::DeadLetter => "dead_letter",
         }
     }
@@ -96,6 +98,7 @@ impl FromStr for JobStatus {
             "pending" => Ok(Self::Pending),
             "running" => Ok(Self::Running),
             "waiting_retry" => Ok(Self::WaitingRetry),
+            "waiting_input" => Ok(Self::WaitingInput),
             "dead_letter" => Ok(Self::DeadLetter),
             other => Err(format!("unknown job status: '{other}'")),
         }
@@ -274,6 +277,54 @@ pub struct TriggerRunResponse {
     pub events_skipped: usize,
 }
 
+/// Clickable external link shown on a human-intervention prompt card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanInputLink {
+    pub label: String,
+    pub url: String,
+}
+
+/// Custom form field requested by a `human_input` workflow step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanInputField {
+    pub key: String,
+    pub label: String,
+    #[serde(default = "default_field_string")]
+    pub field_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+}
+
+fn default_field_string() -> String {
+    "string".to_string()
+}
+
+/// Structured prompt persisted on a `waiting_input` queue job for operator action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanInputRequest {
+    pub title: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub links: Vec<HumanInputLink>,
+    #[serde(default)]
+    pub accept_file: bool,
+    #[serde(default)]
+    pub accepted_extensions: Vec<String>,
+    #[serde(default)]
+    pub fields: Vec<HumanInputField>,
+}
+
+/// Response returned by `POST /api/v1/queue/{id}/submit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanInputSubmitResponse {
+    pub job_id: JobId,
+    pub completed: bool,
+    pub files: Vec<String>,
+}
+
 /// Active or dead-letter queue job returned by `GET /api/v1/queue` and `GET /api/v1/queue/{id}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueJobSummary {
@@ -290,6 +341,8 @@ pub struct QueueJobSummary {
     pub metadata: JsonValue,
     pub node_trace: Vec<NodeTraceEntry>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub input_request: Option<HumanInputRequest>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -587,6 +640,7 @@ mod tests {
             JobStatus::Pending,
             JobStatus::Running,
             JobStatus::WaitingRetry,
+            JobStatus::WaitingInput,
             JobStatus::DeadLetter,
         ] {
             let parsed = JobStatus::from_str(status.as_str()).expect("parse status");

@@ -234,7 +234,7 @@ impl WorkflowStore for SqliteStore {
              RETURNING
                  id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
-                 node_trace_json, last_error, created_at, updated_at",
+                 node_trace_json, last_error, input_request_json, created_at, updated_at",
         )
         .bind(JobStatus::Running.as_str())
         .bind(now_ms)
@@ -270,6 +270,7 @@ impl WorkflowStore for SqliteStore {
                  next_run_at = ?5,
                  node_trace_json = ?6,
                  last_error = NULL,
+                 input_request_json = NULL,
                  updated_at = ?5
              WHERE id = ?7",
         )
@@ -315,6 +316,40 @@ impl WorkflowStore for SqliteStore {
         .bind(i64::from(attempt))
         .bind(next_run_at_ms)
         .bind(last_error)
+        .bind(&trace_json)
+        .bind(now_ms)
+        .bind(job_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        if result.rows_affected() == 0 {
+            return Err(StoreError::JobNotFound(job_id));
+        }
+        Ok(())
+    }
+
+    async fn mark_job_waiting_input(
+        &self,
+        job_id: JobId,
+        input_request: &JsonValue,
+        trace: &[NodeTraceEntry],
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let request_json = serialize_json(input_request)?;
+        let trace_json = serialize_json(trace)?;
+
+        let result = sqlx::query(
+            "UPDATE queue_jobs
+             SET status = ?1,
+                 input_request_json = ?2,
+                 node_trace_json = ?3,
+                 last_error = NULL,
+                 updated_at = ?4
+             WHERE id = ?5",
+        )
+        .bind(JobStatus::WaitingInput.as_str())
+        .bind(&request_json)
         .bind(&trace_json)
         .bind(now_ms)
         .bind(job_id.to_string())
@@ -415,6 +450,7 @@ impl WorkflowStore for SqliteStore {
                  attempt = 0,
                  next_run_at = ?2,
                  last_error = NULL,
+                 input_request_json = NULL,
                  updated_at = ?2
              WHERE id = ?3 AND status = ?4",
         )
@@ -442,7 +478,7 @@ impl WorkflowStore for SqliteStore {
             "SELECT
                  id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
-                 node_trace_json, last_error, created_at, updated_at
+                 node_trace_json, last_error, input_request_json, created_at, updated_at
              FROM queue_jobs WHERE id = ?1",
         )
         .bind(&id_str)
@@ -499,7 +535,7 @@ impl WorkflowStore for SqliteStore {
             "SELECT
                  id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
-                 node_trace_json, last_error, created_at, updated_at
+                 node_trace_json, last_error, input_request_json, created_at, updated_at
              FROM queue_jobs WHERE id = ?1",
         )
         .bind(job_id.to_string())
@@ -515,7 +551,7 @@ impl WorkflowStore for SqliteStore {
             "SELECT
                  id, workflow_id, topic, workflow_name, step_index, current_node_id, status,
                  attempt, max_attempts, next_run_at, trigger_source, metadata_json,
-                 node_trace_json, last_error, created_at, updated_at
+                 node_trace_json, last_error, input_request_json, created_at, updated_at
              FROM queue_jobs
              ORDER BY created_at DESC, id DESC",
         )
@@ -677,6 +713,15 @@ fn parse_queue_job_row(row: SqliteRow) -> Result<QueueJob, StoreError> {
         workflow_id
     };
 
+    let input_request_raw: Option<String> =
+        row.try_get("input_request_json").map_err(map_sqlx_err)?;
+    let input_request = match input_request_raw {
+        Some(raw) if !raw.trim().is_empty() => Some(serde_json::from_str(&raw).map_err(|err| {
+            StoreError::CorruptData(format!("invalid input_request_json: {err}"))
+        })?),
+        _ => None,
+    };
+
     Ok(QueueJob {
         id,
         workflow_id,
@@ -692,6 +737,7 @@ fn parse_queue_job_row(row: SqliteRow) -> Result<QueueJob, StoreError> {
         metadata,
         node_trace,
         last_error: row.try_get("last_error").map_err(map_sqlx_err)?,
+        input_request,
         created_at_ms: row.try_get("created_at").map_err(map_sqlx_err)?,
         updated_at_ms: row.try_get("updated_at").map_err(map_sqlx_err)?,
     })

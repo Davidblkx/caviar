@@ -94,6 +94,8 @@ pub enum NodeOutcome {
         reason: String,
         after: Option<Duration>,
     },
+    /// Pause the job durably in `waiting_input` until an operator submits the requested input.
+    WaitForInput { request: JsonValue },
     /// Non-recoverable failure; transition to `dead_letter` and preserve workspace.
     FailPermanent { reason: String },
     /// Explicitly completes the workflow and records `summary` in `job_history`.

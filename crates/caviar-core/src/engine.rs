@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use caviar_protocol::{JobId, NodeTraceEntry, TriggerRunStatus, WorkflowDefinition};
+use caviar_protocol::{JobId, JobStatus, NodeTraceEntry, TriggerRunStatus, WorkflowDefinition};
 use serde_json::{Map, Value as JsonValue};
 use thiserror::Error;
 use tokio::sync::{Notify, Semaphore};
@@ -551,6 +551,11 @@ impl WorkflowEngine {
                         .await?;
                 }
             }
+            NodeOutcome::WaitForInput { request } => {
+                self.store
+                    .mark_job_waiting_input(job.id, &request, &trace, finished_at_ms)
+                    .await?;
+            }
             NodeOutcome::FailPermanent { reason } => {
                 tracing::error!(
                     job_id = %job.id,
@@ -759,6 +764,17 @@ impl WorkflowEngine {
                         .await?;
                 }
             }
+            NodeOutcome::WaitForInput { request } => {
+                tracing::info!(
+                    job_id = %job.id,
+                    workflow_id = %workflow.id,
+                    step_id = %step.id,
+                    "step paused waiting for human input"
+                );
+                self.store
+                    .mark_job_waiting_input(job.id, &request, &trace, finished_at_ms)
+                    .await?;
+            }
             NodeOutcome::FailPermanent { reason } => {
                 tracing::error!(
                     job_id = %job.id,
@@ -817,8 +833,96 @@ fn outcome_trace_fields(outcome: &NodeOutcome) -> (&'static str, Option<String>)
     match outcome {
         NodeOutcome::Continue | NodeOutcome::ContinueWithOutput { .. } => ("continue", None),
         NodeOutcome::Retry { reason, .. } => ("retry", Some(reason.clone())),
+        NodeOutcome::WaitForInput { .. } => ("waiting_input", None),
         NodeOutcome::FailPermanent { reason } => ("fail_permanent", Some(reason.clone())),
         NodeOutcome::Complete { .. } => ("complete", None),
+    }
+}
+
+/// Errors returned when submitting operator input for a `waiting_input` job.
+#[derive(Debug, Error)]
+pub enum HumanInputSubmitError {
+    #[error("job '{0}' not found")]
+    NotFound(JobId),
+
+    #[error("job '{job_id}' is in status '{status}', expected 'waiting_input'")]
+    InvalidStatus { job_id: JobId, status: JobStatus },
+
+    #[error("storage error: {0}")]
+    Store(#[from] StoreError),
+
+    #[error("workspace error: {0}")]
+    Workspace(#[from] WorkspaceError),
+}
+
+/// Writes human-submitted output to `steps/<step_id>.json` and resumes a `waiting_input` job
+/// to the next workflow step (or completes it if it was the final step).
+pub async fn submit_job_human_input(
+    store: &dyn WorkflowStore,
+    workspaces: &WorkspaceManager,
+    enqueue_notify: &Notify,
+    job_id: JobId,
+    step_output: JsonValue,
+) -> Result<Option<QueueJob>, HumanInputSubmitError> {
+    let job = store
+        .get_job(job_id)
+        .await?
+        .ok_or(HumanInputSubmitError::NotFound(job_id))?;
+
+    if job.status != JobStatus::WaitingInput {
+        return Err(HumanInputSubmitError::InvalidStatus {
+            job_id,
+            status: job.status,
+        });
+    }
+
+    let lookup_id = if job.workflow_id.is_empty() {
+        job.topic.as_str()
+    } else {
+        job.workflow_id.as_str()
+    };
+    let workflow = store.get_workflow(lookup_id).await?;
+
+    let step_id = workflow
+        .as_ref()
+        .and_then(|wf| wf.steps.get(job.step_index))
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| job.current_node_id.clone());
+
+    let workspace = workspaces.open(job_id).await?;
+    workspace.write_step_output(&step_id, &step_output).await?;
+
+    let now = now_epoch_ms();
+    let mut trace = job.node_trace.clone();
+    trace.push(NodeTraceEntry {
+        node_id: step_id,
+        step_index: job.step_index,
+        attempt: job.attempt + 1,
+        outcome: "input_submitted".to_string(),
+        duration_ms: 0,
+        error: None,
+        finished_at_ms: now,
+    });
+
+    let next_index = job.step_index + 1;
+    if let Some(next_step) = workflow.as_ref().and_then(|wf| wf.steps.get(next_index)) {
+        let next_max_attempts =
+            RetryPolicy::from_step_policy(next_step.retry_policy.as_ref()).max_attempts;
+        store
+            .advance_job_step(
+                job.id,
+                next_index,
+                &next_step.id,
+                next_max_attempts,
+                &trace,
+                now,
+            )
+            .await?;
+        enqueue_notify.notify_one();
+        Ok(store.get_job(job.id).await?)
+    } else {
+        store.complete_job(&job, &step_output, &trace, now).await?;
+        Ok(None)
     }
 }
 

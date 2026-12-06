@@ -10,12 +10,12 @@ use caviar_core::{
     TriggerError, TriggerHandler, TriggerKind, TriggerReport, TriggerScheduler, WorkerConfig,
     Workflow, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
 };
-use caviar_nodes::{CleanupNode, RegexExtractorHandler};
+use caviar_nodes::{CleanupNode, HumanInputNode, RegexExtractorHandler};
 use caviar_protocol::{
     AuthKind, AuthMeResponse, CatalogResponse, CreateTokenResponse, HistoryListResponse,
-    HistoryStatus, JobStatus, QueueJobSummary, TriggerRunResponse, TriggerSummary,
-    TriggerTypeDescriptor, WorkflowDefinition, WorkflowRunResponse, WorkflowSummary,
-    WorkspaceFileContentResponse, WorkspaceFilesResponse,
+    HistoryStatus, HumanInputSubmitResponse, JobStatus, QueueJobSummary, TriggerRunResponse,
+    TriggerSummary, TriggerTypeDescriptor, WorkflowDefinition, WorkflowRunResponse,
+    WorkflowSummary, WorkspaceFileContentResponse, WorkspaceFilesResponse,
 };
 use caviar_server::{AppState, AuthService, SESSION_COOKIE_NAME, build_router};
 use caviar_storage::SqliteStore;
@@ -139,6 +139,7 @@ async fn setup_test_app(
 
     let mut node_catalog = NodeCatalog::new();
     node_catalog.register(Arc::new(RegexExtractorHandler));
+    node_catalog.register(Arc::new(HumanInputNode::new(None)));
     node_catalog.register(Arc::new(CleanupNode));
     let node_catalog = Arc::new(node_catalog);
 
@@ -815,4 +816,188 @@ async fn dynamic_workflows_catalog_crud_validation_run_and_nested_files() {
         .await
         .unwrap();
     assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn human_input_pause_and_multipart_submit_resumes_workflow() {
+    let (_temp, app, engine, _) = setup_test_app("hitl-secret", None).await;
+
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"password": "hitl-secret"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = extract_cookie_pair(&login_resp);
+
+    // Create workflow: human_input -> cleanup
+    let wf_body = json!({
+        "id": "portal_invoice",
+        "name": "Portal Invoice Upload",
+        "enabled": true,
+        "trigger": {
+            "trigger_type": "static_test",
+            "config": { "body_text": "Download invoice at https://portal.example/bill/42" }
+        },
+        "steps": [
+            {
+                "id": "upload",
+                "node_type": "human_input",
+                "name": "Upload Invoice PDF",
+                "config": {
+                    "title": "Upload PDF for {{ trigger.subject }}",
+                    "message": "Please download and upload the PDF.",
+                    "links": [{ "label": "Portal", "url": "https://portal.example/bill/42" }],
+                    "accept_file": true,
+                    "accepted_extensions": [".pdf"],
+                    "fields": [{ "key": "notes", "label": "Notes", "required": false }],
+                    "notify_telegram": false
+                }
+            },
+            {
+                "id": "cleanup",
+                "node_type": "cleanup",
+                "name": "Cleanup",
+                "config": {
+                    "summary": {
+                        "uploaded": "{{ steps.upload.files.0 }}",
+                        "notes": "{{ steps.upload.fields.notes }}"
+                    }
+                }
+            }
+        ]
+    });
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(wf_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+
+    let run_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows/portal_invoice/run")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+
+    // Step 0 pauses in waiting_input
+    assert!(engine.process_one_due_job().await.unwrap());
+    // Worker must NOT re-acquire a waiting_input job
+    assert!(!engine.process_one_due_job().await.unwrap());
+
+    let queue_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/queue")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let queue: Vec<QueueJobSummary> = read_json(queue_resp).await;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].status, JobStatus::WaitingInput);
+    let req = queue[0]
+        .input_request
+        .as_ref()
+        .expect("input_request populated");
+    assert_eq!(req.title, "Upload PDF for API Dynamic Test");
+    assert_eq!(req.links.len(), 1);
+    assert!(req.accept_file);
+
+    let job_id = queue[0].id;
+    let boundary = "CAVIAR_TEST_BOUNDARY";
+    let multipart_body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"edp_bill.pdf\"\r\n\
+         Content-Type: application/pdf\r\n\
+         \r\n\
+         %PDF-1.4 sample\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"notes\"\r\n\
+         \r\n\
+         December electricity\r\n\
+         --{boundary}--\r\n"
+    );
+
+    let submit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/queue/{job_id}/submit"))
+                .header(COOKIE, &cookie)
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multipart_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(submit_resp.status(), StatusCode::OK);
+    let submitted: HumanInputSubmitResponse = read_json(submit_resp).await;
+    assert!(!submitted.completed);
+    assert_eq!(submitted.files, vec!["edp_bill.pdf"]);
+
+    // Verify uploaded file is in workspace before cleanup runs
+    let files_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/queue/{job_id}/files"))
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let files: WorkspaceFilesResponse = read_json(files_resp).await;
+    assert!(files.files.contains(&"edp_bill.pdf".to_string()));
+    assert!(files.files.contains(&"steps/upload.json".to_string()));
+
+    // Step 1 (cleanup) runs and completes job with submitted values
+    assert!(engine.process_one_due_job().await.unwrap());
+
+    let hist_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/history")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let hist: HistoryListResponse = read_json(hist_resp).await;
+    assert_eq!(hist.items.len(), 1);
+    assert_eq!(hist.items[0].status, HistoryStatus::Completed);
+    assert_eq!(hist.items[0].summary["uploaded"], "edp_bill.pdf");
+    assert_eq!(hist.items[0].summary["notes"], "December electricity");
 }
