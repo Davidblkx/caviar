@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use caviar_core::{ConfigManager, TriggerScheduler, WorkflowEngine, WorkspaceManager};
 use caviar_nodes::{
-    NodeSecrets, ProtonSidecarClient, build_builtin_node_catalog, build_builtin_trigger_catalog,
-    load_protonmail_config, seed_default_workflow_if_empty,
+    NodeSecrets, ProtonSidecarClient, TelegramSenderConfig, TelegramSenderNode, build_ai_client,
+    build_builtin_node_catalog_with_finance, build_builtin_trigger_catalog, load_protonmail_config,
+    seed_default_workflow_if_empty,
 };
 use caviar_server::{AppState, AuthService, build_router};
 use caviar_storage::SqliteStore;
@@ -35,7 +36,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let secrets = NodeSecrets::from_env();
     seed_default_workflow_if_empty(store.as_ref(), &config).await?;
 
-    let node_catalog = Arc::new(build_builtin_node_catalog(&config, &secrets)?);
+    let documents_dir = config.storage.data_dir.join("documents");
+    let ai_client = build_ai_client(&config, &secrets)?;
+    let mut tg_cfg: TelegramSenderConfig = config
+        .node_config(caviar_nodes::telegram_sender::NODE_ID)?
+        .unwrap_or_default();
+    if let Some(token) = &secrets.telegram_bot_token {
+        tg_cfg.bot_token = token.clone();
+    }
+    if let Some(chat_id) = &secrets.telegram_chat_id {
+        tg_cfg.chat_id = chat_id.clone();
+    }
+    let telegram_sender = if tg_cfg.bot_token.trim().is_empty() || tg_cfg.chat_id.trim().is_empty()
+    {
+        None
+    } else {
+        Some(Arc::new(TelegramSenderNode::from_config(tg_cfg)?))
+    };
+
+    let node_catalog = Arc::new(build_builtin_node_catalog_with_finance(
+        &config,
+        &secrets,
+        store.clone(),
+        documents_dir.clone(),
+    )?);
     let engine = WorkflowEngine::new_dynamic(
         store.clone(),
         node_catalog.clone(),
@@ -74,12 +98,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_state = AppState {
         store,
         workspaces,
+        documents_dir,
         node_catalog,
         trigger_catalog,
         scheduler,
         enqueue_notify,
         auth,
         proton_sidecar,
+        ai_client,
+        telegram_sender,
     };
 
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;

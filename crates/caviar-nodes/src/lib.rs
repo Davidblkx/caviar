@@ -10,18 +10,21 @@
 pub mod ai_prompt;
 pub mod cleanup;
 pub mod ev_invoice_extractor;
+pub mod finance;
 pub mod human_input;
 pub mod pdf_parser;
 pub mod protonmail_imap;
 pub mod regex_extractor;
 pub mod telegram_sender;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use caviar_core::engine::now_epoch_ms;
 use caviar_core::{
-    CaviarConfig, NodeCatalog, RetryPolicy, StoreError, TriggerCatalog, Workflow, WorkflowStore,
+    CaviarConfig, FinanceStore, NodeCatalog, RetryPolicy, StoreError, TriggerCatalog, Workflow,
+    WorkflowStore,
 };
 use caviar_protocol::{StepRetryPolicy, WorkflowDefinition, WorkflowStepDef, WorkflowTriggerDef};
 use serde_json::{Map, json};
@@ -35,6 +38,11 @@ pub use cleanup::CleanupNode;
 pub use ev_invoice_extractor::{
     EvInvoiceExtractorConfig, EvInvoiceExtractorNode, ExtractedInvoice, MESSAGE_FILE,
     NotificationMessage,
+};
+pub use finance::{
+    BudgetCheckNode, LedgerClassifyNode, LedgerRecordDocumentNode, classify_entry_waterfall,
+    current_date_iso_utc, current_year_month_utc, detect_csv_profile_with_ai,
+    format_budget_alerts_html,
 };
 pub use human_input::HumanInputNode;
 pub use pdf_parser::{
@@ -219,6 +227,28 @@ pub fn build_builtin_node_catalog(
     catalog.register(Arc::new(HumanInputNode::new(Some(telegram_node.clone()))));
     catalog.register(telegram_node);
     catalog.register(Arc::new(CleanupNode));
+    Ok(catalog)
+}
+
+/// Builds the full built-in [`NodeCatalog`] including the SQLite-backed personal
+/// finance nodes (`ledger_record_document`, `ledger_classify`, `budget_check`).
+pub fn build_builtin_node_catalog_with_finance(
+    config: &CaviarConfig,
+    secrets: &NodeSecrets,
+    finance_store: Arc<dyn FinanceStore>,
+    documents_dir: PathBuf,
+) -> Result<NodeCatalog, NodeBuildError> {
+    let mut catalog = build_builtin_node_catalog(config, secrets)?;
+    let ai_client = build_ai_client(config, secrets)?;
+    catalog.register(Arc::new(LedgerRecordDocumentNode::new(
+        finance_store.clone(),
+        documents_dir,
+    )));
+    catalog.register(Arc::new(LedgerClassifyNode::new(
+        finance_store.clone(),
+        ai_client,
+    )));
+    catalog.register(Arc::new(BudgetCheckNode::new(finance_store)));
     Ok(catalog)
 }
 

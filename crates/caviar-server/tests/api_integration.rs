@@ -10,12 +10,16 @@ use caviar_core::{
     TriggerError, TriggerHandler, TriggerKind, TriggerReport, TriggerScheduler, WorkerConfig,
     Workflow, WorkflowEngine, WorkflowRegistry, WorkspaceManager,
 };
-use caviar_nodes::{CleanupNode, HumanInputNode, RegexExtractorHandler};
+use caviar_nodes::{
+    AiClient, AiClientConfig, BudgetCheckNode, CleanupNode, HumanInputNode,
+    LedgerRecordDocumentNode, RegexExtractorHandler,
+};
 use caviar_protocol::{
-    AuthKind, AuthMeResponse, CatalogResponse, CreateTokenResponse, HistoryListResponse,
-    HistoryStatus, HumanInputSubmitResponse, JobStatus, QueueJobSummary, TriggerRunResponse,
-    TriggerSummary, TriggerTypeDescriptor, WorkflowDefinition, WorkflowRunResponse,
-    WorkflowSummary, WorkspaceFileContentResponse, WorkspaceFilesResponse,
+    AuthKind, AuthMeResponse, CatalogResponse, CreateTokenResponse, CsvImportResponse,
+    Essentiality, FinanceAccount, FinanceLedgerEntry, FinanceMonthlySummary, HistoryListResponse,
+    HistoryStatus, HumanInputSubmitResponse, JobStatus, LedgerEntryStatus, QueueJobSummary,
+    TriggerRunResponse, TriggerSummary, TriggerTypeDescriptor, WorkflowDefinition,
+    WorkflowRunResponse, WorkflowSummary, WorkspaceFileContentResponse, WorkspaceFilesResponse,
 };
 use caviar_server::{AppState, AuthService, SESSION_COOKIE_NAME, build_router};
 use caviar_storage::SqliteStore;
@@ -137,9 +141,15 @@ async fn setup_test_app(
         .expect("register");
     let registry = Arc::new(registry);
 
+    let documents_dir = temp.path().join("documents");
     let mut node_catalog = NodeCatalog::new();
     node_catalog.register(Arc::new(RegexExtractorHandler));
     node_catalog.register(Arc::new(HumanInputNode::new(None)));
+    node_catalog.register(Arc::new(LedgerRecordDocumentNode::new(
+        store.clone(),
+        documents_dir.clone(),
+    )));
+    node_catalog.register(Arc::new(BudgetCheckNode::new(store.clone())));
     node_catalog.register(Arc::new(CleanupNode));
     let node_catalog = Arc::new(node_catalog);
 
@@ -173,15 +183,19 @@ async fn setup_test_app(
     }));
 
     let auth = Arc::new(AuthService::new(Some(password), false).expect("auth service"));
+    let ai_client = AiClient::from_config(AiClientConfig::default()).expect("ai client");
     let state = AppState {
         store,
         workspaces,
+        documents_dir,
         node_catalog,
         trigger_catalog,
         scheduler: Arc::new(scheduler),
         enqueue_notify,
         auth,
         proton_sidecar: None,
+        ai_client,
+        telegram_sender: None,
     };
 
     (temp, build_router(state, ui_dir), engine, fail_flag)
@@ -1000,4 +1014,277 @@ async fn human_input_pause_and_multipart_submit_resumes_workflow() {
     assert_eq!(hist.items[0].status, HistoryStatus::Completed);
     assert_eq!(hist.items[0].summary["uploaded"], "edp_bill.pdf");
     assert_eq!(hist.items[0].summary["notes"], "December electricity");
+}
+
+#[tokio::test]
+async fn finance_accounts_csv_import_rules_budget_and_workflow_nodes_flow() {
+    let (_temp, app, engine, _) = setup_test_app("fin-secret", None).await;
+
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"password": "fin-secret"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = extract_cookie_pair(&login_resp);
+
+    // 1. Create bank account with saved CSV profile
+    let acct_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/finance/accounts")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "activo",
+                        "name": "ActivoBank",
+                        "account_type": "checking",
+                        "institution": "ActivoBank",
+                        "csv_profile": {
+                            "delimiter": ";",
+                            "has_header": true,
+                            "skip_rows": 0,
+                            "date_column": 0,
+                            "date_format": "%d-%m-%Y",
+                            "description_column": 1,
+                            "amount_column": 2,
+                            "decimal_separator": ",",
+                            "thousands_separator": "."
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acct_resp.status(), StatusCode::CREATED);
+    let acct: FinanceAccount = read_json(acct_resp).await;
+    assert_eq!(acct.id, "activo");
+
+    // 2. Create monthly non-essential budget of 50.00 EUR
+    let budget_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/finance/budgets")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "non_ess_cap",
+                        "name": "Non-Essentials Cap",
+                        "scope_type": "essentiality",
+                        "scope_value": "non_essential",
+                        "monthly_limit_cents": 5000,
+                        "warn_threshold_pct": 80,
+                        "alert_threshold_pct": 100
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(budget_resp.status(), StatusCode::OK);
+
+    // 3. Create workflow that records a provisional invoice + checks budget
+    let wf_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "record_inv_wf",
+                        "name": "Record Invoice WF",
+                        "enabled": true,
+                        "trigger": { "trigger_type": "static_test", "config": {} },
+                        "steps": [
+                            {
+                                "id": "record",
+                                "node_type": "ledger_record_document",
+                                "config": {
+                                    "vendor": "Steam Games",
+                                    "invoice_date": "2026-12-05",
+                                    "amount_eur": "45.00",
+                                    "external_id": "steam-order-1",
+                                    "create_provisional": true,
+                                    "category_id": "entertainment",
+                                    "essentiality": "non_essential"
+                                }
+                            },
+                            {
+                                "id": "budget",
+                                "node_type": "budget_check",
+                                "config": { "year_month": "{{ steps.record.year_month }}" }
+                            },
+                            {
+                                "id": "cleanup",
+                                "node_type": "cleanup",
+                                "config": {
+                                    "summary": {
+                                        "has_alerts": "{{ steps.budget.has_alerts }}",
+                                        "non_essential_eur": "{{ steps.budget.non_essential_eur }}"
+                                    }
+                                }
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wf_resp.status(), StatusCode::CREATED);
+
+    let run_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/workflows/record_inv_wf/run")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::OK);
+
+    // Run record -> budget -> cleanup (45/50 EUR = 90% -> triggers 80% warning alert!)
+    for _ in 0..3 {
+        assert!(engine.process_one_due_job().await.unwrap());
+    }
+
+    let hist_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/history")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let hist: HistoryListResponse = read_json(hist_resp).await;
+    assert_eq!(hist.items[0].summary["has_alerts"], json!(true));
+    assert_eq!(hist.items[0].summary["non_essential_eur"], "45.00 EUR");
+
+    // 4. Upload bank CSV reconciling Steam Games (-45.00) + adding Dining (-12.00 -> crosses 100%!)
+    let boundary = "FIN_CSV_BOUNDARY";
+    let csv_body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"account_id\"\r\n\
+         \r\n\
+         activo\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"classify_with_ai\"\r\n\
+         \r\n\
+         false\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"activo_dec.csv\"\r\n\
+         Content-Type: text/csv\r\n\
+         \r\n\
+         Data;Descricao;Valor\n\
+         07-12-2026;STEAM GAMES EUROPE;-45,00\n\
+         08-12-2026;BURGER HOUSE;-12,00\r\n\
+         --{boundary}--\r\n"
+    );
+
+    let import_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/finance/imports/csv")
+                .header(COOKIE, &cookie)
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(csv_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(import_resp.status(), StatusCode::OK);
+    let imported: CsvImportResponse = read_json(import_resp).await;
+    assert_eq!(imported.import_summary.imported_count, 2);
+    assert_eq!(imported.reconciled_count, 1);
+    assert_eq!(imported.alerts.len(), 1);
+    assert_eq!(imported.alerts[0].threshold_pct, 100);
+
+    // 5. Verify monthly summary shows 57.00 EUR non-essential (no double-count of 45.00!)
+    let summary_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/finance/summary?month=2026-12")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let summary: FinanceMonthlySummary = read_json(summary_resp).await;
+    assert_eq!(summary.non_essential_cents, 5700);
+    assert_eq!(summary.total_expense_cents, 5700);
+
+    // 6. List & patch entry
+    let entries_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/finance/entries?month=2026-12")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let entries: Vec<FinanceLedgerEntry> = read_json(entries_resp).await;
+    assert_eq!(entries.len(), 2);
+    let steam = entries.iter().find(|e| e.amount_cents == -4500).unwrap();
+    assert_eq!(steam.status, LedgerEntryStatus::Reconciled);
+
+    let burger = entries.iter().find(|e| e.amount_cents == -1200).unwrap();
+    let patch_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/api/v1/finance/entries/{}", burger.id))
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "category_id": "dining_out",
+                        "essentiality": "non_essential",
+                        "needs_review": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    let patched: FinanceLedgerEntry = read_json(patch_resp).await;
+    assert_eq!(patched.category_id.as_deref(), Some("dining_out"));
+    assert_eq!(patched.essentiality, Essentiality::NonEssential);
 }

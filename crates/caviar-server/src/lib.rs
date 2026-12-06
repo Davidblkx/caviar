@@ -3,13 +3,14 @@
 
 pub mod api;
 pub mod auth;
+pub mod finance_api;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
 use caviar_core::{NodeCatalog, TriggerCatalog, TriggerScheduler, WorkspaceManager};
-use caviar_nodes::ProtonSidecarClient;
+use caviar_nodes::{AiClient, ProtonSidecarClient, TelegramSenderNode};
 use caviar_storage::SqliteStore;
 use tokio::sync::Notify;
 use tower_http::services::{ServeDir, ServeFile};
@@ -22,12 +23,15 @@ pub use auth::{AuthInitError, AuthService, SESSION_COOKIE_NAME};
 pub struct AppState {
     pub store: Arc<SqliteStore>,
     pub workspaces: Arc<WorkspaceManager>,
+    pub documents_dir: PathBuf,
     pub node_catalog: Arc<NodeCatalog>,
     pub trigger_catalog: Arc<TriggerCatalog>,
     pub scheduler: Arc<TriggerScheduler>,
     pub enqueue_notify: Arc<Notify>,
     pub auth: Arc<AuthService>,
     pub proton_sidecar: Option<ProtonSidecarClient>,
+    pub ai_client: AiClient,
+    pub telegram_sender: Option<Arc<TelegramSenderNode>>,
 }
 
 /// Builds the complete Axum router with `/api/v1/*` routes and optional static SPA hosting.

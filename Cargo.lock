@@ -376,6 +376,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "uuid",
  "webpki-roots",
  "wiremock",
 ]
