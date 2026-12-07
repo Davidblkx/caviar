@@ -111,6 +111,7 @@ pub struct TelegramSenderNode {
 impl TelegramSenderNode {
     /// Builds a [`TelegramSenderNode`] with an HTTP client configured with timeout.
     pub fn from_config(config: TelegramSenderConfig) -> Result<Self, TelegramClientError> {
+        crate::ensure_rustls_crypto_provider();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs.max(1)))
             .build()?;

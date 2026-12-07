@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::Json;
 use axum::extract::FromRequestParts;
@@ -20,7 +19,7 @@ use caviar_core::StoreError;
 use caviar_core::engine::now_epoch_ms;
 use caviar_protocol::{ApiErrorResponse, ApiTokenSummary, AuthKind};
 use caviar_storage::{ApiTokenRecord, SessionRecord, SqliteStore};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
@@ -74,12 +73,8 @@ impl AuthService {
     pub fn new(password: Option<&str>, cookie_secure: bool) -> Result<Self, AuthInitError> {
         let password_hash = match password.filter(|p| !p.is_empty()) {
             Some(plaintext) => {
-                let mut salt_bytes = [0u8; 16];
-                rand::rng().fill_bytes(&mut salt_bytes);
-                let salt = SaltString::encode_b64(&salt_bytes)
-                    .map_err(|err| AuthInitError::HashPassword(err.to_string()))?;
                 let hash = Argon2::default()
-                    .hash_password(plaintext.as_bytes(), &salt)
+                    .hash_password(plaintext.as_bytes())
                     .map_err(|err| AuthInitError::HashPassword(err.to_string()))?
                     .to_string();
                 Some(hash)

@@ -140,6 +140,7 @@ pub struct AiClient {
 impl AiClient {
     /// Builds a new [`AiClient`] from [`AiClientConfig`].
     pub fn from_config(config: AiClientConfig) -> Result<Self, AiClientError> {
+        crate::ensure_rustls_crypto_provider();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs.max(5)))
             .build()?;

@@ -62,6 +62,15 @@ pub use telegram_sender::{
 /// Default topic for the EV charging invoice workflow.
 pub const TOPIC_EV_CHARGING_INVOICE: &str = "ev_charging_invoice";
 
+/// Installs the `ring` crypto provider as the process-wide `rustls` default (idempotent).
+///
+/// Required by `reqwest` 0.13 when built with `rustls-no-provider` so it reuses
+/// `ring` without pulling in a second crypto backend.
+#[allow(deprecated)]
+pub(crate) fn ensure_rustls_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Errors produced when assembling built-in nodes or workflows from [`CaviarConfig`].
 #[derive(Debug, Error)]
 pub enum NodeBuildError {

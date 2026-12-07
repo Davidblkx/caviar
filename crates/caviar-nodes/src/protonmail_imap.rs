@@ -469,6 +469,7 @@ impl ProtonSidecarClient {
     /// Creates a new sidecar client pointing at `base_url`.
     #[must_use]
     pub fn new(base_url: impl Into<String>, token: Option<String>) -> Self {
+        crate::ensure_rustls_crypto_provider();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
