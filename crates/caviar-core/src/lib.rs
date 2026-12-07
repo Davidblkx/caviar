@@ -8,6 +8,7 @@ pub mod event_bus;
 pub mod events;
 pub mod expr;
 pub mod files;
+pub mod finance;
 pub mod interpolate;
 pub mod node;
 pub mod sse;

@@ -1,0 +1,440 @@
+//! Personal finance DTOs. Money is always `i64` minor units (cents) and never negative,
+//! except the signed `net_cents` of a summary.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+macro_rules! str_enum {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = String;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s {
+                    $($text => Ok(Self::$variant),)+
+                    other => Err(format!(concat!("unknown ", stringify!($name), " `{}`"), other)),
+                }
+            }
+        }
+    };
+}
+
+str_enum!(MatchMode { Exact => "exact", Contains => "contains" });
+str_enum!(BudgetFrequency { Daily => "daily", Weekly => "weekly", Monthly => "monthly", Yearly => "yearly" });
+str_enum!(
+    /// `overdue` is derived: an unpaid invoice whose due date has passed.
+    InvoiceStatus {
+        Unpaid => "unpaid",
+        PartiallyPaid => "partially_paid",
+        Paid => "paid",
+        Overdue => "overdue",
+        Cancelled => "cancelled",
+    }
+);
+str_enum!(LedgerKind { Expense => "expense", Income => "income" });
+
+fn default_currency() -> String {
+    "EUR".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// ----------------------------------------------------------------- users
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinanceUserDto {
+    pub id: Uuid,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinanceUserInput {
+    pub name: String,
+}
+
+// ----------------------------------------------------------------- categories
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategoryDto {
+    pub id: Uuid,
+    pub name: String,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategoryInput {
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+// ----------------------------------------------------------------- provider mappings
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMappingDto {
+    pub id: Uuid,
+    /// Normalized (trimmed, lowercase).
+    pub provider_pattern: String,
+    pub match_mode: MatchMode,
+    pub category_id: Uuid,
+    pub category_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderMappingInput {
+    pub provider_pattern: String,
+    pub match_mode: MatchMode,
+    pub category_id: Uuid,
+}
+
+// ----------------------------------------------------------------- accounts & cards
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDto {
+    pub id: Uuid,
+    pub name: String,
+    pub user_id: Option<Uuid>,
+    pub bank: String,
+    pub currency: String,
+    pub iban: Option<String>,
+    pub bic: Option<String>,
+    pub swift: Option<String>,
+    pub account_number: Option<String>,
+    pub last_sync: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountInput {
+    pub name: String,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    #[serde(default)]
+    pub bank: String,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default)]
+    pub iban: Option<String>,
+    #[serde(default)]
+    pub bic: Option<String>,
+    #[serde(default)]
+    pub swift: Option<String>,
+    #[serde(default)]
+    pub account_number: Option<String>,
+    #[serde(default)]
+    pub last_sync: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreditCardDto {
+    pub id: Uuid,
+    pub name: String,
+    pub user_id: Option<Uuid>,
+    pub account_id: Option<Uuid>,
+    pub provider: String,
+    pub last4: Option<String>,
+    /// Expiry as printed on the card, e.g. `08/29`.
+    pub valid_until: Option<String>,
+    pub physical: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreditCardInput {
+    pub name: String,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    #[serde(default)]
+    pub account_id: Option<Uuid>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub last4: Option<String>,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    #[serde(default = "default_true")]
+    pub physical: bool,
+}
+
+// ----------------------------------------------------------------- budgets
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetDto {
+    pub id: Uuid,
+    pub name: String,
+    pub amount_cents: i64,
+    pub currency: String,
+    pub frequency: BudgetFrequency,
+    /// `None` = shared budget counting everyone's spending.
+    pub user_id: Option<Uuid>,
+    /// Empty = every category.
+    pub category_ids: Vec<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetInput {
+    pub name: String,
+    pub amount_cents: i64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    pub frequency: BudgetFrequency,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    #[serde(default)]
+    pub category_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetStatusDto {
+    pub budget: BudgetDto,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub spent_cents: i64,
+    /// Never negative; `percent_used` above 100 shows overspending.
+    pub remaining_cents: i64,
+    pub percent_used: f64,
+}
+
+// ----------------------------------------------------------------- invoices
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvoiceDto {
+    pub id: Uuid,
+    pub provider: String,
+    pub reference: Option<String>,
+    pub description: Option<String>,
+    pub amount_cents: i64,
+    /// Sum allocated from linked ledger rows.
+    pub paid_cents: i64,
+    pub currency: String,
+    pub invoice_date: NaiveDate,
+    pub due_date: NaiveDate,
+    pub paid_at: Option<DateTime<Utc>>,
+    pub status: InvoiceStatus,
+    pub category_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub file_ids: Vec<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Body of `POST` and `PUT` (full replacement). Status is derived from payments, except
+/// `cancelled`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvoiceInput {
+    pub provider: String,
+    #[serde(default)]
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub amount_cents: i64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    pub invoice_date: NaiveDate,
+    pub due_date: NaiveDate,
+    /// `None` → resolved from provider mappings.
+    #[serde(default)]
+    pub category_id: Option<Uuid>,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    #[serde(default)]
+    pub file_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InvoiceQuery {
+    pub status: Option<InvoiceStatus>,
+    pub user_id: Option<Uuid>,
+    pub category_id: Option<Uuid>,
+    /// Inclusive bounds on `invoice_date`.
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PayInvoiceRequest {
+    pub account_id: Uuid,
+    #[serde(default)]
+    pub credit_card_id: Option<Uuid>,
+    /// Defaults to the remaining amount. Anything above it is recorded but not allocated.
+    #[serde(default)]
+    pub amount_cents: Option<i64>,
+    /// Defaults to today.
+    #[serde(default)]
+    pub date: Option<NaiveDate>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PayInvoiceResponse {
+    pub invoice: InvoiceDto,
+    pub ledger_row: LedgerRowDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconcileLink {
+    pub invoice_id: Uuid,
+    pub ledger_row_id: Uuid,
+    pub allocated_cents: i64,
+}
+
+/// Links invoices to ledger rows: 1:1, N:1 (one debit paying several invoices) or 1:N
+/// (installments). Re-linking an existing pair replaces its allocation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconcileRequest {
+    pub links: Vec<ReconcileLink>,
+}
+
+// ----------------------------------------------------------------- ledger
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerRowDto {
+    pub id: Uuid,
+    pub kind: LedgerKind,
+    pub amount_cents: i64,
+    /// Sum allocated to invoices.
+    pub allocated_cents: i64,
+    pub currency: String,
+    pub date: NaiveDate,
+    pub description: String,
+    pub merchant: Option<String>,
+    pub notes: Option<String>,
+    pub account_id: Uuid,
+    pub credit_card_id: Option<Uuid>,
+    pub category_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub external_fingerprint: Option<String>,
+    pub excluded_from_budget: bool,
+    pub linked_invoice_ids: Vec<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerRowInput {
+    pub kind: LedgerKind,
+    pub amount_cents: i64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    pub date: NaiveDate,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub merchant: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    pub account_id: Uuid,
+    #[serde(default)]
+    pub credit_card_id: Option<Uuid>,
+    /// `None` → resolved from provider mappings (merchant, then description).
+    #[serde(default)]
+    pub category_id: Option<Uuid>,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    /// Bank-import identity; unique per account.
+    #[serde(default)]
+    pub external_fingerprint: Option<String>,
+    #[serde(default)]
+    pub excluded_from_budget: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LedgerQuery {
+    pub kind: Option<LedgerKind>,
+    pub account_id: Option<Uuid>,
+    pub category_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    /// Inclusive bounds on `date`.
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: u32,
+}
+
+// ----------------------------------------------------------------- summary
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SummaryQuery {
+    /// `YYYY-MM`; defaults to the current month in the configured timezone.
+    pub month: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinanceSummaryDto {
+    /// `YYYY-MM`.
+    pub month: String,
+    pub income_cents: i64,
+    pub expense_cents: i64,
+    /// `income_cents - expense_cents` (may be negative).
+    pub net_cents: i64,
+    pub unpaid_invoices_count: i64,
+    /// Outstanding amount (amount minus paid) of unpaid, partially paid and overdue invoices.
+    pub unpaid_invoices_total_cents: i64,
+    pub overdue_invoices_count: i64,
+    /// Current period of every budget.
+    pub budgets: Vec<BudgetStatusDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enums_and_defaults() {
+        assert_eq!(
+            "partially_paid".parse::<InvoiceStatus>().unwrap(),
+            InvoiceStatus::PartiallyPaid
+        );
+        assert_eq!(
+            serde_json::to_value(BudgetFrequency::Weekly).unwrap(),
+            "weekly"
+        );
+        let input: InvoiceInput = serde_json::from_value(serde_json::json!({
+            "provider": "EDP", "amount_cents": 4599,
+            "invoice_date": "2026-03-01", "due_date": "2026-03-20"
+        }))
+        .unwrap();
+        assert_eq!(input.currency, "EUR");
+        assert!(!input.cancelled && input.file_ids.is_empty());
+        let card: CreditCardInput =
+            serde_json::from_value(serde_json::json!({ "name": "Visa" })).unwrap();
+        assert!(card.physical);
+    }
+}

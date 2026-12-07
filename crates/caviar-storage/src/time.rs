@@ -4,7 +4,7 @@
 //! (`2026-01-02T03:04:05.123456Z`) so lexicographic order equals chronological order and
 //! SQL comparisons like `next_run_at <= ?` work on the text column.
 
-use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, SubsecRound, Utc};
 use uuid::Uuid;
 
 use crate::StorageError;
@@ -34,6 +34,16 @@ pub fn parse_opt_ts(
 
 pub fn parse_uuid(column: &'static str, raw: &str) -> Result<Uuid, StorageError> {
     Uuid::parse_str(raw).map_err(|e| StorageError::corrupt(column, format!("{raw:?}: {e}")))
+}
+
+/// Calendar dates are stored as `YYYY-MM-DD`, which also sorts chronologically.
+pub fn fmt_date(date: NaiveDate) -> String {
+    date.format("%Y-%m-%d").to_string()
+}
+
+pub fn parse_date(column: &'static str, raw: &str) -> Result<NaiveDate, StorageError> {
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .map_err(|e| StorageError::corrupt(column, format!("{raw:?}: {e}")))
 }
 
 #[cfg(test)]

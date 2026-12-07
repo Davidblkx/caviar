@@ -813,15 +813,7 @@ impl Engine {
             .with_second(0)
             .and_then(|t| t.with_nanosecond(0))
             .unwrap_or(now);
-        let tz_name = self.config.get_string("general.timezone").await;
-        let tz: chrono_tz::Tz = match tz_name.as_deref().map(str::parse) {
-            Some(Ok(tz)) => tz,
-            Some(Err(_)) => {
-                tracing::warn!(timezone = ?tz_name, "unknown timezone; cron uses UTC");
-                chrono_tz::UTC
-            }
-            None => chrono_tz::UTC,
-        };
+        let tz = self.config.timezone().await;
         let local = minute.with_timezone(&tz);
 
         let mut started = Vec::new();

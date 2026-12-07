@@ -304,6 +304,26 @@ impl ConfigStore {
         self.inner.read().await.value.get_path(path)?.as_i64()
     }
 
+    /// `general.timezone` as an IANA zone; UTC when unset or unknown.
+    pub async fn timezone(&self) -> chrono_tz::Tz {
+        let name = self.get_string("general.timezone").await;
+        match name.as_deref().map(str::parse::<chrono_tz::Tz>) {
+            Some(Ok(tz)) => tz,
+            Some(Err(_)) => {
+                tracing::warn!(timezone = ?name, "unknown timezone; using UTC");
+                chrono_tz::UTC
+            }
+            None => chrono_tz::UTC,
+        }
+    }
+
+    /// Today's date in the configured timezone.
+    pub async fn today(&self) -> chrono::NaiveDate {
+        chrono::Utc::now()
+            .with_timezone(&self.timezone().await)
+            .date_naive()
+    }
+
     pub async fn get_bool(&self, path: &str) -> Option<bool> {
         self.inner.read().await.value.get_path(path)?.as_bool()
     }

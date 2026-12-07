@@ -40,7 +40,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 - [x] [M1.6 — Durable Job Runner, Cron Scheduler, Transactional Event Bus & SSE Hub](m1/06-job-engine-scheduler-eventbus-sse.md)
 
 ### M2 — Domain Services, Starter Nodes & Complete REST/OpenAPI
-- [ ] [M2.1 — Personal Finance Domain, Provider Auto-Mapping, Consolidation & API](m2/01-finance-domain-and-api.md)
+- [x] [M2.1 — Personal Finance Domain, Provider Auto-Mapping, Consolidation & API](m2/01-finance-domain-and-api.md)
 - [ ] [M2.2 — Package Tracking Domain, Events & API](m2/02-packages-domain-and-api.md)
 - [ ] [M2.3 — Built-in Flow & Human-in-the-Loop Nodes](m2/03-flow-and-human-nodes.md)
 - [ ] [M2.4 — Built-in IO & External Integration Nodes](m2/04-io-external-nodes.md)

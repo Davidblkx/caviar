@@ -1,0 +1,783 @@
+mod common;
+
+use axum::http::{HeaderName, Method, StatusCode};
+use caviar_core::workflow::{WorkflowDefinition, WorkflowRecord};
+use caviar_protocol::workflows::WorkflowStatus;
+use caviar_storage::jobs::JobFilter;
+use caviar_storage::workflows::WorkflowRepo;
+use common::TestApp;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+type Auth = (HeaderName, String);
+
+struct Api {
+    app: TestApp,
+    auth: Auth,
+}
+
+impl Api {
+    async fn new() -> Self {
+        let app = TestApp::new().await;
+        let auth = app.login().await;
+        Self { app, auth }
+    }
+
+    async fn call(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let res = self
+            .app
+            .send(method, uri, Some(self.auth.clone()), body)
+            .await;
+        let status = res.status;
+        let body = if status == StatusCode::NO_CONTENT {
+            Value::Null
+        } else {
+            res.json()
+        };
+        (status, body)
+    }
+
+    async fn get(&self, uri: &str) -> Value {
+        let (status, body) = self.call(Method::GET, uri, None).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}: {body}");
+        body
+    }
+
+    async fn post(&self, uri: &str, body: Value) -> Value {
+        let (status, res) = self.call(Method::POST, uri, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "POST {uri}: {res}");
+        res
+    }
+
+    async fn put(&self, uri: &str, body: Value) -> Value {
+        let (status, res) = self.call(Method::PUT, uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "PUT {uri}: {res}");
+        res
+    }
+
+    async fn delete(&self, uri: &str) -> StatusCode {
+        self.call(Method::DELETE, uri, None).await.0
+    }
+
+    async fn id_of(&self, uri: &str, body: Value) -> String {
+        self.post(uri, body).await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn account(&self) -> String {
+        self.id_of(
+            "/api/v1/finance/accounts",
+            json!({ "name": "Main", "bank": "Synthetic Bank" }),
+        )
+        .await
+    }
+
+    async fn invoice(&self, provider: &str, amount: i64) -> Value {
+        self.post(
+            "/api/v1/finance/invoices",
+            json!({
+                "provider": provider, "amount_cents": amount,
+                "invoice_date": "2099-01-01", "due_date": "2099-01-31"
+            }),
+        )
+        .await
+    }
+
+    async fn expense(&self, account: &str, amount: i64, extra: Value) -> Value {
+        let mut body = json!({
+            "kind": "expense", "amount_cents": amount, "date": today(), "account_id": account
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        self.post("/api/v1/finance/ledger", body).await
+    }
+}
+
+fn today() -> String {
+    chrono::Utc::now().date_naive().to_string()
+}
+
+#[tokio::test]
+async fn crud_for_every_entity() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+
+    // Users
+    let ana = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Ana" }))
+        .await;
+    api.put(&format!("{f}/users/{ana}"), json!({ "name": "Ana Silva" }))
+        .await;
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/users"),
+            Some(json!({ "name": "Ana Silva" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/users"),
+            Some(json!({ "name": "  " })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Categories
+    let cat = api
+        .id_of(
+            &format!("{f}/categories"),
+            json!({ "name": "Utilities", "color": "#61afef" }),
+        )
+        .await;
+    let updated = api
+        .put(
+            &format!("{f}/categories/{cat}"),
+            json!({ "name": "Home", "icon": "house" }),
+        )
+        .await;
+    assert_eq!(
+        (updated["name"].as_str(), updated["color"].as_str()),
+        (Some("Home"), None)
+    );
+
+    // Accounts & cards
+    let acc = api
+        .id_of(
+            &format!("{f}/accounts"),
+            json!({ "name": "Joint", "user_id": ana, "currency": "eur", "iban": "pt50 0000 0000" }),
+        )
+        .await;
+    let accounts = api.get(&format!("{f}/accounts")).await;
+    assert_eq!(accounts[0]["currency"], "EUR");
+    assert_eq!(accounts[0]["iban"], "PT5000000000");
+    let card = api
+        .id_of(
+            &format!("{f}/credit-cards"),
+            json!({ "name": "Visa", "account_id": acc, "last4": "4242" }),
+        )
+        .await;
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/credit-cards"),
+            Some(json!({ "name": "Bad", "last4": "42" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let card_dto = api
+        .put(
+            &format!("{f}/credit-cards/{card}"),
+            json!({ "name": "Visa Gold", "physical": false }),
+        )
+        .await;
+    assert_eq!(card_dto["physical"], false);
+
+    // Budgets
+    let budget = api
+        .post(
+            &format!("{f}/budgets"),
+            json!({ "name": "Home", "amount_cents": 50000, "frequency": "monthly", "category_ids": [cat, cat] }),
+        )
+        .await;
+    assert_eq!(budget["category_ids"], json!([cat]));
+    let budget_id = budget["id"].as_str().unwrap();
+    api.put(
+        &format!("{f}/budgets/{budget_id}"),
+        json!({ "name": "Home", "amount_cents": 60000, "frequency": "weekly" }),
+    )
+    .await;
+    assert_eq!(
+        api.get(&format!("{f}/budgets")).await[0]["category_ids"],
+        json!([])
+    );
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/budgets"),
+            Some(json!({ "name": "x", "amount_cents": -1, "frequency": "daily" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Invoices
+    let invoice = api.invoice("Water Co", 2500).await;
+    let inv = invoice["id"].as_str().unwrap();
+    assert_eq!(invoice["status"], "unpaid");
+    let fetched = api.get(&format!("{f}/invoices/{inv}")).await;
+    assert_eq!(fetched, invoice);
+    let edited = api
+        .put(
+            &format!("{f}/invoices/{inv}"),
+            json!({ "provider": "Water Co", "amount_cents": 2600, "invoice_date": "2099-01-01",
+                    "due_date": "2099-01-31", "cancelled": true }),
+        )
+        .await;
+    assert_eq!(
+        (edited["status"].as_str(), edited["amount_cents"].as_i64()),
+        (Some("cancelled"), Some(2600))
+    );
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/invoices"),
+            Some(json!({ "provider": "x", "amount_cents": 1, "invoice_date": "2099-02-01", "due_date": "2099-01-01" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let past = api
+        .post(
+            &format!("{f}/invoices"),
+            json!({ "provider": "Gas", "amount_cents": 900, "invoice_date": "2020-01-01", "due_date": "2020-01-31" }),
+        )
+        .await;
+    assert_eq!(past["status"], "overdue");
+    let overdue = api.get(&format!("{f}/invoices?status=overdue")).await;
+    assert_eq!(overdue.as_array().unwrap().len(), 1);
+
+    // Ledger
+    let row = api
+        .expense(
+            &acc,
+            1234,
+            json!({ "description": "Groceries", "user_id": ana }),
+        )
+        .await;
+    let row_id = row["id"].as_str().unwrap();
+    let edited = api
+        .put(
+            &format!("{f}/ledger/{row_id}"),
+            json!({ "kind": "expense", "amount_cents": 1300, "date": today(), "account_id": acc, "notes": "weekly shop" }),
+        )
+        .await;
+    assert_eq!(edited["notes"], "weekly shop");
+    assert_eq!(
+        api.get(&format!("{f}/ledger?account_id={acc}"))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (status, body) = api
+        .call(Method::DELETE, &format!("{f}/accounts/{acc}"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // Deletes
+    assert_eq!(
+        api.delete(&format!("{f}/ledger/{row_id}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/invoices/{inv}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/invoices/{inv}")).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/budgets/{budget_id}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/credit-cards/{card}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/accounts/{acc}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/categories/{cat}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/users/{ana}")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/users/not-a-uuid")).await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Read-only tokens can read but not write.
+    let reader = api.app.api_token("read_only").await;
+    let res = api
+        .app
+        .send(
+            Method::GET,
+            &format!("{f}/summary"),
+            Some(reader.clone()),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = api
+        .app
+        .send(
+            Method::POST,
+            &format!("{f}/users"),
+            Some(reader),
+            Some(json!({ "name": "x" })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn provider_mappings_auto_assign_categories() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let energy = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "Energy" }))
+        .await;
+    let ev = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "EV charging" }))
+        .await;
+    let other = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "Other" }))
+        .await;
+
+    let mapping = api
+        .post(
+            &format!("{f}/provider-mappings"),
+            json!({ "provider_pattern": "  EDP ", "match_mode": "contains", "category_id": energy }),
+        )
+        .await;
+    assert_eq!(mapping["provider_pattern"], "edp");
+    assert_eq!(mapping["category_name"], "Energy");
+    api.post(
+        &format!("{f}/provider-mappings"),
+        json!({ "provider_pattern": "edp mobility", "match_mode": "contains", "category_id": ev }),
+    )
+    .await;
+    api.post(
+        &format!("{f}/provider-mappings"),
+        json!({ "provider_pattern": "EDP Comercial", "match_mode": "exact", "category_id": other }),
+    )
+    .await;
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/provider-mappings"),
+            Some(json!({ "provider_pattern": "edp", "match_mode": "exact", "category_id": other })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "patterns are unique");
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/provider-mappings"),
+            Some(json!({ "provider_pattern": " ", "match_mode": "exact", "category_id": other })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Exact beats contains; the longest contains pattern wins; no match stays empty.
+    assert_eq!(
+        api.invoice(" EDP Comercial ", 100).await["category_id"],
+        other.as_str()
+    );
+    assert_eq!(
+        api.invoice("EDP Mobility Lda", 100).await["category_id"],
+        ev.as_str()
+    );
+    assert_eq!(
+        api.invoice("Fatura EDP", 100).await["category_id"],
+        energy.as_str()
+    );
+    assert_eq!(api.invoice("Bakery", 100).await["category_id"], Value::Null);
+
+    // An explicit category is never overwritten.
+    let explicit = api
+        .post(
+            &format!("{f}/invoices"),
+            json!({ "provider": "EDP", "amount_cents": 1, "invoice_date": "2099-01-01",
+                    "due_date": "2099-01-01", "category_id": ev }),
+        )
+        .await;
+    assert_eq!(explicit["category_id"], ev.as_str());
+
+    // Ledger rows: merchant first, then description.
+    let acc = api.account().await;
+    let by_merchant = api
+        .expense(
+            &acc,
+            500,
+            json!({ "merchant": "EDP Mobility", "description": "edp comercial" }),
+        )
+        .await;
+    assert_eq!(by_merchant["category_id"], ev.as_str());
+    let by_description = api
+        .expense(
+            &acc,
+            500,
+            json!({ "merchant": "Unknown shop", "description": "DD EDP COMERCIAL" }),
+        )
+        .await;
+    assert_eq!(by_description["category_id"], energy.as_str());
+    let kept = api
+        .expense(
+            &acc,
+            500,
+            json!({ "merchant": "EDP", "category_id": other }),
+        )
+        .await;
+    assert_eq!(kept["category_id"], other.as_str());
+}
+
+#[tokio::test]
+async fn invoice_consolidation() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+
+    // 1:1 — paying creates the ledger row and marks the invoice paid.
+    let inv = api.invoice("Internet", 3999).await;
+    let inv_id = inv["id"].as_str().unwrap();
+    let paid = api
+        .post(
+            &format!("{f}/invoices/{inv_id}/pay"),
+            json!({ "account_id": acc }),
+        )
+        .await;
+    assert_eq!(paid["invoice"]["status"], "paid");
+    assert_eq!(paid["invoice"]["paid_cents"], 3999);
+    assert!(paid["invoice"]["paid_at"].is_string());
+    assert_eq!(paid["ledger_row"]["amount_cents"], 3999);
+    assert_eq!(paid["ledger_row"]["allocated_cents"], 3999);
+    assert_eq!(paid["ledger_row"]["linked_invoice_ids"], json!([inv_id]));
+    assert_eq!(paid["ledger_row"]["merchant"], "Internet");
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/invoices/{inv_id}/pay"),
+            Some(json!({ "account_id": acc })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "already paid");
+
+    // N:1 — one bank debit pays two EV charging invoices.
+    let ev1 = api.invoice("EV charging", 1200).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ev2 = api.invoice("EV charging", 800).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let debit = api
+        .expense(&acc, 2000, json!({ "description": "EV MONTHLY" }))
+        .await;
+    let debit_id = debit["id"].as_str().unwrap();
+    let (status, body) = api
+        .call(
+            Method::POST,
+            &format!("{f}/invoices/reconcile"),
+            Some(json!({ "links": [
+                { "invoice_id": ev1, "ledger_row_id": debit_id, "allocated_cents": 1200 },
+                { "invoice_id": ev2, "ledger_row_id": debit_id, "allocated_cents": 800 },
+            ] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["status"] == "paid")
+    );
+    let row = api.get(&format!("{f}/ledger/{debit_id}")).await;
+    assert_eq!(row["allocated_cents"], 2000);
+    assert_eq!(row["linked_invoice_ids"].as_array().unwrap().len(), 2);
+
+    // Over-allocating a ledger row is rejected and changes nothing.
+    let ev3 = api.invoice("EV charging", 500).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, body) = api
+        .call(
+            Method::POST,
+            &format!("{f}/invoices/reconcile"),
+            Some(json!({ "links": [{ "invoice_id": ev3, "ledger_row_id": debit_id, "allocated_cents": 1 }] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        api.get(&format!("{f}/invoices/{ev3}")).await["status"],
+        "unpaid"
+    );
+    assert_eq!(
+        api.get(&format!("{f}/ledger/{debit_id}")).await["allocated_cents"],
+        2000
+    );
+    let (status, _) = api
+        .call(
+            Method::POST,
+            &format!("{f}/invoices/reconcile"),
+            Some(json!({ "links": [{ "invoice_id": ev3, "ledger_row_id": debit_id, "allocated_cents": 0 }] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Unlink reverts the status.
+    let (status, body) = api
+        .call(
+            Method::DELETE,
+            &format!("{f}/reconciliations/{ev2}/{debit_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (body["status"].as_str(), body["paid_at"].is_null()),
+        (Some("unpaid"), true)
+    );
+    assert_eq!(
+        api.delete(&format!("{f}/reconciliations/{ev2}/{debit_id}"))
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // 1:N — two installments: partially paid, then paid.
+    let tv = api.invoice("TV", 10000).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let first = api
+        .post(
+            &format!("{f}/invoices/{tv}/pay"),
+            json!({ "account_id": acc, "amount_cents": 4000 }),
+        )
+        .await;
+    assert_eq!(first["invoice"]["status"], "partially_paid");
+    assert_eq!(first["invoice"]["paid_cents"], 4000);
+    let second = api
+        .expense(&acc, 6000, json!({ "description": "TV 2/2" }))
+        .await;
+    let (status, body) = api
+        .call(
+            Method::POST,
+            &format!("{f}/invoices/reconcile"),
+            Some(json!({ "links": [{ "invoice_id": tv, "ledger_row_id": second["id"], "allocated_cents": 6000 }] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["status"], "paid");
+
+    // Deleting a paying ledger row re-opens the invoice; lowering below allocation is refused.
+    let (status, _) = api
+        .call(
+            Method::PUT,
+            &format!("{f}/ledger/{}", second["id"].as_str().unwrap()),
+            Some(json!({ "kind": "expense", "amount_cents": 10, "date": today(), "account_id": acc })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        api.delete(&format!("{f}/ledger/{}", second["id"].as_str().unwrap()))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.get(&format!("{f}/invoices/{tv}")).await["status"],
+        "partially_paid"
+    );
+}
+
+#[tokio::test]
+async fn budget_status_rules() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    let ana = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Ana" }))
+        .await;
+    let rui = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Rui" }))
+        .await;
+    let food = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "Food" }))
+        .await;
+    let fun = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "Fun" }))
+        .await;
+
+    let shared = api
+        .id_of(&format!("{f}/budgets"), json!({ "name": "Food", "amount_cents": 10000, "frequency": "monthly", "category_ids": [food] }))
+        .await;
+    let personal = api
+        .id_of(&format!("{f}/budgets"), json!({ "name": "Ana food", "amount_cents": 4000, "frequency": "monthly", "user_id": ana, "category_ids": [food] }))
+        .await;
+    let everything = api
+        .id_of(
+            &format!("{f}/budgets"),
+            json!({ "name": "All", "amount_cents": 1000, "frequency": "weekly" }),
+        )
+        .await;
+
+    api.expense(&acc, 3000, json!({ "category_id": food, "user_id": ana }))
+        .await;
+    api.expense(&acc, 2000, json!({ "category_id": food, "user_id": rui }))
+        .await;
+    api.expense(&acc, 500, json!({ "category_id": food })).await;
+    api.expense(&acc, 700, json!({ "category_id": fun, "user_id": ana }))
+        .await;
+    api.expense(
+        &acc,
+        9999,
+        json!({ "category_id": food, "excluded_from_budget": true }),
+    )
+    .await;
+    api.expense(&acc, 4444, json!({ "category_id": food, "kind": "income" }))
+        .await;
+    api.expense(
+        &acc,
+        8888,
+        json!({ "category_id": food, "date": "2001-01-01" }),
+    )
+    .await;
+    api.expense(
+        &acc,
+        7777,
+        json!({ "category_id": food, "currency": "USD" }),
+    )
+    .await;
+
+    let statuses = api.get(&format!("{f}/budgets/status")).await;
+    let status_of = |id: &str| {
+        statuses
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["budget"]["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let s = status_of(&shared);
+    assert_eq!(
+        (s["spent_cents"].as_i64(), s["remaining_cents"].as_i64()),
+        (Some(5500), Some(4500))
+    );
+    assert_eq!(s["percent_used"], 55.0);
+    let p = status_of(&personal);
+    assert_eq!(p["spent_cents"], 3000);
+    let e = status_of(&everything);
+    assert_eq!(
+        (e["spent_cents"].as_i64(), e["remaining_cents"].as_i64()),
+        (Some(6200), Some(0))
+    );
+    assert_eq!(e["percent_used"], 620.0);
+
+    let summary = api.get(&format!("{f}/summary")).await;
+    assert_eq!(summary["budgets"].as_array().unwrap().len(), 3);
+    assert_eq!(summary["income_cents"], 4444);
+    assert_eq!(
+        summary["expense_cents"],
+        3000 + 2000 + 500 + 700 + 9999 + 7777
+    );
+    let (status, _) = api
+        .call(Method::GET, &format!("{f}/summary?month=2026-13"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let old = api.get(&format!("{f}/summary?month=2001-01")).await;
+    assert_eq!(
+        (old["month"].as_str(), old["expense_cents"].as_i64()),
+        (Some("2001-01"), Some(8888))
+    );
+}
+
+#[tokio::test]
+async fn duplicate_fingerprint_conflicts() {
+    let api = Api::new().await;
+    let acc = api.account().await;
+    let other = api.account().await;
+    let first = api
+        .expense(&acc, 100, json!({ "external_fingerprint": "bank-123" }))
+        .await;
+    let (status, body) = api
+        .call(
+            Method::POST,
+            "/api/v1/finance/ledger",
+            Some(
+                json!({ "kind": "expense", "amount_cents": 100, "date": today(),
+                         "account_id": acc, "external_fingerprint": "bank-123" }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "duplicate_ledger_row");
+    assert_eq!(body["details"]["existing"]["id"], first["id"]);
+    assert_eq!(
+        api.get("/api/v1/finance/ledger")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // The same fingerprint on another account is a different transaction.
+    api.expense(&other, 100, json!({ "external_fingerprint": "bank-123" }))
+        .await;
+}
+
+#[tokio::test]
+async fn creating_invoice_starts_subscribed_workflow() {
+    let api = Api::new().await;
+    let now = caviar_storage::time::now();
+    let definition: WorkflowDefinition = serde_json::from_value(json!({
+        "nodes": { "e": { "id": "e", "node_key": "echo" } }
+    }))
+    .unwrap();
+    let record = WorkflowRecord {
+        id: Uuid::now_v7(),
+        name: "On invoice".into(),
+        description: String::new(),
+        status: WorkflowStatus::Active,
+        validation_errors: vec![],
+        cron: None,
+        subscribed_events: vec!["finance.invoice.created".into()],
+        definition,
+        created_at: now,
+        updated_at: now,
+    };
+    WorkflowRepo::new(api.app.state.db.clone())
+        .create(&record.to_row().unwrap())
+        .await
+        .unwrap();
+    let mut sse = api.app.state.engine.sse().subscribe();
+
+    let invoice = api.invoice("Synthetic Telecom", 2999).await;
+    let jobs = api
+        .app
+        .state
+        .engine
+        .jobs()
+        .list(&JobFilter::default())
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].workflow_id, record.id);
+    assert_eq!(jobs[0].trigger_source, "finance.invoice.created");
+    let input: Value = serde_json::from_str(&jobs[0].input_json).unwrap();
+    assert_eq!(input["id"], invoice["id"]);
+    assert_eq!(input["provider"], "Synthetic Telecom");
+    assert_eq!(input["amount_cents"], 2999);
+
+    let mut seen_domain = false;
+    while let Ok(event) = sse.try_recv() {
+        if matches!(event, caviar_protocol::sse::SseEvent::DomainChanged { ref domain } if domain == "finance")
+        {
+            seen_domain = true;
+        }
+    }
+    assert!(seen_domain);
+}

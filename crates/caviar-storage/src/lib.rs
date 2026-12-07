@@ -7,6 +7,7 @@ pub mod auth;
 pub mod db;
 pub mod dedup;
 pub mod files;
+pub mod finance;
 pub mod jobs;
 pub mod time;
 pub mod workflows;

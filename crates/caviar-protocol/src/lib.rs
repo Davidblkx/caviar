@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub mod auth;
 pub mod config;
 pub mod files;
+pub mod finance;
 pub mod jobs;
 pub mod proton;
 pub mod sse;
