@@ -24,6 +24,8 @@ pub struct NewJob {
     pub event_depth: u32,
     pub entry_node_id: String,
     pub input_json: String,
+    /// Workflows of the event chain that led here (root first, excluding this one).
+    pub ancestor_workflow_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +38,7 @@ pub struct JobRecord {
     pub trigger_source: String,
     pub correlation_id: Uuid,
     pub event_depth: u32,
+    pub ancestor_workflow_ids: Vec<Uuid>,
     pub status: JobStatus,
     pub current_node_id: String,
     pub attempt: u32,
@@ -87,7 +90,8 @@ const DEFAULT_PAGE: u32 = 50;
 const MAX_PAGE: u32 = 500;
 
 const JOB_COLUMNS: &str = "id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind, \
-    trigger_source, correlation_id, event_depth, status, current_node_id, attempt, next_run_at, \
+    trigger_source, correlation_id, event_depth, ancestor_workflows_json, status, current_node_id, \
+    attempt, next_run_at, \
     input_json, results_json, trace_json, waiting_prompt_json, resume_payload_json, last_error, \
     created_at, updated_at";
 
@@ -115,6 +119,8 @@ fn job_from_row(row: &SqliteRow) -> Result<JobRecord, StorageError> {
         trigger_source: row.try_get("trigger_source")?,
         correlation_id: parse_uuid("jobs.correlation_id", row.try_get("correlation_id")?)?,
         event_depth: non_negative("jobs.event_depth", row.try_get("event_depth")?)?,
+        ancestor_workflow_ids: serde_json::from_str(row.try_get("ancestor_workflows_json")?)
+            .map_err(|e| StorageError::corrupt("jobs.ancestor_workflows_json", e))?,
         status: parse_enum("jobs.status", row.try_get("status")?)?,
         current_node_id: row.try_get("current_node_id")?,
         attempt: non_negative("jobs.attempt", row.try_get("attempt")?)?,
@@ -176,9 +182,9 @@ impl JobRepo {
         let ts = fmt_ts(now());
         sqlx::query(
             "INSERT INTO jobs (id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind,
-                               trigger_source, correlation_id, event_depth, status, current_node_id,
-                               attempt, input_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?)",
+                               trigger_source, correlation_id, event_depth, ancestor_workflows_json,
+                               status, current_node_id, attempt, input_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?)",
         )
         .bind(job.id.to_string())
         .bind(job.workflow_id.to_string())
@@ -188,6 +194,10 @@ impl JobRepo {
         .bind(&job.trigger_source)
         .bind(job.correlation_id.to_string())
         .bind(i64::from(job.event_depth))
+        .bind(
+            serde_json::to_string(&job.ancestor_workflow_ids)
+                .map_err(|e| StorageError::corrupt("jobs.ancestor_workflows_json", e))?,
+        )
         .bind(&job.entry_node_id)
         .bind(&job.input_json)
         .bind(&ts)
@@ -197,26 +207,9 @@ impl JobRepo {
         Ok(())
     }
 
-    /// Whether `workflow_id` already has a job (live or archived) under `correlation_id`.
-    pub async fn has_run_in_correlation(
-        conn: &mut SqliteConnection,
-        correlation_id: Uuid,
-        workflow_id: Uuid,
-    ) -> Result<bool, StorageError> {
-        let (corr, wf) = (correlation_id.to_string(), workflow_id.to_string());
-        let found: i64 = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM jobs WHERE correlation_id = ?1 AND workflow_id = ?2)
-                 OR EXISTS (SELECT 1 FROM job_history WHERE correlation_id = ?1 AND workflow_id = ?2)",
-        )
-        .bind(corr)
-        .bind(wf)
-        .fetch_one(&mut *conn)
-        .await?;
-        Ok(found != 0)
-    }
-
     /// Moves a running job to `next_node_id` as a fresh `ready` step. Clears any retry,
-    /// prompt and resume state.
+    /// prompt and resume state. Like every step-result write, it only applies while the
+    /// job is still `running` (returns `false` if it was cancelled meanwhile).
     pub async fn update_step_in_tx(
         conn: &mut SqliteConnection,
         id: Uuid,
@@ -228,7 +221,7 @@ impl JobRepo {
             "UPDATE jobs SET status = 'ready', current_node_id = ?, attempt = 0, next_run_at = NULL,
                     results_json = ?, trace_json = ?, waiting_prompt_json = NULL,
                     resume_payload_json = NULL, last_error = NULL, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'running'",
         )
         .bind(next_node_id)
         .bind(results_json)
@@ -251,7 +244,7 @@ impl JobRepo {
             "UPDATE jobs SET status = 'waiting_user', waiting_prompt_json = ?, trace_json = ?,
                     resume_payload_json = NULL, attempt = 0, next_run_at = NULL, last_error = NULL,
                     updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'running'",
         )
         .bind(prompt_json)
         .bind(trace_json)
@@ -272,7 +265,7 @@ impl JobRepo {
         let res = sqlx::query(
             "UPDATE jobs SET status = 'failed', last_error = ?, trace_json = ?, next_run_at = NULL,
                     resume_payload_json = NULL, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'running'",
         )
         .bind(last_error)
         .bind(trace_json)
@@ -283,10 +276,12 @@ impl JobRepo {
         Ok(res.rows_affected() > 0)
     }
 
-    /// Copies a job into `job_history` with its final state and deletes it from `jobs`.
+    /// Copies a job into `job_history` with its final state and deletes it from `jobs`,
+    /// only if it is currently `from_status`. Returns whether it was archived.
     pub async fn archive_to_history_in_tx(
         conn: &mut SqliteConnection,
         id: Uuid,
+        from_status: JobStatus,
         final_status: HistoryStatus,
         output_json: &str,
         trace_json: &str,
@@ -298,7 +293,7 @@ impl JobRepo {
                                       last_error, started_at, finished_at)
              SELECT id, workflow_id, workflow_name, trigger_kind, trigger_source, correlation_id,
                     ?, input_json, ?, ?, ?, created_at, ?
-             FROM jobs WHERE id = ?",
+             FROM jobs WHERE id = ? AND status = ?",
         )
         .bind(final_status.as_str())
         .bind(output_json)
@@ -306,6 +301,7 @@ impl JobRepo {
         .bind(last_error)
         .bind(fmt_ts(now()))
         .bind(id.to_string())
+        .bind(from_status.as_str())
         .execute(&mut *conn)
         .await?;
         if res.rows_affected() == 0 {
@@ -428,7 +424,7 @@ impl JobRepo {
         let res = sqlx::query(
             "UPDATE jobs SET status = 'waiting_retry', attempt = ?, next_run_at = ?, last_error = ?,
                     trace_json = ?, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'running'",
         )
         .bind(i64::from(attempt))
         .bind(fmt_ts(next_run_at))
@@ -454,7 +450,7 @@ impl JobRepo {
             "UPDATE jobs SET status = 'waiting_time', next_run_at = ?, current_node_id = ?,
                     results_json = ?, trace_json = ?, attempt = 0, resume_payload_json = NULL,
                     waiting_prompt_json = NULL, last_error = NULL, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'running'",
         )
         .bind(fmt_ts(wake_at))
         .bind(next_node_id)
@@ -529,6 +525,7 @@ impl JobRepo {
     pub async fn archive_to_history(
         &self,
         id: Uuid,
+        from_status: JobStatus,
         final_status: HistoryStatus,
         output_json: &str,
         trace_json: &str,
@@ -538,6 +535,7 @@ impl JobRepo {
         let done = Self::archive_to_history_in_tx(
             &mut tx,
             id,
+            from_status,
             final_status,
             output_json,
             trace_json,
@@ -597,41 +595,60 @@ mod tests {
             event_depth: 0,
             entry_node_id: "a".into(),
             input_json: r#"{"x":1}"#.into(),
+            ancestor_workflow_ids: Vec::new(),
         }
+    }
+
+    async fn conn(repo: &JobRepo) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+        repo.pool().acquire().await.unwrap()
     }
 
     #[tokio::test]
     async fn lifecycle() {
         let repo = JobRepo::new(connect_in_memory().await.unwrap());
         let (wf, corr) = (Uuid::now_v7(), Uuid::now_v7());
-        let job = new_job(wf, corr);
+        let mut job = new_job(wf, corr);
+        let ancestors = vec![Uuid::now_v7(), Uuid::now_v7()];
+        job.ancestor_workflow_ids = ancestors.clone();
         repo.insert(&job).await.unwrap();
+
+        // Step-result writes only apply to running jobs.
+        assert!(
+            !JobRepo::update_step_in_tx(&mut *conn(&repo).await, job.id, "b", "{}", "[]")
+                .await
+                .unwrap()
+        );
 
         let claimed = repo.claim_next_ready(now()).await.unwrap().unwrap();
         assert_eq!((claimed.id, claimed.status), (job.id, JobStatus::Running));
         assert_eq!(claimed.current_node_id, "a");
+        assert_eq!(claimed.ancestor_workflow_ids, ancestors);
         assert!(repo.claim_next_ready(now()).await.unwrap().is_none());
 
         // Retry in the future is not claimable yet.
         let later = now() + Duration::seconds(60);
-        repo.set_waiting_retry(job.id, 1, later, "boom", "[]")
-            .await
-            .unwrap();
+        assert!(
+            repo.set_waiting_retry(job.id, 1, later, "boom", "[]")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .set_waiting_retry(job.id, 2, later, "boom", "[]")
+                .await
+                .unwrap()
+        );
         assert!(repo.claim_next_ready(now()).await.unwrap().is_none());
         assert_eq!(repo.next_due_at().await.unwrap(), Some(later));
         let retried = repo.claim_next_ready(later).await.unwrap().unwrap();
         assert_eq!((retried.attempt, retried.next_run_at), (1, None));
         assert_eq!(retried.last_error.as_deref(), Some("boom"));
 
-        JobRepo::update_step_in_tx(
-            &mut repo.pool().acquire().await.unwrap(),
-            job.id,
-            "b",
-            r#"{"a":{}}"#,
-            "[1]",
-        )
-        .await
-        .unwrap();
+        assert!(
+            JobRepo::update_step_in_tx(&mut *conn(&repo).await, job.id, "b", r#"{"a":{}}"#, "[1]")
+                .await
+                .unwrap()
+        );
         let stepped = repo.get(job.id).await.unwrap().unwrap();
         assert_eq!((stepped.status, stepped.attempt), (JobStatus::Ready, 0));
         assert_eq!(
@@ -640,16 +657,24 @@ mod tests {
         );
 
         // Waiting for a person: resume only works from waiting_user.
+        repo.claim_next_ready(now()).await.unwrap().unwrap();
         assert!(!repo.resume_waiting_user(job.id, "{}").await.unwrap());
-        JobRepo::set_waiting_user_in_tx(
-            &mut repo.pool().acquire().await.unwrap(),
-            job.id,
-            r#"{"title":"t"}"#,
-            "[]",
-        )
-        .await
-        .unwrap();
+        assert!(
+            JobRepo::set_waiting_user_in_tx(
+                &mut *conn(&repo).await,
+                job.id,
+                r#"{"title":"t"}"#,
+                "[]"
+            )
+            .await
+            .unwrap()
+        );
         assert_eq!(repo.count_waiting_user().await.unwrap(), 1);
+        assert!(
+            !JobRepo::set_failed_in_tx(&mut *conn(&repo).await, job.id, "late", "[]")
+                .await
+                .unwrap()
+        );
         assert!(
             repo.resume_waiting_user(job.id, r#"{"ok":true}"#)
                 .await
@@ -663,24 +688,18 @@ mod tests {
         );
 
         // Failure, DLQ retries.
-        JobRepo::set_failed_in_tx(
-            &mut repo.pool().acquire().await.unwrap(),
-            job.id,
-            "dead",
-            "[]",
-        )
-        .await
-        .unwrap();
+        repo.claim_next_ready(now()).await.unwrap().unwrap();
+        assert!(
+            JobRepo::set_failed_in_tx(&mut *conn(&repo).await, job.id, "dead", "[]")
+                .await
+                .unwrap()
+        );
         assert!(repo.retry_failed_step(job.id).await.unwrap());
         assert!(!repo.retry_failed_step(job.id).await.unwrap());
-        JobRepo::set_failed_in_tx(
-            &mut repo.pool().acquire().await.unwrap(),
-            job.id,
-            "dead",
-            "[]",
-        )
-        .await
-        .unwrap();
+        repo.claim_next_ready(now()).await.unwrap().unwrap();
+        JobRepo::set_failed_in_tx(&mut *conn(&repo).await, job.id, "dead", "[]")
+            .await
+            .unwrap();
         assert!(
             repo.restart_failed_on_latest(job.id, "wf v2", "{\"v\":2}", "start")
                 .await
@@ -701,39 +720,41 @@ mod tests {
         repo.claim_next_ready(now()).await.unwrap().unwrap();
         assert_eq!(repo.reset_running_to_ready().await.unwrap(), 1);
 
+        // Archiving checks the expected status.
         assert!(
-            JobRepo::has_run_in_correlation(&mut repo.pool().acquire().await.unwrap(), corr, wf)
+            !repo
+                .archive_to_history(
+                    job.id,
+                    JobStatus::Running,
+                    HistoryStatus::Completed,
+                    "42",
+                    "[]",
+                    None
+                )
                 .await
                 .unwrap()
         );
         assert!(
-            !JobRepo::has_run_in_correlation(
-                &mut repo.pool().acquire().await.unwrap(),
-                Uuid::now_v7(),
-                wf
+            repo.archive_to_history(
+                job.id,
+                JobStatus::Ready,
+                HistoryStatus::Cancelled,
+                "42",
+                "[\"t\"]",
+                Some("stop")
             )
             .await
             .unwrap()
         );
-
-        assert!(
-            repo.archive_to_history(job.id, HistoryStatus::Completed, "42", "[\"t\"]", None)
-                .await
-                .unwrap()
-        );
         assert!(repo.get(job.id).await.unwrap().is_none());
         let hist = repo.get_history(job.id).await.unwrap().unwrap();
-        assert_eq!(hist.status, HistoryStatus::Completed);
+        assert_eq!(hist.status, HistoryStatus::Cancelled);
         assert_eq!(
             (hist.output_json.as_str(), hist.input_json.as_str()),
             ("42", r#"{"x":1}"#)
         );
+        assert_eq!(hist.last_error.as_deref(), Some("stop"));
         assert_eq!(hist.started_at, claimed.created_at);
-        assert!(
-            JobRepo::has_run_in_correlation(&mut repo.pool().acquire().await.unwrap(), corr, wf)
-                .await
-                .unwrap()
-        );
         assert_eq!(
             repo.list_history(&HistoryFilter {
                 workflow_id: Some(wf),

@@ -3,8 +3,10 @@
 //! other.
 //!
 //! Two guards stop event storms: a chain may be at most `engine.max_event_depth` hops
-//! deep, and a workflow runs at most once per correlation id (the id shared by every job
-//! descending from one root trigger), which also stops self-triggering workflows.
+//! deep, and a workflow never starts from an event emitted by its own lineage (the
+//! emitting job's workflow and the workflows of the jobs that led to it), which stops
+//! self-triggering workflows and cycles such as A → B → A. Sibling fan-out is allowed: one
+//! job emitting 50 `custom.row` events starts 50 jobs of each subscribed workflow.
 
 use std::sync::Arc;
 
@@ -45,12 +47,56 @@ impl From<sqlx::Error> for EngineError {
     }
 }
 
-/// The job (or root trigger) that emitted an event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The job that emitted an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventOrigin {
     pub correlation_id: Uuid,
     pub event_depth: u32,
-    pub source_workflow_id: Option<Uuid>,
+    /// Workflows of the chain, root first, ending with the emitting job's own workflow.
+    /// Spawned jobs inherit it as their ancestors.
+    pub lineage: Vec<Uuid>,
+}
+
+impl EventOrigin {
+    /// Origin of events emitted by a job of `workflow_id` with the given ancestors.
+    pub fn from_job(
+        correlation_id: Uuid,
+        event_depth: u32,
+        ancestors: &[Uuid],
+        workflow_id: Uuid,
+    ) -> Self {
+        let mut lineage = ancestors.to_vec();
+        lineage.push(workflow_id);
+        Self {
+            correlation_id,
+            event_depth,
+            lineage,
+        }
+    }
+}
+
+/// A job created by event dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnedJob {
+    pub job_id: Uuid,
+    pub workflow_id: Uuid,
+}
+
+/// Where a new job sits in an event chain.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobLineage {
+    /// `None` starts a new chain whose correlation id is the job's own id.
+    pub correlation_id: Option<Uuid>,
+    pub event_depth: u32,
+    /// Workflows of the chain that led to the job, root first.
+    pub ancestor_workflow_ids: Vec<Uuid>,
+}
+
+impl JobLineage {
+    /// A manual or cron job, starting its own chain.
+    pub fn root() -> Self {
+        Self::default()
+    }
 }
 
 /// Builds a `ready` job for `workflow` starting at `entry_node_id`.
@@ -59,8 +105,7 @@ pub fn new_job(
     entry_node_id: String,
     trigger_kind: TriggerKind,
     trigger_source: String,
-    correlation_id: Option<Uuid>,
-    event_depth: u32,
+    lineage: JobLineage,
     input: &RRValue,
 ) -> Result<NewJob, serde_json::Error> {
     let id = Uuid::now_v7();
@@ -72,10 +117,11 @@ pub fn new_job(
         trigger_kind,
         trigger_source,
         // A root job starts its own correlation chain.
-        correlation_id: correlation_id.unwrap_or(id),
-        event_depth,
+        correlation_id: lineage.correlation_id.unwrap_or(id),
+        event_depth: lineage.event_depth,
         entry_node_id,
         input_json: serde_json::to_string(input)?,
+        ancestor_workflow_ids: lineage.ancestor_workflow_ids,
     })
 }
 
@@ -97,8 +143,8 @@ impl EventDispatcher {
         &self,
         conn: &mut SqliteConnection,
         events: &[EmittedEvent],
-        parent: Option<EventOrigin>,
-    ) -> Result<Vec<Uuid>, EngineError> {
+        parent: Option<&EventOrigin>,
+    ) -> Result<Vec<SpawnedJob>, EngineError> {
         if events.is_empty() {
             return Ok(Vec::new());
         }
@@ -124,13 +170,15 @@ impl EventDispatcher {
         for event in events {
             // Without a parent each event roots its own chain.
             let correlation_id = parent.map_or_else(Uuid::now_v7, |p| p.correlation_id);
+            let lineage = parent.map_or(&[][..], |p| p.lineage.as_slice());
             for row in workflows::list_active_by_event(conn, &event.name).await? {
-                if JobRepo::has_run_in_correlation(conn, correlation_id, row.id).await? {
+                if lineage.contains(&row.id) {
                     tracing::info!(
                         event = %event.name,
                         workflow_id = %row.id,
                         %correlation_id,
-                        "workflow already ran in this event chain; skipping to prevent a loop"
+                        "workflow is part of the chain that emitted this event; skipping to \
+                         prevent a loop"
                     );
                     continue;
                 }
@@ -154,12 +202,18 @@ impl EventDispatcher {
                     entry,
                     TriggerKind::Event,
                     event.name.clone(),
-                    Some(correlation_id),
-                    next_depth,
+                    JobLineage {
+                        correlation_id: Some(correlation_id),
+                        event_depth: next_depth,
+                        ancestor_workflow_ids: lineage.to_vec(),
+                    },
                     &event.data,
                 )?;
                 JobRepo::insert_in_tx(conn, &job).await?;
-                spawned.push(job.id);
+                spawned.push(SpawnedJob {
+                    job_id: job.id,
+                    workflow_id: job.workflow_id,
+                });
             }
         }
         Ok(spawned)

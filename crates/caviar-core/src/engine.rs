@@ -23,9 +23,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::config::ConfigStore;
-use crate::event_bus::{EngineError, EventDispatcher, EventOrigin, new_job};
+use crate::event_bus::{
+    EngineError, EventDispatcher, EventOrigin, JobLineage, SpawnedJob, new_job,
+};
 use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
-use crate::interpolate::{InterpolationScope, JobMetaRef, StoredNodeResult, resolve_value};
+use crate::interpolate::{StoredNodeResult, resolve_value};
 use crate::node::{
     EmittedEvent, NodeContext, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH,
     RetryPolicy,
@@ -203,8 +205,7 @@ impl Engine {
             entry,
             trigger_kind,
             trigger_source,
-            None,
-            0,
+            JobLineage::root(),
             input,
         )?;
         self.jobs.insert(&job).await?;
@@ -364,15 +365,24 @@ impl Engine {
         let node = self.registry.get(&step.node_key);
         let outcome = match &node {
             None => NodeOutcome::fail(format!("unknown node type `{}`", step.node_key)),
-            Some(node) => match self.resolve_input(&job, step, &trace, &results) {
-                Err(e) => NodeOutcome::fail(format!("could not resolve input: {e}")),
-                Ok(input) => {
-                    let ctx = self.node_context(&job)?;
-                    let node = node.clone();
-                    // A panicking node fails its step instead of the worker.
-                    match tokio::spawn(async move { node.run(&ctx, input).await }).await {
-                        Ok(outcome) => outcome,
-                        Err(e) => NodeOutcome::fail(format!("node crashed: {e}")),
+            Some(node) => match self.node_context(&job, step, &trace, &results) {
+                Err(e) => NodeOutcome::fail(format!("job data cannot be read: {e}")),
+                Ok(ctx) => {
+                    let input = if node.skips_auto_interpolation() {
+                        Ok(step.input.clone())
+                    } else {
+                        resolve_value(&step.input, &ctx.scope())
+                    };
+                    match input {
+                        Err(e) => NodeOutcome::fail(format!("could not resolve input: {e}")),
+                        Ok(input) => {
+                            let node = node.clone();
+                            // A panicking node fails its step instead of the worker.
+                            match tokio::spawn(async move { node.run(&ctx, input).await }).await {
+                                Ok(outcome) => outcome,
+                                Err(e) => NodeOutcome::fail(format!("node crashed: {e}")),
+                            }
+                        }
                     }
                 }
             },
@@ -443,18 +453,23 @@ impl Engine {
                     ),
                 );
                 let mut tx = self.pool().begin().await?;
-                JobRepo::set_waiting_user_in_tx(
+                if !JobRepo::set_waiting_user_in_tx(
                     &mut tx,
                     job.id,
                     &serde_json::to_string(&prompt)?,
                     &serde_json::to_string(&trace)?,
                 )
-                .await?;
-                self.dispatcher
-                    .dispatch_in_tx(&mut tx, &[event], Some(origin(&job)))
+                .await?
+                {
+                    self.discard_stale_step(&job);
+                    return Ok(());
+                }
+                let spawned = self
+                    .dispatcher
+                    .dispatch_in_tx(&mut tx, &[event], Some(&origin(&job)))
                     .await?;
                 tx.commit().await?;
-                self.dispatcher.notify_worker();
+                self.announce_spawned(&spawned);
                 self.sse.send(SseEvent::JobWaitingUser {
                     job_id: job.id,
                     workflow_id: job.workflow_id,
@@ -475,7 +490,8 @@ impl Engine {
                     .cloned()
                     .unwrap_or_else(|| step.id.clone());
                 results.insert(step.id.clone(), StoredNodeResult { branch, value });
-                self.jobs
+                if !self
+                    .jobs
                     .set_waiting_time(
                         job.id,
                         wake_at,
@@ -483,7 +499,11 @@ impl Engine {
                         &serde_json::to_string(&results)?,
                         &serde_json::to_string(&trace)?,
                     )
-                    .await?;
+                    .await?
+                {
+                    self.discard_stale_step(&job);
+                    return Ok(());
+                }
                 self.sse_status(&job, JobStatus::WaitingTime);
                 Ok(())
             }
@@ -496,10 +516,14 @@ impl Engine {
                 let next_attempt = job.attempt + 1;
                 if next_attempt <= policy.max_attempts {
                     let delay = after.unwrap_or_else(|| policy.delay_for_attempt(next_attempt));
-                    let at = time::now()
-                        + chrono::TimeDelta::from_std(delay).unwrap_or(chrono::TimeDelta::MAX);
+                    let now = time::now();
+                    let at = chrono::TimeDelta::from_std(delay)
+                        .ok()
+                        .and_then(|d| now.checked_add_signed(d))
+                        .unwrap_or(DateTime::<Utc>::MAX_UTC);
                     tracing::info!(job_id = %job.id, node = %step.id, attempt = next_attempt, %reason, "step will be retried");
-                    self.jobs
+                    if !self
+                        .jobs
                         .set_waiting_retry(
                             job.id,
                             next_attempt,
@@ -507,7 +531,11 @@ impl Engine {
                             &reason,
                             &serde_json::to_string(&trace)?,
                         )
-                        .await?;
+                        .await?
+                    {
+                        self.discard_stale_step(&job);
+                        return Ok(());
+                    }
                     self.sse_status(&job, JobStatus::WaitingRetry);
                     self.dispatcher.notify_worker();
                     Ok(())
@@ -526,41 +554,26 @@ impl Engine {
         }
     }
 
-    fn resolve_input(
+    fn node_context(
         &self,
         job: &JobRecord,
         step: &WorkflowNode,
         trace: &[NodeTraceEntry],
         results: &Results,
-    ) -> Result<RRValue, Box<dyn std::error::Error + Send + Sync>> {
-        let job_input: RRValue = serde_json::from_str(&job.input_json)?;
-        // `$prev` is the output of the most recent other node that produced a result.
+    ) -> Result<NodeContext, serde_json::Error> {
+        // `$` is the output of the most recent other node that produced a result.
         let prev_output = trace
             .iter()
             .rev()
             .filter(|t| t.node_id != step.id)
             .find_map(|t| results.get(&t.node_id))
-            .map(|r| &r.value);
-        let scope = InterpolationScope {
-            prev_output,
-            job_input: &job_input,
-            job_meta: JobMetaRef {
-                id: job.id,
-                workflow_id: job.workflow_id,
-                correlation_id: job.correlation_id,
-            },
-            node_results: results,
-        };
-        Ok(resolve_value(&step.input, &scope)?)
-    }
-
-    fn node_context(&self, job: &JobRecord) -> Result<NodeContext, EngineError> {
+            .map(|r| r.value.clone());
         Ok(NodeContext {
             job_id: job.id,
             workflow_id: job.workflow_id,
             correlation_id: job.correlation_id,
             event_depth: job.event_depth,
-            node_id: job.current_node_id.clone(),
+            node_id: step.id.clone(),
             attempt: job.attempt,
             workspace: self.services.workspaces.open_job(job.id),
             config: self.config.clone(),
@@ -570,6 +583,9 @@ impl Engine {
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?,
+            job_input: serde_json::from_str(&job.input_json)?,
+            prev_output,
+            node_results: results.clone(),
         })
     }
 
@@ -593,6 +609,28 @@ impl Engine {
         data
     }
 
+    /// The job stopped being `running` while its step ran (e.g. it was cancelled): its
+    /// result and events are dropped.
+    fn discard_stale_step(&self, job: &JobRecord) {
+        tracing::warn!(
+            job_id = %job.id,
+            node = %job.current_node_id,
+            "job is no longer running; discarding its step result"
+        );
+    }
+
+    /// Publishes jobs created by event dispatch (after commit) and wakes the worker.
+    fn announce_spawned(&self, spawned: &[SpawnedJob]) {
+        for job in spawned {
+            self.sse.send(SseEvent::JobUpdated {
+                job_id: job.job_id,
+                workflow_id: job.workflow_id,
+                status: JobStatus::Ready,
+            });
+        }
+        self.dispatcher.notify_worker();
+    }
+
     fn sse_status(&self, job: &JobRecord, status: JobStatus) {
         self.sse.send(SseEvent::JobUpdated {
             job_id: job.id,
@@ -611,20 +649,26 @@ impl Engine {
         events: &[EmittedEvent],
     ) -> Result<(), EngineError> {
         let mut tx = self.pool().begin().await?;
-        self.dispatcher
-            .dispatch_in_tx(&mut tx, events, Some(origin(job)))
-            .await?;
-        JobRepo::update_step_in_tx(
+        // Update first: a job cancelled meanwhile rolls back without emitting anything.
+        if !JobRepo::update_step_in_tx(
             &mut tx,
             job.id,
             next,
             &serde_json::to_string(results)?,
             &serde_json::to_string(trace)?,
         )
-        .await?;
+        .await?
+        {
+            self.discard_stale_step(job);
+            return Ok(());
+        }
+        let spawned = self
+            .dispatcher
+            .dispatch_in_tx(&mut tx, events, Some(&origin(job)))
+            .await?;
         tx.commit().await?;
-        self.dispatcher.notify_worker();
         self.sse_status(job, JobStatus::Ready);
+        self.announce_spawned(&spawned);
         Ok(())
     }
 
@@ -637,25 +681,31 @@ impl Engine {
         trace: &[NodeTraceEntry],
     ) -> Result<(), EngineError> {
         let mut tx = self.pool().begin().await?;
-        self.dispatcher
-            .dispatch_in_tx(&mut tx, &events, Some(origin(job)))
-            .await?;
-        JobRepo::archive_to_history_in_tx(
+        if !JobRepo::archive_to_history_in_tx(
             &mut tx,
             job.id,
+            JobStatus::Running,
             HistoryStatus::Completed,
             &serde_json::to_string(&value)?,
             &serde_json::to_string(trace)?,
             None,
         )
-        .await?;
+        .await?
+        {
+            self.discard_stale_step(job);
+            return Ok(());
+        }
+        let spawned = self
+            .dispatcher
+            .dispatch_in_tx(&mut tx, &events, Some(&origin(job)))
+            .await?;
         tx.commit().await?;
-        self.dispatcher.notify_worker();
         self.sse.send(SseEvent::JobArchived {
             job_id: job.id,
             workflow_id: job.workflow_id,
             status: HistoryStatus::Completed,
         });
+        self.announce_spawned(&spawned);
         self.apply_retention(job.id).await;
         Ok(())
     }
@@ -705,13 +755,19 @@ impl Engine {
             ),
         );
         let mut tx = self.pool().begin().await?;
-        JobRepo::set_failed_in_tx(&mut tx, job.id, reason, &serde_json::to_string(trace)?).await?;
-        self.dispatcher
-            .dispatch_in_tx(&mut tx, &[event], Some(origin(job)))
+        if !JobRepo::set_failed_in_tx(&mut tx, job.id, reason, &serde_json::to_string(trace)?)
+            .await?
+        {
+            self.discard_stale_step(job);
+            return Ok(());
+        }
+        let spawned = self
+            .dispatcher
+            .dispatch_in_tx(&mut tx, &[event], Some(&origin(job)))
             .await?;
         tx.commit().await?;
-        self.dispatcher.notify_worker();
         self.sse_status(job, JobStatus::Failed);
+        self.announce_spawned(&spawned);
         Ok(())
     }
 
@@ -904,9 +960,10 @@ impl Engine {
 }
 
 fn origin(job: &JobRecord) -> EventOrigin {
-    EventOrigin {
-        correlation_id: job.correlation_id,
-        event_depth: job.event_depth,
-        source_workflow_id: Some(job.workflow_id),
-    }
+    EventOrigin::from_job(
+        job.correlation_id,
+        job.event_depth,
+        &job.ancestor_workflow_ids,
+        job.workflow_id,
+    )
 }

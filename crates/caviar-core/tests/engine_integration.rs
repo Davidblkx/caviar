@@ -33,6 +33,7 @@ type RunFn =
 struct Mock {
     key: &'static str,
     branches: &'static [&'static str],
+    raw_input: bool,
     run: Box<RunFn>,
 }
 
@@ -59,6 +60,9 @@ impl Node for Mock {
             .map(|b| NodeBranch::new(b, b, ""))
             .collect()
     }
+    fn skips_auto_interpolation(&self) -> bool {
+        self.raw_input
+    }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
         (self.run)(ctx.clone(), input).await
     }
@@ -72,6 +76,7 @@ where
     Arc::new(Mock {
         key,
         branches,
+        raw_input: key.starts_with("raw_"),
         run: Box::new(move |ctx, input| Box::pin(f(ctx, input))),
     })
 }
@@ -148,6 +153,58 @@ fn registry() -> NodeRegistry {
             wake_at: Utc::now() + chrono::TimeDelta::milliseconds(ms),
             branch: "ok".into(),
             value: rr_value!({ slept: ms }),
+        }
+    }))
+    .unwrap();
+    // Gets its input uninterpolated and evaluates it itself with the context's scope.
+    r.register(mock("raw_eval", &["ok"], |ctx, input| async move {
+        let raw = get_str(&input, "expr");
+        match caviar_core::interpolate::resolve_str(&raw, &ctx.scope()) {
+            Ok(value) => NodeOutcome::next(
+                "ok",
+                rr_value!({
+                    raw: raw,
+                    value: value,
+                    input: ctx.job_input.clone(),
+                    prev: ctx.prev_output.clone().unwrap_or(RRValue::None),
+                    seen: ctx.node_results.len() as i64,
+                }),
+            ),
+            Err(e) => NodeOutcome::fail(e.to_string()),
+        }
+    }))
+    .unwrap();
+    // Emits `input.count` (default 1) copies of `input.event`, numbered in `data.i`.
+    r.register(mock("emit_many", &["ok"], |_, input| async move {
+        let count = input.get("count").and_then(RRValue::as_i64).unwrap_or(1);
+        let event = get_str(&input, "event");
+        let events = (0..count)
+            .map(|i| EmittedEvent::new(event.clone(), rr_value!({ i: i })))
+            .collect();
+        NodeOutcome::Next {
+            branch: "ok".into(),
+            value: input,
+            events,
+        }
+    }))
+    .unwrap();
+    // Simulates a cancellation landing while the step runs, then emits an event.
+    r.register(mock("cancelled_midway", &["ok"], |ctx, input| async move {
+        let jobs = JobRepo::new(ctx.services.db.clone());
+        jobs.archive_to_history(
+            ctx.job_id,
+            JobStatus::Running,
+            HistoryStatus::Cancelled,
+            "null",
+            "[]",
+            Some("cancelled by user"),
+        )
+        .await
+        .unwrap();
+        NodeOutcome::Next {
+            branch: "ok".into(),
+            value: input,
+            events: vec![EmittedEvent::new("custom.ghost", RRValue::empty_map())],
         }
     }))
     .unwrap();
@@ -559,8 +616,8 @@ async fn wait_user_pauses_notifies_and_resumes() {
         json(&h.history(job).await.output_json),
         rr_value!({ a: true, b: "yes" })
     );
-    // The watcher runs once per event chain, so the second prompt does not notify again.
-    assert_eq!(h.history_of(watcher).await.len(), 1);
+    // Each pause notifies: the watcher is not part of the paused job's lineage.
+    assert_eq!(h.history_of(watcher).await.len(), 2);
     assert!(matches!(
         h.engine.resume(Uuid::now_v7(), &rr_value!({})).await,
         Err(caviar_core::event_bus::EngineError::JobNotFound(_))
@@ -799,6 +856,7 @@ async fn crash_recovery_requeues_running_job() {
             event_depth: 0,
             entry_node_id: "only".into(),
             input_json: "{}".into(),
+            ancestor_workflow_ids: Vec::new(),
         })
         .await
         .unwrap();
@@ -883,4 +941,179 @@ async fn cron_fires_once_per_minute_in_configured_timezone() {
         json(&hist.output_json),
         rr_value!({ at: "2026-07-01T09:30:00+01:00" })
     );
+}
+
+#[tokio::test]
+async fn fan_out_spawns_every_sibling_but_cycles_stay_blocked() {
+    let h = Harness::new().await;
+    // Generous depth so only the lineage guard can stop the cycles below.
+    h.config
+        .update(rr_value!({ engine: { max_event_depth: 20 } }))
+        .await
+        .unwrap();
+
+    // One job emitting 3 identical events starts 3 jobs of the subscriber.
+    let splitter = h
+        .workflow(
+            "splitter",
+            &[],
+            vec![n(
+                "split",
+                "emit_many",
+                rr_value!({ event: "custom.item", count: 3 }),
+                &[],
+            )],
+        )
+        .await;
+    let worker = h
+        .workflow(
+            "worker",
+            &["custom.item"],
+            vec![n("w", "pass", rr_value!({ i: "{{$input.i}}" }), &[])],
+        )
+        .await;
+    let mut sse = h.engine.sse().subscribe();
+    let root = h.run(splitter, rr_value!({})).await;
+    let correlation = h.history(root).await.correlation_id;
+    let children = h.history_of(worker).await;
+    assert_eq!(children.len(), 3);
+    let mut items: Vec<i64> = children
+        .iter()
+        .map(|c| {
+            json(&c.output_json)
+                .get("i")
+                .and_then(RRValue::as_i64)
+                .unwrap()
+        })
+        .collect();
+    items.sort();
+    assert_eq!(items, [0, 1, 2]);
+    assert!(children.iter().all(|c| c.correlation_id == correlation));
+    // Spawned jobs are announced as soon as they exist.
+    let mut announced = 0;
+    while let Ok(event) = sse.try_recv() {
+        if let SseEvent::JobUpdated {
+            workflow_id,
+            status: JobStatus::Ready,
+            ..
+        } = event
+            && workflow_id == worker
+        {
+            announced += 1;
+        }
+    }
+    assert!(announced >= 3, "announced {announced}");
+
+    // A → A: a workflow re-emitting what it listens to runs once.
+    let selfish = h
+        .workflow(
+            "selfish",
+            &["custom.self"],
+            vec![n(
+                "again",
+                "emit_many",
+                rr_value!({ event: "custom.self", count: 2 }),
+                &[],
+            )],
+        )
+        .await;
+    h.run(selfish, rr_value!({})).await;
+    assert_eq!(h.history_of(selfish).await.len(), 1);
+
+    // A → B → A: B (fanned out 3 times) may not restart A.
+    let a = h
+        .workflow(
+            "ping",
+            &["custom.pong"],
+            vec![n(
+                "p",
+                "emit_many",
+                rr_value!({ event: "custom.ping", count: 3 }),
+                &[],
+            )],
+        )
+        .await;
+    let b = h
+        .workflow(
+            "pong",
+            &["custom.ping"],
+            vec![n(
+                "q",
+                "emit_many",
+                rr_value!({ event: "custom.pong" }),
+                &[],
+            )],
+        )
+        .await;
+    h.run(a, rr_value!({})).await;
+    assert_eq!(h.history_of(a).await.len(), 1);
+    assert_eq!(h.history_of(b).await.len(), 3);
+    assert!(h.jobs.list(&Default::default()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn raw_input_nodes_evaluate_with_context_scope() {
+    let h = Harness::new().await;
+    let wf = h
+        .workflow(
+            "raw",
+            &[],
+            vec![
+                n(
+                    "first",
+                    "pass",
+                    rr_value!({ amount: 120 }),
+                    &[("ok", "check")],
+                ),
+                n(
+                    "check",
+                    "raw_eval",
+                    rr_value!({ expr: "{{$amount > 100 && $input.kind == \"bill\"}}" }),
+                    &[],
+                ),
+            ],
+        )
+        .await;
+    let job = h.run(wf, rr_value!({ kind: "bill" })).await;
+    let out = json(&h.history(job).await.output_json);
+    assert_eq!(
+        get_str(&out, "raw"),
+        "{{$amount > 100 && $input.kind == \"bill\"}}",
+        "input reached the node uninterpolated"
+    );
+    assert_eq!(out.get("value"), Some(&RRValue::from(true)));
+    assert_eq!(out.get("input"), Some(&rr_value!({ kind: "bill" })));
+    assert_eq!(out.get("prev"), Some(&rr_value!({ amount: 120 })));
+    assert_eq!(out.get("seen"), Some(&RRValue::from(1)));
+}
+
+#[tokio::test]
+async fn cancelled_job_emits_no_ghost_events() {
+    let h = Harness::new().await;
+    let listener = h
+        .workflow(
+            "listener",
+            &["custom.ghost"],
+            vec![n("l", "pass", rr_value!({}), &[])],
+        )
+        .await;
+    let wf = h
+        .workflow(
+            "doomed",
+            &[],
+            vec![
+                n("step", "cancelled_midway", rr_value!({}), &[("ok", "next")]),
+                n("next", "pass", rr_value!({}), &[]),
+            ],
+        )
+        .await;
+    let job = h.run(wf, rr_value!({})).await;
+    let hist = h.history(job).await;
+    assert_eq!(hist.status, HistoryStatus::Cancelled);
+    assert_eq!(hist.last_error.as_deref(), Some("cancelled by user"));
+    assert!(
+        h.history_of(listener).await.is_empty(),
+        "no ghost event jobs"
+    );
+    assert!(h.jobs.list(&Default::default()).await.unwrap().is_empty());
 }

@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::config::{ConfigFieldSchema, ConfigStore};
 use crate::files::StoredFileService;
+use crate::interpolate::{InterpolationScope, JobMetaRef, StoredNodeResult};
 use crate::workspace::{WorkspaceHandle, WorkspaceManager};
 
 /// Branch name every node may wire to handle permanent failures.
@@ -299,6 +300,29 @@ pub struct NodeContext {
     pub services: Arc<NodeServices>,
     /// The person's response when resuming from `WaitUser`.
     pub resume_payload: Option<RRValue>,
+    /// The job's trigger input (`$input`).
+    pub job_input: RRValue,
+    /// Output of the node that ran before this one (`$`), if any.
+    pub prev_output: Option<RRValue>,
+    /// Results of the nodes that already ran, by node id.
+    pub node_results: HashMap<String, StoredNodeResult>,
+}
+
+impl NodeContext {
+    /// What templates and expressions evaluated by the node can reference: the same scope
+    /// the engine uses to interpolate the node's input.
+    pub fn scope(&self) -> InterpolationScope<'_> {
+        InterpolationScope {
+            prev_output: self.prev_output.as_ref(),
+            job_input: &self.job_input,
+            job_meta: JobMetaRef {
+                id: self.job_id,
+                workflow_id: self.workflow_id,
+                correlation_id: self.correlation_id,
+            },
+            node_results: &self.node_results,
+        }
+    }
 }
 
 /// A stateless workflow step. One instance serves every job.
@@ -322,6 +346,13 @@ pub trait Node: Send + Sync {
 
     fn default_retry_policy(&self) -> RetryPolicy {
         RetryPolicy::none()
+    }
+
+    /// When `true`, the engine passes the configured input as written, `{{ }}` templates
+    /// included, so the node can evaluate expressions itself (e.g. `switch` cases) with
+    /// [`NodeContext::scope`].
+    fn skips_auto_interpolation(&self) -> bool {
+        false
     }
 
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome;
