@@ -185,3 +185,36 @@ impl Harness {
             .unwrap()
     }
 }
+
+/// HTTP client for node tests (installs the ring rustls provider like the server does).
+#[allow(deprecated)]
+pub fn http() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::new()
+}
+
+impl Harness {
+    /// Merges `values` into the live configuration.
+    pub async fn set_config(&self, values: Value) {
+        self.config.update(rr(values)).await.unwrap();
+    }
+}
+
+impl Harness {
+    /// Output of `node_id` in a job that is still live (e.g. paused at a hold node, so its
+    /// workspace is kept).
+    pub async fn live_result(&self, job: Uuid, node_id: &str) -> Value {
+        let results: Value = serde_json::from_str(&self.live(job).await.results_json).unwrap();
+        results[node_id]["value"].clone()
+    }
+}
+
+/// A node that pauses the job, keeping its workspace for inspection.
+pub fn hold(id: &str) -> WorkflowNode {
+    node(
+        id,
+        "await_validation",
+        serde_json::json!({ "title": "hold", "message": "hold" }),
+        &[],
+    )
+}

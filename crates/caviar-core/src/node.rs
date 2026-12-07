@@ -249,7 +249,11 @@ pub enum NodeOutcome {
         after: Option<Duration>,
     },
     /// Permanent failure: follows `on_error` if wired, otherwise the job fails.
-    Fail { reason: String },
+    Fail {
+        reason: String,
+        /// Dispatched with the failure (e.g. `system.proton.auth_error`).
+        events: Vec<EmittedEvent>,
+    },
 }
 
 impl NodeOutcome {
@@ -264,6 +268,15 @@ impl NodeOutcome {
     pub fn fail(reason: impl Into<String>) -> Self {
         Self::Fail {
             reason: reason.into(),
+            events: Vec::new(),
+        }
+    }
+
+    /// Permanent failure that also emits `events`, atomically with the failure.
+    pub fn fail_with_events(reason: impl Into<String>, events: Vec<EmittedEvent>) -> Self {
+        Self::Fail {
+            reason: reason.into(),
+            events,
         }
     }
 

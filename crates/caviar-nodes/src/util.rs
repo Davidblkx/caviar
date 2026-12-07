@@ -1,7 +1,7 @@
 //! Small helpers shared by node implementations.
 
 use caviar_core::events::is_reserved;
-use caviar_core::node::NodeContext;
+use caviar_core::node::{NodeContext, NodeOutcome};
 use rr_value::RRValue;
 use serde::de::DeserializeOwned;
 
@@ -99,3 +99,48 @@ macro_rules! try_node {
     };
 }
 pub(crate) use try_node;
+
+/// JSON to `RRValue` (JSON numbers are always finite, so this cannot fail in practice).
+pub fn from_json(value: serde_json::Value) -> RRValue {
+    serde_json::from_value(value).unwrap_or_default()
+}
+
+/// Optional string input that is trimmed; empty means unset.
+pub fn opt_nonempty(input: &RRValue, key: &str) -> Option<String> {
+    opt_str(input, key)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Describes a transport error without its URL (which may embed a secret, e.g. a bot
+/// token).
+pub fn transport_error(error: reqwest::Error) -> String {
+    let kind = if error.is_timeout() {
+        "timed out"
+    } else if error.is_connect() {
+        "connection failed"
+    } else {
+        "request failed"
+    };
+    format!("{kind}: {}", error.without_url())
+}
+
+/// The usual outcome for an unsuccessful HTTP status: 408, 429 and 5xx are transient.
+pub fn status_outcome(service: &str, status: reqwest::StatusCode, detail: &str) -> NodeOutcome {
+    let detail = detail.trim();
+    let detail: String = detail.chars().take(300).collect();
+    let reason = if detail.is_empty() {
+        format!("{service} returned HTTP {status}")
+    } else {
+        format!("{service} returned HTTP {status}: {detail}")
+    };
+    if status.is_server_error()
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+    {
+        NodeOutcome::retry(reason)
+    } else {
+        NodeOutcome::fail(reason)
+    }
+}

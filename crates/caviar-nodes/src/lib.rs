@@ -4,8 +4,11 @@ use std::sync::Arc;
 
 use caviar_core::node::{NodeRegistry, RegistryError};
 
+pub mod external;
+pub mod files;
 pub mod flow;
 pub mod human;
+pub mod proton;
 mod util;
 
 /// Version of this crate, as declared in the workspace manifest.
@@ -24,5 +27,22 @@ pub fn register_flow_and_human_nodes(registry: &mut NodeRegistry) -> Result<(), 
     registry.register(Arc::new(human::AwaitValidation))?;
     registry.register(Arc::new(human::AwaitInput))?;
     registry.register(Arc::new(human::FileUpload))?;
+    Ok(())
+}
+
+/// Registers `proton_mail_reader`, `proton_mail_download`, `pdf_reader`, `csv_reader`,
+/// `backup`, `openrouter`, `telegram` and `request`. HTTP nodes share `http`.
+pub fn register_io_external_nodes(
+    registry: &mut NodeRegistry,
+    http: reqwest::Client,
+) -> Result<(), RegistryError> {
+    registry.register(Arc::new(proton::ProtonMailReader::new(http.clone())))?;
+    registry.register(Arc::new(proton::ProtonMailDownload::new(http.clone())))?;
+    registry.register(Arc::new(files::PdfReader::default()))?;
+    registry.register(Arc::new(files::CsvReader))?;
+    registry.register(Arc::new(files::Backup))?;
+    registry.register(Arc::new(external::OpenRouter::new(http.clone())))?;
+    registry.register(Arc::new(external::Telegram::new(http.clone())))?;
+    registry.register(Arc::new(external::Request::new(http)))?;
     Ok(())
 }

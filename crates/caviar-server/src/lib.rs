@@ -70,10 +70,7 @@ impl AppState {
         secure_cookies: bool,
         registry: NodeRegistry,
     ) -> Result<Self, reqwest::Error> {
-        install_crypto_provider();
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("caviar/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let http = http_client()?;
         let config = Arc::new(config);
         let files = Arc::new(StoredFileService::new(data_folder, db.clone()));
         let workspaces = Arc::new(WorkspaceManager::new(data_folder));
@@ -122,6 +119,14 @@ impl AppState {
             http,
         })
     }
+}
+
+/// The HTTP client used by the server and by HTTP nodes (rustls with the ring provider).
+pub fn http_client() -> Result<reqwest::Client, reqwest::Error> {
+    install_crypto_provider();
+    reqwest::Client::builder()
+        .user_agent(concat!("caviar/", env!("CARGO_PKG_VERSION")))
+        .build()
 }
 
 /// Installs ring as the process-wide rustls provider (reqwest is built without one).

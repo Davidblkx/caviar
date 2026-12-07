@@ -346,12 +346,12 @@ impl Engine {
             Ok(d) => d,
             Err(e) => {
                 let error = format!("workflow snapshot cannot be read: {e}");
-                return self.fail_job(&job, &trace, &error).await;
+                return self.fail_job(&job, &trace, &error, &[]).await;
             }
         };
         let Some(step) = definition.nodes.get(&job.current_node_id) else {
             let error = format!("node `{}` is not in the workflow", job.current_node_id);
-            return self.fail_job(&job, &trace, &error).await;
+            return self.fail_job(&job, &trace, &error, &[]).await;
         };
 
         // A timer on an unconnected branch parks the job on the node that already ran:
@@ -404,7 +404,7 @@ impl Engine {
                 _ => None,
             },
             error: match &outcome {
-                NodeOutcome::Retry { reason, .. } | NodeOutcome::Fail { reason } => {
+                NodeOutcome::Retry { reason, .. } | NodeOutcome::Fail { reason, .. } => {
                     Some(reason.clone())
                 }
                 _ => None,
@@ -545,11 +545,13 @@ impl Engine {
                     } else {
                         format!("{reason} (gave up after {} retries)", policy.max_attempts)
                     };
-                    self.fail_step(&job, step, results, &trace, &reason).await
+                    self.fail_step(&job, step, results, &trace, &reason, &[])
+                        .await
                 }
             }
-            NodeOutcome::Fail { reason } => {
-                self.fail_step(&job, step, results, &trace, &reason).await
+            NodeOutcome::Fail { reason, events } => {
+                self.fail_step(&job, step, results, &trace, &reason, &events)
+                    .await
             }
         }
     }
@@ -718,6 +720,7 @@ impl Engine {
         mut results: Results,
         trace: &[NodeTraceEntry],
         reason: &str,
+        events: &[EmittedEvent],
     ) -> Result<(), EngineError> {
         if let Some(target) = step.branches.get(ON_ERROR_BRANCH) {
             let mut value = RRValue::empty_map();
@@ -732,9 +735,9 @@ impl Engine {
                 },
             );
             tracing::info!(job_id = %job.id, node = %step.id, %reason, "step failed; following on_error");
-            return self.advance(job, target, &results, trace, &[]).await;
+            return self.advance(job, target, &results, trace, events).await;
         }
-        self.fail_job(job, trace, reason).await
+        self.fail_job(job, trace, reason, events).await
     }
 
     /// Moves the job to the dead-letter queue (workspace kept for inspection) and emits
@@ -744,16 +747,18 @@ impl Engine {
         job: &JobRecord,
         trace: &[NodeTraceEntry],
         reason: &str,
+        node_events: &[EmittedEvent],
     ) -> Result<(), EngineError> {
         tracing::warn!(job_id = %job.id, workflow = %job.workflow_name, node = %job.current_node_id, %reason, "job failed");
-        let event = EmittedEvent::new(
+        let mut events = node_events.to_vec();
+        events.push(EmittedEvent::new(
             EVENT_JOB_FAILED,
             self.job_event_data(
                 job,
                 &job.current_node_id,
                 [("error", RRValue::from(reason))],
             ),
-        );
+        ));
         let mut tx = self.pool().begin().await?;
         if !JobRepo::set_failed_in_tx(&mut tx, job.id, reason, &serde_json::to_string(trace)?)
             .await?
@@ -763,7 +768,7 @@ impl Engine {
         }
         let spawned = self
             .dispatcher
-            .dispatch_in_tx(&mut tx, &[event], Some(&origin(job)))
+            .dispatch_in_tx(&mut tx, &events, Some(&origin(job)))
             .await?;
         tx.commit().await?;
         self.sse_status(job, JobStatus::Failed);

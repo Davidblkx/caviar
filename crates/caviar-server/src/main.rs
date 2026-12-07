@@ -59,6 +59,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut registry = NodeRegistry::new();
     caviar_nodes::register_flow_and_human_nodes(&mut registry)?;
+    caviar_nodes::register_io_external_nodes(&mut registry, caviar_server::http_client()?)?;
     let invalidated = audit_workflows_on_startup(
         &WorkflowRepo::new(db.clone()),
         &registry,
