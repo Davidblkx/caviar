@@ -29,7 +29,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 - [x] [M0.1 — Rust Workspace Skeleton & Crate Boundaries](m0/01-rust-workspace-skeleton.md)
 - [x] [M0.2 — Schema-Driven InMemConfig (`RRValue`) & AppEnv](m0/02-inmem-config.md)
 - [x] [M0.3 — React + TypeScript Frontend Skeleton & Zed OneDark Theme](m0/03-web-skeleton-and-theme.md)
-- [ ] [M0.4 — Axum Server Bootstrap, Static SPA Serving & CI Workflow](m0/04-server-bootstrap-and-ci.md)
+- [x] [M0.4 — Axum Server Bootstrap, Static SPA Serving & CI Workflow](m0/04-server-bootstrap-and-ci.md)
 
 ### M1 — Storage, Auth & Core Workflow Engine
 - [ ] [M1.1 — SQLite WAL Pool & Complete v1.0 Schema Migrations](m1/01-sqlite-migrations-and-pool.md)
