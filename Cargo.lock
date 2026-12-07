@@ -302,6 +302,19 @@ dependencies = [
 [[package]]
 name = "caviar-nodes"
 version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "caviar-core",
+ "caviar-protocol",
+ "caviar-storage",
+ "chrono",
+ "rr-value",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "caviar-protocol"
@@ -342,6 +355,7 @@ dependencies = [
  "async-trait",
  "axum",
  "caviar-core",
+ "caviar-nodes",
  "caviar-protocol",
  "caviar-storage",
  "chrono",

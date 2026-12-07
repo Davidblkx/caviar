@@ -1,0 +1,596 @@
+mod common;
+
+use caviar_protocol::jobs::JobStatus;
+use common::{Harness, node};
+use serde_json::{Value, json};
+
+async fn harness() -> Harness {
+    Harness::new(|r| caviar_nodes::register_flow_and_human_nodes(r).unwrap()).await
+}
+
+fn end(id: &str, output: Value) -> caviar_core::workflow::WorkflowNode {
+    node(id, "end", json!({ "output": output }), &[])
+}
+
+// 1
+#[tokio::test]
+async fn switch_routes_by_expression() {
+    let h = harness().await;
+    let wf = h
+        .workflow(
+            "router",
+            &[],
+            vec![
+                node("start", "start", json!({}), &[("ok", "route")]),
+                node(
+                    "route",
+                    "switch",
+                    json!({ "cases": [
+                        { "key": "pdf", "label": "PDF", "expr": "$action == \"parse_pdf\"" },
+                        { "key": "big", "expr": "{{ $amount > 100 }}" },
+                    ] }),
+                    &[
+                        ("pdf", "pdf_end"),
+                        ("big", "big_end"),
+                        ("default", "fallback"),
+                    ],
+                ),
+                end("pdf_end", json!({ "route": "pdf" })),
+                end(
+                    "big_end",
+                    json!({ "route": "big", "amount": "{{$amount}}" }),
+                ),
+                node("fallback", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+
+    let job = h
+        .run(wf, json!({ "action": "parse_pdf", "amount": 500 }))
+        .await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "route": "pdf" }),
+        "first match wins"
+    );
+    assert_eq!(h.branch(job, "route").await, "pdf");
+
+    let job = h.run(wf, json!({ "action": "other", "amount": 500 })).await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "route": "big", "amount": 500 })
+    );
+
+    // Missing fields make cases false; `end` without output passes the switch value on.
+    let job = h.run(wf, json!({ "note": "nothing to see" })).await;
+    assert_eq!(h.branch(job, "route").await, "default");
+    assert_eq!(h.output(job).await, json!({ "note": "nothing to see" }));
+
+    // A wired branch that is not a declared case fails validation.
+    let bad = h
+        .workflow(
+            "bad router",
+            &[],
+            vec![
+                node(
+                    "route",
+                    "switch",
+                    json!({ "cases": [{ "key": "a", "expr": "true" }] }),
+                    &[("b", "x")],
+                ),
+                end("x", json!({})),
+            ],
+        )
+        .await;
+    assert!(
+        h.engine
+            .trigger_manual(bad, &common::rr(json!({})))
+            .await
+            .is_err()
+    );
+}
+
+// 2
+#[tokio::test]
+async fn emit_event_single_multi_split_and_empty() {
+    let h = harness().await;
+    let one = h
+        .workflow(
+            "one",
+            &["custom.one"],
+            vec![node("s", "start", json!({}), &[])],
+        )
+        .await;
+    let two = h
+        .workflow(
+            "two",
+            &["custom.two"],
+            vec![node("s", "start", json!({}), &[])],
+        )
+        .await;
+    let items = h
+        .workflow(
+            "items",
+            &["custom.item"],
+            vec![node("s", "start", json!({}), &[])],
+        )
+        .await;
+    let emitter = |events: Value, data: Value, split: bool| {
+        vec![
+            node(
+                "emit",
+                "emit_event",
+                json!({ "events": events, "data": data, "split_array": split, "context": { "batch": "{{$input.batch}}" } }),
+                &[("ok", "done"), ("empty", "done")],
+            ),
+            node("done", "end", json!({}), &[]),
+        ]
+    };
+
+    let single = h
+        .workflow(
+            "single",
+            &[],
+            emitter(json!("custom.one"), json!({ "x": "{{$input.x}}" }), false),
+        )
+        .await;
+    let job = h.run(single, json!({ "x": 1, "batch": "-" })).await;
+    assert_eq!(h.output(job).await, json!({ "emitted_count": 1 }));
+    let heard = h.history_of(one).await;
+    assert_eq!(heard.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&heard[0].output_json).unwrap(),
+        json!({ "x": 1 })
+    );
+
+    let multi = h
+        .workflow(
+            "multi",
+            &[],
+            emitter(json!(["custom.one", "custom.two"]), json!({}), false),
+        )
+        .await;
+    let job = h.run(multi, json!({ "batch": "-" })).await;
+    assert_eq!(h.output(job).await, json!({ "emitted_count": 2 }));
+    assert_eq!(
+        (h.history_of(one).await.len(), h.history_of(two).await.len()),
+        (2, 1)
+    );
+
+    let split = h
+        .workflow(
+            "split",
+            &[],
+            emitter(json!("custom.item"), json!("{{$input.rows}}"), true),
+        )
+        .await;
+    let job = h
+        .run(split, json!({ "rows": ["a", "b", "c"], "batch": "b1" }))
+        .await;
+    assert_eq!(h.branch(job, "emit").await, "ok");
+    assert_eq!(h.output(job).await, json!({ "emitted_count": 3 }));
+    let mut payloads: Vec<Value> = h
+        .history_of(items)
+        .await
+        .iter()
+        .map(|r| serde_json::from_str(&r.output_json).unwrap())
+        .collect();
+    payloads.sort_by_key(|p| p["index"].as_i64());
+    assert_eq!(
+        payloads,
+        [
+            json!({ "item": "a", "index": 0, "total": 3, "context": { "batch": "b1" } }),
+            json!({ "item": "b", "index": 1, "total": 3, "context": { "batch": "b1" } }),
+            json!({ "item": "c", "index": 2, "total": 3, "context": { "batch": "b1" } }),
+        ]
+    );
+
+    let job = h.run(split, json!({ "rows": [], "batch": "b2" })).await;
+    assert_eq!(h.branch(job, "emit").await, "empty");
+    assert_eq!(h.output(job).await, json!({ "emitted_count": 0 }));
+    assert_eq!(h.history_of(items).await.len(), 3);
+
+    // Splitting a non-array and emitting a reserved name fail the job.
+    let job = h.run(split, json!({ "rows": "nope", "batch": "b3" })).await;
+    assert!(
+        h.live(job)
+            .await
+            .last_error
+            .unwrap()
+            .contains("needs `data` to be an array")
+    );
+    let spoof = h
+        .workflow(
+            "spoof",
+            &[],
+            emitter(json!("finance.invoice.paid"), json!({}), false),
+        )
+        .await;
+    let job = h.run(spoof, json!({ "batch": "-" })).await;
+    assert!(h.live(job).await.last_error.unwrap().contains("reserved"));
+}
+
+// 3
+#[tokio::test]
+async fn deduplicate_single_and_array_modes() {
+    let h = harness().await;
+    let single = h
+        .workflow(
+            "single",
+            &[],
+            vec![
+                node(
+                    "seen",
+                    "deduplicate",
+                    json!({ "key": "{{$input.id}}" }),
+                    &[("new", "fresh"), ("duplicate", "dup")],
+                ),
+                end("fresh", json!({ "result": "new", "key": "{{seen.key}}" })),
+                end("dup", json!({ "result": "duplicate" })),
+            ],
+        )
+        .await;
+    let job = h.run(single, json!({ "id": "msg-1" })).await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "result": "new", "key": "msg-1" })
+    );
+    let job = h.run(single, json!({ "id": "msg-1" })).await;
+    assert_eq!(h.output(job).await, json!({ "result": "duplicate" }));
+    let job = h.run(single, json!({ "id": 42 })).await;
+    assert_eq!(h.output(job).await["key"], "42", "numbers are keys too");
+
+    let array = h
+        .workflow(
+            "rows",
+            &[],
+            vec![
+                node(
+                    "filter",
+                    "deduplicate",
+                    json!({ "items": "{{$input.rows}}", "key_path": "ref", "scope": "bank-import" }),
+                    &[("has_new", "out"), ("empty", "out")],
+                ),
+                node("out", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+    let job = h
+        .run(array, json!({ "rows": [{ "ref": "a" }, { "ref": "b" }] }))
+        .await;
+    assert_eq!(h.branch(job, "filter").await, "has_new");
+    assert_eq!(h.output(job).await["count"], 2);
+
+    let job = h
+        .run(
+            array,
+            json!({ "rows": [{ "ref": "b", "n": 2 }, { "ref": "c", "n": 3 }] }),
+        )
+        .await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "items": [{ "ref": "c", "n": 3 }], "count": 1, "skipped_count": 1 })
+    );
+
+    let job = h
+        .run(array, json!({ "rows": [{ "ref": "a" }, { "ref": "c" }] }))
+        .await;
+    assert_eq!(h.branch(job, "filter").await, "empty");
+    assert_eq!(
+        h.output(job).await,
+        json!({ "items": [], "count": 0, "skipped_count": 2 })
+    );
+
+    let job = h
+        .run(array, json!({ "rows": [{ "ref": "z" }, { "other": 1 }] }))
+        .await;
+    assert!(
+        h.live(job)
+            .await
+            .last_error
+            .unwrap()
+            .contains("item 1 has no usable key at `ref`")
+    );
+}
+
+// 4
+#[tokio::test]
+async fn delay_waits_then_continues() {
+    let h = harness().await;
+    let wf = h
+        .workflow(
+            "wait",
+            &[],
+            vec![
+                node("start", "start", json!({}), &[("ok", "nap")]),
+                node(
+                    "nap",
+                    "delay",
+                    json!({ "duration_secs": "{{$secs}}" }),
+                    &[("ok", "done")],
+                ),
+                node("done", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+    let job = h.run(wf, json!({ "secs": 3600, "keep": "me" })).await;
+    let waiting = h.live(job).await;
+    assert_eq!(waiting.status, JobStatus::WaitingTime);
+    let wake = waiting.next_run_at.unwrap();
+    let delta = wake - chrono::Utc::now();
+    assert!(delta > chrono::TimeDelta::minutes(59) && delta <= chrono::TimeDelta::minutes(60));
+    assert!(!h.engine.tick_at(chrono::Utc::now()).await.unwrap());
+    assert!(h.engine.tick_at(wake).await.unwrap());
+    h.engine.run_until_idle().await.unwrap();
+    assert_eq!(h.output(job).await, json!({ "secs": 3600, "keep": "me" }));
+
+    let past = h
+        .workflow(
+            "until",
+            &[],
+            vec![
+                node(
+                    "nap",
+                    "delay",
+                    json!({ "until": "2001-01-01T00:00:00Z" }),
+                    &[("ok", "done")],
+                ),
+                end("done", json!({ "woke": true })),
+            ],
+        )
+        .await;
+    let job = h.run(past, json!({})).await;
+    assert_eq!(h.output(job).await, json!({ "woke": true }));
+
+    let job = h.run(wf, json!({ "secs": -5 })).await;
+    assert_eq!(h.status(job).await, JobStatus::Failed);
+}
+
+// 5
+#[tokio::test]
+async fn transform_templates_and_expressions() {
+    let h = harness().await;
+    let wf = h
+        .workflow(
+            "shape",
+            &[],
+            vec![
+                node("start", "start", json!({}), &[("ok", "calc")]),
+                node(
+                    "calc",
+                    "transform",
+                    json!({ "eval_expressions": true, "fields": {
+                        "amount_cents": "to_cents($price)",
+                        "label": "{{$name}} ({{$input.price}})",
+                        "upper": "upper($name)",
+                        "fixed": 5,
+                    } }),
+                    &[("ok", "plain")],
+                ),
+                node("plain", "transform", json!({ "fields": { "cents": "{{$amount_cents}}", "raw": "to_cents($price)" } }), &[]),
+            ],
+        )
+        .await;
+    let job = h.run(wf, json!({ "price": "19.99", "name": "Lamp" })).await;
+    // Without eval_expressions, strings are templates; plain text stays text.
+    assert_eq!(
+        h.output(job).await,
+        json!({ "cents": 1999, "raw": "to_cents($price)" })
+    );
+    let trace: Vec<Value> = serde_json::from_str(&h.history(job).await.trace_json).unwrap();
+    assert_eq!(trace.len(), 3);
+
+    let calc_only = h
+        .workflow(
+            "calc",
+            &[],
+            vec![node(
+                "calc",
+                "transform",
+                json!({ "eval_expressions": true, "fields": {
+                    "amount_cents": "to_cents($input.price)", "label": "{{$input.name}}!", "fixed": 5,
+                } }),
+                &[],
+            )],
+        )
+        .await;
+    let job = h
+        .run(calc_only, json!({ "price": "19.99", "name": "Lamp" }))
+        .await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "amount_cents": 1999, "label": "Lamp!", "fixed": 5 })
+    );
+
+    let job = h
+        .run(calc_only, json!({ "price": "abc", "name": "x" }))
+        .await;
+    assert!(
+        h.live(job)
+            .await
+            .last_error
+            .unwrap()
+            .contains("field `amount_cents`")
+    );
+}
+
+// 6
+#[tokio::test]
+async fn human_nodes_pause_and_resume() {
+    let h = harness().await;
+
+    // await_validation
+    let wf = h
+        .workflow(
+            "approve",
+            &[],
+            vec![
+                node(
+                    "check",
+                    "await_validation",
+                    json!({ "title": "Pay {{$input.provider}}?", "message": "Check the amount",
+                            "links": [{ "label": "PDF", "url": "/api/v1/files/x" }],
+                            "details": { "amount_cents": 4599 } }),
+                    &[("approved", "yes"), ("rejected", "no")],
+                ),
+                node("yes", "end", json!({}), &[]),
+                node("no", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+    let job = h.run(wf, json!({ "provider": "EDP" })).await;
+    let prompt = h.prompt(job).await;
+    assert_eq!(
+        (prompt["kind"].as_str(), prompt["title"].as_str()),
+        (Some("validation"), Some("Pay EDP?"))
+    );
+    assert_eq!(prompt["links"][0]["label"], "PDF");
+    h.resume(job, json!({ "approved": "maybe" })).await;
+    assert_eq!(
+        h.prompt(job).await["details"]["error"],
+        "`approved` must be true or false"
+    );
+    assert_eq!(h.prompt(job).await["details"]["amount_cents"], 4599);
+    h.resume(job, json!({ "approved": true })).await;
+    assert_eq!(h.branch(job, "check").await, "approved");
+    assert_eq!(h.output(job).await, json!({ "approved": true, "note": "" }));
+
+    let job = h.run(wf, json!({ "provider": "EDP" })).await;
+    h.resume(job, json!({ "approved": false, "note": "wrong amount" }))
+        .await;
+    assert_eq!(h.branch(job, "check").await, "rejected");
+    assert_eq!(h.output(job).await["note"], "wrong amount");
+
+    // await_input
+    let wf = h
+        .workflow(
+            "form",
+            &[],
+            vec![
+                node(
+                    "ask",
+                    "await_input",
+                    json!({ "title": "Details", "message": "Fill in", "fields": [
+                        { "name": "amount", "label": "Amount", "field_type": "number", "required": true },
+                        { "name": "kind", "label": "Kind", "field_type": "select", "required": true, "options": ["energy", "water"] },
+                        { "name": "urgent", "label": "Urgent", "field_type": "bool", "default": false },
+                        { "name": "note", "label": "Note", "field_type": "text" },
+                    ] }),
+                    &[("submitted", "done"), ("cancelled", "stop")],
+                ),
+                node("done", "end", json!({}), &[]),
+                end("stop", json!({ "cancelled": true })),
+            ],
+        )
+        .await;
+    let job = h.run(wf, json!({})).await;
+    let prompt = h.prompt(job).await;
+    assert_eq!(prompt["kind"], "input");
+    assert_eq!(prompt["fields"].as_array().unwrap().len(), 4);
+    h.resume(
+        job,
+        json!({ "values": { "amount": "12.5", "kind": "gas" } }),
+    )
+    .await;
+    assert_eq!(
+        h.prompt(job).await["details"]["error"],
+        "`kind` must be one of: energy, water"
+    );
+    h.resume(job, json!({ "values": { "kind": "water" } }))
+        .await;
+    assert_eq!(
+        h.prompt(job).await["details"]["error"],
+        "`amount` is required"
+    );
+    h.resume(
+        job,
+        json!({ "values": { "amount": "12.5", "kind": "water", "urgent": "true", "note": 7 } }),
+    )
+    .await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "amount": 12.5, "kind": "water", "urgent": true, "note": "7" })
+    );
+    let job = h.run(wf, json!({})).await;
+    h.resume(job, json!({ "values": { "amount": 3, "kind": "energy" } }))
+        .await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "amount": 3, "kind": "energy", "urgent": false, "note": null })
+    );
+    let job = h.run(wf, json!({})).await;
+    h.resume(job, json!({ "cancelled": true })).await;
+    assert_eq!(h.output(job).await, json!({ "cancelled": true }));
+
+    // file_upload
+    let wf = h
+        .workflow(
+            "upload",
+            &[],
+            vec![
+                node(
+                    "upload",
+                    "file_upload",
+                    json!({ "title": "Upload invoice", "message": "PDF only", "accepted_extensions": ["PDF", ".csv"] }),
+                    &[("uploaded", "done")],
+                ),
+                node("done", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+    let job = h.run(wf, json!({})).await;
+    let prompt = h.prompt(job).await;
+    assert_eq!(prompt["accepted_extensions"], json!([".pdf", ".csv"]));
+    assert_eq!(prompt["allow_multiple_files"], false);
+
+    let ws = h.workspaces.open_job(job);
+    ws.write_bytes("uploads/invoice.pdf", b"%PDF-1.4 synthetic")
+        .await
+        .unwrap();
+    ws.write_bytes("uploads/photo.png", b"png").await.unwrap();
+    let file = |name: &str| json!({ "filename": name, "rel_path": format!("uploads/{name}"), "size_bytes": 18 });
+
+    h.resume(job, json!({ "files": [file("photo.png")] })).await;
+    assert!(
+        h.prompt(job).await["details"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not an accepted file type")
+    );
+    h.resume(job, json!({ "files": [file("missing.pdf")] }))
+        .await;
+    assert!(
+        h.prompt(job).await["details"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not in the job workspace")
+    );
+    h.resume(
+        job,
+        json!({ "files": [file("invoice.pdf"), file("invoice.pdf")] }),
+    )
+    .await;
+    assert_eq!(
+        h.prompt(job).await["details"]["error"],
+        "only one file may be uploaded"
+    );
+    h.resume(
+        job,
+        json!({ "files": [{ "filename": "x.pdf", "rel_path": "../escape.pdf", "size_bytes": 1 }] }),
+    )
+    .await;
+    assert!(
+        h.prompt(job).await["details"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not in the job workspace")
+    );
+
+    h.resume(job, json!({ "files": [file("invoice.pdf")] }))
+        .await;
+    assert_eq!(h.branch(job, "upload").await, "uploaded");
+    assert_eq!(
+        h.output(job).await,
+        json!({ "files": [file("invoice.pdf")] })
+    );
+}

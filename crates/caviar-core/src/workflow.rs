@@ -29,6 +29,16 @@ pub const SWITCH_NODE: &str = "switch";
 /// Branch every `switch` has besides its cases.
 pub const SWITCH_DEFAULT_BRANCH: &str = "default";
 
+/// A switch case expression, bare (`$a > 1`) or wrapped as a template (`{{ $a > 1 }}`).
+pub fn switch_case_expression(expr: &str) -> &str {
+    let trimmed = expr.trim();
+    trimmed
+        .strip_prefix("{{")
+        .and_then(|s| s.strip_suffix("}}"))
+        .map(str::trim)
+        .unwrap_or(trimmed)
+}
+
 /// Canvas position of a node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodeUiPosition {
@@ -263,7 +273,7 @@ fn validate_switch_cases(node_id: &str, input: &RRValue, issues: &mut Vec<Valida
         }
         match case.get("expr").and_then(RRValue::as_str) {
             Some(expr) => {
-                if let Err(e) = parse_expr(expr) {
+                if let Err(e) = parse_expr(switch_case_expression(expr)) {
                     issues.push(ValidationIssue::node(
                         node_id,
                         Some(&format!("{field}.expr")),

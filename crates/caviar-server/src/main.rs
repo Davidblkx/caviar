@@ -57,8 +57,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let verifier =
         tokio::task::spawn_blocking(move || PasswordVerifier::from_plain(&password)).await??;
 
-    // Built-in nodes are registered here once `caviar-nodes` provides them (M2).
-    let registry = NodeRegistry::new();
+    let mut registry = NodeRegistry::new();
+    caviar_nodes::register_flow_and_human_nodes(&mut registry)?;
     let invalidated = audit_workflows_on_startup(
         &WorkflowRepo::new(db.clone()),
         &registry,
