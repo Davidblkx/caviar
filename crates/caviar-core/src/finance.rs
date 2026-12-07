@@ -8,81 +8,23 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use caviar_protocol::finance::*;
-use caviar_protocol::jobs::JobStatus;
-use caviar_protocol::sse::SseEvent;
 use caviar_storage::finance as db;
-use caviar_storage::{SqlitePool, StorageError, time};
+use caviar_storage::{SqlitePool, time};
 use chrono::{Datelike, Days, Months, NaiveDate};
-use rr_value::RRValue;
-use serde::Serialize;
 use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::config::ConfigStore;
-use crate::event_bus::{EngineError, EventDispatcher, EventOrigin};
+use crate::domain::{commit_with_events, entity_event};
+use crate::event_bus::EventDispatcher;
 use crate::node::EmittedEvent;
 use crate::sse::SseHub;
 
 pub const DOMAIN: &str = "finance";
 
-#[derive(Debug, thiserror::Error)]
-pub enum FinanceError {
-    #[error("{0} not found")]
-    NotFound(&'static str),
-    #[error("{0}")]
-    Invalid(String),
-    #[error("{0}")]
-    Conflict(String),
-    #[error(transparent)]
-    Storage(StorageError),
-    #[error(transparent)]
-    Engine(#[from] EngineError),
-}
-
-impl From<StorageError> for FinanceError {
-    fn from(e: StorageError) -> Self {
-        if let StorageError::Sqlx(sqlx::Error::Database(db_err)) = &e {
-            if db_err.is_unique_violation() {
-                return Self::Conflict("a record with the same unique value already exists".into());
-            }
-            // `ON DELETE RESTRICT` reports SQLITE_CONSTRAINT_TRIGGER (1811), which sqlx does
-            // not classify as a foreign-key violation.
-            if db_err.is_foreign_key_violation()
-                || db_err.message().contains("FOREIGN KEY constraint failed")
-            {
-                return Self::Invalid("a referenced record does not exist".into());
-            }
-        }
-        Self::Storage(e)
-    }
-}
-
-impl From<sqlx::Error> for FinanceError {
-    fn from(e: sqlx::Error) -> Self {
-        StorageError::from(e).into()
-    }
-}
+pub use crate::domain::{DomainError as FinanceError, MutationCtx};
 
 type Res<T> = Result<T, FinanceError>;
-
-/// How a mutation reports itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MutationCtx {
-    /// Dispatch `finance.*` events to subscribed workflows.
-    pub emit_events: bool,
-    /// The job performing the change, so its event chain (depth, lineage) continues.
-    pub origin: Option<EventOrigin>,
-}
-
-impl MutationCtx {
-    /// A change made through the REST API: always emits, starting a new chain.
-    pub fn api() -> Self {
-        Self {
-            emit_events: true,
-            origin: None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CreateLedgerOutcome {
@@ -120,13 +62,6 @@ fn month_bounds(first: NaiveDate) -> (NaiveDate, NaiveDate) {
 /// Text normalization used for provider patterns and lookups.
 pub fn normalize_provider(text: &str) -> String {
     text.trim().to_lowercase()
-}
-
-fn event<T: Serialize>(name: &str, dto: &T) -> EmittedEvent {
-    let data = serde_json::to_value(dto)
-        .and_then(serde_json::from_value::<RRValue>)
-        .unwrap_or_else(|_| RRValue::empty_map());
-    EmittedEvent::new(name, data)
 }
 
 fn invoice_change_event(old: InvoiceStatus, new: InvoiceStatus) -> &'static str {
@@ -198,32 +133,11 @@ impl FinanceService {
     /// change and any jobs it started.
     async fn finish(
         &self,
-        mut tx: Transaction<'static, Sqlite>,
+        tx: Transaction<'static, Sqlite>,
         ctx: &MutationCtx,
         events: &[EmittedEvent],
     ) -> Res<()> {
-        let spawned = if ctx.emit_events && !events.is_empty() {
-            self.dispatcher
-                .dispatch_in_tx(&mut tx, events, ctx.origin.as_ref())
-                .await?
-        } else {
-            Vec::new()
-        };
-        tx.commit().await?;
-        self.sse.send(SseEvent::DomainChanged {
-            domain: DOMAIN.into(),
-        });
-        for job in &spawned {
-            self.sse.send(SseEvent::JobUpdated {
-                job_id: job.job_id,
-                workflow_id: job.workflow_id,
-                status: JobStatus::Ready,
-            });
-        }
-        if !spawned.is_empty() {
-            self.dispatcher.notify_worker();
-        }
-        Ok(())
+        commit_with_events(tx, &self.dispatcher, &self.sse, DOMAIN, ctx, events).await
     }
 
     async fn today(&self) -> NaiveDate {
@@ -527,7 +441,7 @@ impl FinanceService {
         let dto = db::get_budget(&mut tx, id)
             .await?
             .ok_or(FinanceError::NotFound("budget"))?;
-        self.finish(tx, ctx, &[event("finance.budget.created", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.budget.created", &dto)])
             .await?;
         Ok(dto)
     }
@@ -546,7 +460,7 @@ impl FinanceService {
         let dto = db::get_budget(&mut tx, id)
             .await?
             .ok_or(FinanceError::NotFound("budget"))?;
-        self.finish(tx, ctx, &[event("finance.budget.updated", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.budget.updated", &dto)])
             .await?;
         Ok(dto)
     }
@@ -649,7 +563,7 @@ impl FinanceService {
         }
         let id = db::insert_invoice(&mut tx, &input, time::now()).await?;
         let dto = Self::load_invoice(&mut tx, id, today).await?;
-        self.finish(tx, ctx, &[event("finance.invoice.created", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.invoice.created", &dto)])
             .await?;
         Ok(dto)
     }
@@ -672,8 +586,12 @@ impl FinanceService {
             .await?
             .ok_or(FinanceError::NotFound("invoice"))?;
         let dto = Self::load_invoice(&mut tx, id, today).await?;
-        self.finish(tx, ctx, &[event(invoice_change_event(old, new), &dto)])
-            .await?;
+        self.finish(
+            tx,
+            ctx,
+            &[entity_event(invoice_change_event(old, new), &dto)],
+        )
+        .await?;
         Ok(dto)
     }
 
@@ -682,7 +600,7 @@ impl FinanceService {
         let mut tx = self.begin().await?;
         let dto = Self::load_invoice(&mut tx, id, today).await?;
         db::delete_invoice(&mut tx, id).await?;
-        self.finish(tx, ctx, &[event("finance.invoice.deleted", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.invoice.deleted", &dto)])
             .await
     }
 
@@ -744,8 +662,8 @@ impl FinanceService {
             .ok_or(FinanceError::NotFound("ledger row"))?;
         let invoice = Self::load_invoice(&mut tx, id, today).await?;
         let events = [
-            event("finance.ledger.created", &ledger_row),
-            event(invoice_change_event(old, new), &invoice),
+            entity_event("finance.ledger.created", &ledger_row),
+            entity_event(invoice_change_event(old, new), &invoice),
         ];
         self.finish(tx, ctx, &events).await?;
         Ok(PayInvoiceResponse {
@@ -819,7 +737,7 @@ impl FinanceService {
                 .await?
                 .ok_or(FinanceError::NotFound("invoice"))?;
             let dto = Self::load_invoice(&mut tx, invoice_id, today).await?;
-            events.push(event(invoice_change_event(old, new), &dto));
+            events.push(entity_event(invoice_change_event(old, new), &dto));
             updated.push(dto);
         }
         self.finish(tx, ctx, &events).await?;
@@ -841,7 +759,7 @@ impl FinanceService {
         }
         db::recompute_invoice_status(&mut tx, invoice_id, now).await?;
         let dto = Self::load_invoice(&mut tx, invoice_id, today).await?;
-        self.finish(tx, ctx, &[event("finance.invoice.updated", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.invoice.updated", &dto)])
             .await?;
         Ok(dto)
     }
@@ -899,7 +817,7 @@ impl FinanceService {
         let dto = db::get_ledger_row(&mut tx, id)
             .await?
             .ok_or(FinanceError::NotFound("ledger row"))?;
-        self.finish(tx, ctx, &[event("finance.ledger.created", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.ledger.created", &dto)])
             .await?;
         Ok(CreateLedgerOutcome::Created(dto))
     }
@@ -930,7 +848,7 @@ impl FinanceService {
         let dto = db::get_ledger_row(&mut tx, id)
             .await?
             .ok_or(FinanceError::NotFound("ledger row"))?;
-        self.finish(tx, ctx, &[event("finance.ledger.updated", &dto)])
+        self.finish(tx, ctx, &[entity_event("finance.ledger.updated", &dto)])
             .await?;
         Ok(dto)
     }
@@ -944,11 +862,11 @@ impl FinanceService {
             .await?
             .ok_or(FinanceError::NotFound("ledger row"))?;
         db::delete_ledger_row(&mut tx, id).await?;
-        let mut events = vec![event("finance.ledger.deleted", &row)];
+        let mut events = vec![entity_event("finance.ledger.deleted", &row)];
         for invoice_id in &row.linked_invoice_ids {
             db::recompute_invoice_status(&mut tx, *invoice_id, now).await?;
             let dto = Self::load_invoice(&mut tx, *invoice_id, today).await?;
-            events.push(event("finance.invoice.updated", &dto));
+            events.push(entity_event("finance.invoice.updated", &dto));
         }
         self.finish(tx, ctx, &events).await
     }

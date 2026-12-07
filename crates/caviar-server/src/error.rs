@@ -99,6 +99,19 @@ impl IntoResponse for ApiError {
     }
 }
 
+impl From<caviar_core::domain::DomainError> for ApiError {
+    fn from(e: caviar_core::domain::DomainError) -> Self {
+        use caviar_core::domain::DomainError;
+        match e {
+            DomainError::NotFound(what) => ApiError::not_found(format!("{what} not found")),
+            DomainError::Invalid(msg) => ApiError::unprocessable("invalid_input", msg),
+            DomainError::Conflict(msg) => ApiError::new(StatusCode::CONFLICT, "conflict", msg),
+            DomainError::Storage(e) => ApiError::internal(e),
+            DomainError::Engine(e) => ApiError::internal(e),
+        }
+    }
+}
+
 /// `Json<T>` whose rejections are JSON [`ApiError`]s instead of plain text.
 pub struct ApiJson<T>(pub T);
 

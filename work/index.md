@@ -41,7 +41,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 
 ### M2 — Domain Services, Starter Nodes & Complete REST/OpenAPI
 - [x] [M2.1 — Personal Finance Domain, Provider Auto-Mapping, Consolidation & API](m2/01-finance-domain-and-api.md)
-- [ ] [M2.2 — Package Tracking Domain, Events & API](m2/02-packages-domain-and-api.md)
+- [x] [M2.2 — Package Tracking Domain, Events & API](m2/02-packages-domain-and-api.md)
 - [ ] [M2.3 — Built-in Flow & Human-in-the-Loop Nodes](m2/03-flow-and-human-nodes.md)
 - [ ] [M2.4 — Built-in IO & External Integration Nodes](m2/04-io-external-nodes.md)
 - [ ] [M2.5 — Built-in Finance & Package Nodes + End-to-End Pipeline Tests](m2/05-finance-and-package-nodes.md)

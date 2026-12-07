@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod domain;
 pub mod engine;
 pub mod env;
 pub mod event_bus;
@@ -11,6 +12,7 @@ pub mod files;
 pub mod finance;
 pub mod interpolate;
 pub mod node;
+pub mod packages;
 pub mod sse;
 pub mod workflow;
 pub mod workspace;

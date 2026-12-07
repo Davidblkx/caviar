@@ -6,24 +6,12 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use caviar_core::finance::{CreateLedgerOutcome, FinanceError, MutationCtx};
+use caviar_core::finance::{CreateLedgerOutcome, MutationCtx};
 use caviar_protocol::finance::*;
 
 use crate::AppState;
 use crate::auth::{RequireFull, RequireRead};
 use crate::error::{ApiError, ApiJson, ApiQuery, parse_id};
-
-impl From<FinanceError> for ApiError {
-    fn from(e: FinanceError) -> Self {
-        match e {
-            FinanceError::NotFound(what) => ApiError::not_found(format!("{what} not found")),
-            FinanceError::Invalid(msg) => ApiError::unprocessable("invalid_input", msg),
-            FinanceError::Conflict(msg) => ApiError::new(StatusCode::CONFLICT, "conflict", msg),
-            FinanceError::Storage(e) => ApiError::internal(e),
-            FinanceError::Engine(e) => ApiError::internal(e),
-        }
-    }
-}
 
 type ApiResult<T> = Result<T, ApiError>;
 
