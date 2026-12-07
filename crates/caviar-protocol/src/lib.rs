@@ -6,6 +6,7 @@ pub mod auth;
 pub mod config;
 pub mod files;
 pub mod proton;
+pub mod workflows;
 
 /// Response body of `GET /healthz`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

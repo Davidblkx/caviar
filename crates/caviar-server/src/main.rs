@@ -5,8 +5,12 @@ use std::process::ExitCode;
 use caviar_core::auth::PasswordVerifier;
 use caviar_core::config::{ConfigStore, core_config_schema};
 use caviar_core::env::AppEnv;
+use caviar_core::events::EventCatalog;
+use caviar_core::node::NodeRegistry;
+use caviar_core::workflow::audit_workflows_on_startup;
 use caviar_server::{AppState, CRATE_VERSION, build_router};
 use caviar_storage::db::DB_FILE_NAME;
+use caviar_storage::workflows::WorkflowRepo;
 use tracing_subscriber::EnvFilter;
 
 const ENV_WEB_DIR: &str = "CAVIAR_WEB_DIR";
@@ -53,7 +57,29 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let verifier =
         tokio::task::spawn_blocking(move || PasswordVerifier::from_plain(&password)).await??;
 
-    let state = AppState::new(&env.data_folder, config, db, verifier, env.secure_cookies)?;
+    // Built-in nodes are registered here once `caviar-nodes` provides them (M2).
+    let registry = NodeRegistry::new();
+    let invalidated = audit_workflows_on_startup(
+        &WorkflowRepo::new(db.clone()),
+        &registry,
+        &EventCatalog::new(),
+    )
+    .await?;
+    if invalidated > 0 {
+        tracing::warn!(
+            count = invalidated,
+            "workflows marked invalid by the startup audit"
+        );
+    }
+
+    let state = AppState::new(
+        &env.data_folder,
+        config,
+        db,
+        verifier,
+        env.secure_cookies,
+        registry,
+    )?;
     let app = build_router(state, static_dir);
 
     let listener = tokio::net::TcpListener::bind(env.bind_addr).await?;

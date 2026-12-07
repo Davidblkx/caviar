@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 caviar-protocol.workspace = true
 chrono.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

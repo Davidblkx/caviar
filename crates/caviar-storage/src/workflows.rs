@@ -1,0 +1,331 @@
+//! `workflows` table. The graph itself is kept as JSON text and parsed by `caviar-core`.
+
+use caviar_protocol::workflows::{ValidationIssue, WorkflowStatus};
+use chrono::{DateTime, Utc};
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Row, SqliteConnection};
+use uuid::Uuid;
+
+use crate::time::{fmt_ts, parse_ts, parse_uuid};
+use crate::{SqlitePool, StorageError};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkflowRow {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub status: WorkflowStatus,
+    pub validation_errors: Vec<ValidationIssue>,
+    pub cron: Option<String>,
+    pub subscribed_events: Vec<String>,
+    /// Serialized `WorkflowDefinition`.
+    pub definition_json: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+const COLUMNS: &str = "id, name, description, status, validation_errors_json, cron, \
+                       subscribed_events_json, definition_json, created_at, updated_at";
+
+fn errors_json(errors: &[ValidationIssue]) -> Result<Option<String>, StorageError> {
+    if errors.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(errors)
+        .map(Some)
+        .map_err(|e| StorageError::corrupt("workflows.validation_errors_json", e))
+}
+
+fn from_row(row: &SqliteRow) -> Result<WorkflowRow, StorageError> {
+    let status: &str = row.try_get("status")?;
+    let errors: Option<String> = row.try_get("validation_errors_json")?;
+    let events: String = row.try_get("subscribed_events_json")?;
+    Ok(WorkflowRow {
+        id: parse_uuid("workflows.id", row.try_get("id")?)?,
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        status: status
+            .parse()
+            .map_err(|e| StorageError::corrupt("workflows.status", e))?,
+        validation_errors: match errors {
+            Some(json) => serde_json::from_str(&json)
+                .map_err(|e| StorageError::corrupt("workflows.validation_errors_json", e))?,
+            None => Vec::new(),
+        },
+        cron: row.try_get("cron")?,
+        subscribed_events: serde_json::from_str(&events)
+            .map_err(|e| StorageError::corrupt("workflows.subscribed_events_json", e))?,
+        definition_json: row.try_get("definition_json")?,
+        created_at: parse_ts("workflows.created_at", row.try_get("created_at")?)?,
+        updated_at: parse_ts("workflows.updated_at", row.try_get("updated_at")?)?,
+    })
+}
+
+/// Active workflows subscribed to `event_name`, usable inside a caller's transaction.
+pub async fn list_active_by_event(
+    conn: &mut SqliteConnection,
+    event_name: &str,
+) -> Result<Vec<WorkflowRow>, StorageError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM workflows
+         WHERE status = 'active'
+           AND EXISTS (SELECT 1 FROM json_each(workflows.subscribed_events_json) WHERE value = ?)
+         ORDER BY id"
+    )))
+    .bind(event_name)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
+/// One workflow, usable inside a caller's transaction.
+pub async fn get_in(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Option<WorkflowRow>, StorageError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM workflows WHERE id = ?"
+    )))
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.map(|r| from_row(&r)).transpose()
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkflowRepo {
+    pool: SqlitePool,
+}
+
+impl WorkflowRepo {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn create(&self, wf: &WorkflowRow) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO workflows (id, name, description, status, validation_errors_json, cron,
+                                    subscribed_events_json, definition_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(wf.id.to_string())
+        .bind(&wf.name)
+        .bind(&wf.description)
+        .bind(wf.status.as_str())
+        .bind(errors_json(&wf.validation_errors)?)
+        .bind(&wf.cron)
+        .bind(events_json(&wf.subscribed_events)?)
+        .bind(&wf.definition_json)
+        .bind(fmt_ts(wf.created_at))
+        .bind(fmt_ts(wf.updated_at))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Replaces every editable column. Returns `false` if the workflow does not exist.
+    pub async fn update(&self, wf: &WorkflowRow) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE workflows SET name = ?, description = ?, status = ?, validation_errors_json = ?,
+                    cron = ?, subscribed_events_json = ?, definition_json = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(&wf.name)
+        .bind(&wf.description)
+        .bind(wf.status.as_str())
+        .bind(errors_json(&wf.validation_errors)?)
+        .bind(&wf.cron)
+        .bind(events_json(&wf.subscribed_events)?)
+        .bind(&wf.definition_json)
+        .bind(fmt_ts(wf.updated_at))
+        .bind(wf.id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<Option<WorkflowRow>, StorageError> {
+        let mut conn = self.pool.acquire().await?;
+        get_in(&mut conn, id).await
+    }
+
+    /// All workflows ordered by name.
+    pub async fn list(&self) -> Result<Vec<WorkflowRow>, StorageError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM workflows ORDER BY name COLLATE NOCASE, id"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(from_row).collect()
+    }
+
+    pub async fn delete(&self, id: Uuid) -> Result<bool, StorageError> {
+        let res = sqlx::query("DELETE FROM workflows WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn list_active_by_event(
+        &self,
+        event_name: &str,
+    ) -> Result<Vec<WorkflowRow>, StorageError> {
+        let mut conn = self.pool.acquire().await?;
+        list_active_by_event(&mut conn, event_name).await
+    }
+
+    pub async fn list_active_with_cron(&self) -> Result<Vec<WorkflowRow>, StorageError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM workflows
+             WHERE status = 'active' AND cron IS NOT NULL AND trim(cron) != ''
+             ORDER BY id"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(from_row).collect()
+    }
+
+    pub async fn set_status_and_errors(
+        &self,
+        id: Uuid,
+        status: WorkflowStatus,
+        errors: &[ValidationIssue],
+        now: DateTime<Utc>,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE workflows SET status = ?, validation_errors_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(status.as_str())
+        .bind(errors_json(errors)?)
+        .bind(fmt_ts(now))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+}
+
+fn events_json(events: &[String]) -> Result<String, StorageError> {
+    serde_json::to_string(events)
+        .map_err(|e| StorageError::corrupt("workflows.subscribed_events_json", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{connect_in_memory, time};
+
+    fn row(name: &str, status: WorkflowStatus, events: &[&str], cron: Option<&str>) -> WorkflowRow {
+        let now = time::now();
+        WorkflowRow {
+            id: Uuid::now_v7(),
+            name: name.into(),
+            description: String::new(),
+            status,
+            validation_errors: Vec::new(),
+            cron: cron.map(str::to_owned),
+            subscribed_events: events.iter().map(|e| e.to_string()).collect(),
+            definition_json: r#"{"nodes":{}}"#.into(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn crud_and_queries() {
+        let repo = WorkflowRepo::new(connect_in_memory().await.unwrap());
+        let a = row(
+            "Invoices",
+            WorkflowStatus::Active,
+            &["custom.email", "finance.invoice.paid"],
+            None,
+        );
+        let b = row(
+            "budget alerts",
+            WorkflowStatus::Active,
+            &["custom.email"],
+            Some("0 9 * * *"),
+        );
+        let c = row(
+            "Draft",
+            WorkflowStatus::Inactive,
+            &["custom.email"],
+            Some("* * * * *"),
+        );
+        for wf in [&a, &b, &c] {
+            repo.create(wf).await.unwrap();
+        }
+
+        assert_eq!(repo.get(a.id).await.unwrap().unwrap(), a);
+        let names: Vec<_> = repo
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.name)
+            .collect();
+        assert_eq!(names, ["budget alerts", "Draft", "Invoices"]);
+
+        let subscribed: Vec<_> = repo
+            .list_active_by_event("custom.email")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.id)
+            .collect();
+        let mut expected = vec![a.id, b.id];
+        expected.sort();
+        assert_eq!(subscribed, expected);
+        assert_eq!(
+            repo.list_active_by_event("finance.invoice.paid")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            repo.list_active_by_event("custom")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let cron: Vec<_> = repo
+            .list_active_with_cron()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.id)
+            .collect();
+        assert_eq!(cron, [b.id]);
+
+        let issues = vec![ValidationIssue::node("n1", Some("input.text"), "required")];
+        assert!(
+            repo.set_status_and_errors(a.id, WorkflowStatus::Invalid, &issues, time::now())
+                .await
+                .unwrap()
+        );
+        let updated = repo.get(a.id).await.unwrap().unwrap();
+        assert_eq!(updated.status, WorkflowStatus::Invalid);
+        assert_eq!(updated.validation_errors, issues);
+
+        let mut renamed = updated.clone();
+        renamed.name = "Renamed".into();
+        renamed.validation_errors.clear();
+        assert!(repo.update(&renamed).await.unwrap());
+        assert_eq!(repo.get(a.id).await.unwrap().unwrap().name, "Renamed");
+        assert!(
+            repo.get(a.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .validation_errors
+                .is_empty()
+        );
+
+        assert!(repo.delete(a.id).await.unwrap());
+        assert!(!repo.delete(a.id).await.unwrap());
+        assert!(repo.get(a.id).await.unwrap().is_none());
+    }
+}

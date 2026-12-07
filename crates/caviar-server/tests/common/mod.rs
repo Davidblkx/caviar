@@ -8,12 +8,50 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use caviar_core::auth::PasswordVerifier;
 use caviar_core::config::{ConfigStore, core_config_schema};
+use caviar_core::node::{
+    Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType, NodeOutcome,
+    NodeRegistry,
+};
 use caviar_server::{AppState, build_router};
 use serde_json::Value;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub const PASSWORD: &str = "test-password";
+
+/// A registry with one mock node so catalog responses are non-trivial.
+pub fn test_registry() -> NodeRegistry {
+    struct Echo;
+
+    #[async_trait::async_trait]
+    impl Node for Echo {
+        fn key(&self) -> &'static str {
+            "echo"
+        }
+        fn name(&self) -> &'static str {
+            "Echo"
+        }
+        fn category(&self) -> NodeCategory {
+            NodeCategory::Flow
+        }
+        fn description(&self) -> &'static str {
+            "Returns its input"
+        }
+        fn inputs(&self) -> Vec<NodeField> {
+            vec![NodeField::optional("value", NodeFieldType::Any, "Anything").with_default(1)]
+        }
+        fn branches(&self, _: &rr_value::RRValue) -> Vec<NodeBranch> {
+            vec![NodeBranch::new("ok", "OK", "Always")]
+        }
+        async fn run(&self, _: &NodeContext, input: rr_value::RRValue) -> NodeOutcome {
+            NodeOutcome::next("ok", input)
+        }
+    }
+
+    let mut registry = NodeRegistry::new();
+    registry.register(std::sync::Arc::new(Echo)).unwrap();
+    registry
+}
 
 pub struct TestApp {
     pub router: Router,
@@ -52,7 +90,8 @@ impl TestApp {
         let config = ConfigStore::load_or_init(data.path(), core_config_schema()).unwrap();
         let db = caviar_storage::connect_in_memory().await.unwrap();
         let verifier = PasswordVerifier::from_plain(PASSWORD).unwrap();
-        let state = AppState::new(data.path(), config, db, verifier, false).unwrap();
+        let state =
+            AppState::new(data.path(), config, db, verifier, false, test_registry()).unwrap();
         Self {
             router: build_router(state.clone(), static_dir),
             state,

@@ -1,6 +1,7 @@
 //! Caviar server: Axum HTTP API, static SPA serving and process wiring.
 
 pub mod auth;
+pub mod catalog_api;
 pub mod config_api;
 pub mod error;
 pub mod files_api;
@@ -15,7 +16,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use caviar_core::auth::{LoginRateLimiter, PasswordVerifier};
 use caviar_core::config::ConfigStore;
+use caviar_core::events::EventCatalog;
 use caviar_core::files::StoredFileService;
+use caviar_core::node::NodeRegistry;
 use caviar_core::workspace::WorkspaceManager;
 use caviar_protocol::HealthResponse;
 use caviar_storage::SqlitePool;
@@ -39,6 +42,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub files: Arc<StoredFileService>,
     pub workspaces: Arc<WorkspaceManager>,
+    pub registry: Arc<NodeRegistry>,
+    pub events: Arc<EventCatalog>,
 }
 
 impl AppState {
@@ -48,6 +53,7 @@ impl AppState {
         db: SqlitePool,
         verifier: PasswordVerifier,
         secure_cookies: bool,
+        registry: NodeRegistry,
     ) -> Result<Self, reqwest::Error> {
         install_crypto_provider();
         let http = reqwest::Client::builder()
@@ -63,6 +69,8 @@ impl AppState {
             }),
             files: Arc::new(StoredFileService::new(data_folder, db.clone())),
             workspaces: Arc::new(WorkspaceManager::new(data_folder)),
+            registry: Arc::new(registry),
+            events: Arc::new(EventCatalog::new()),
             db,
             http,
         })
@@ -89,7 +97,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(auth::routes())
         .merge(config_api::routes())
         .merge(proton_api::routes())
-        .merge(files_api::routes());
+        .merge(files_api::routes())
+        .merge(catalog_api::routes());
     let api = Router::new().nest("/v1", v1).fallback(api_not_found);
 
     let router = Router::new()

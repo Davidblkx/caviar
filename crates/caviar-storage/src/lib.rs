@@ -7,6 +7,7 @@ pub mod auth;
 pub mod db;
 pub mod files;
 pub mod time;
+pub mod workflows;
 
 pub use db::{SqlitePool, StorageError, connect_in_memory, connect_sqlite};
 

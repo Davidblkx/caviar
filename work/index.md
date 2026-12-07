@@ -36,7 +36,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 - [x] [M1.2 — Auth (Argon2id Sessions, Scoped API Tokens), Config API & Proton Proxy](m1/02-auth-sessions-tokens-proton-proxy.md)
 - [x] [M1.3 — Safe WorkspaceManager & Stored Files Service](m1/03-workspace-and-stored-files.md)
 - [x] [M1.4 — Node Trait, Registry, `RRValue` Interpolation & Expression Engine](m1/04-node-traits-interpolation-expressions.md)
-- [ ] [M1.5 — DAG Workflow Validator, Repository & Node/Event Catalogs](m1/05-dag-validator-and-workflow-repo.md)
+- [x] [M1.5 — DAG Workflow Validator, Repository & Node/Event Catalogs](m1/05-dag-validator-and-workflow-repo.md)
 - [ ] [M1.6 — Durable Job Runner, Cron Scheduler, Transactional Event Bus & SSE Hub](m1/06-job-engine-scheduler-eventbus-sse.md)
 
 ### M2 — Domain Services, Starter Nodes & Complete REST/OpenAPI
