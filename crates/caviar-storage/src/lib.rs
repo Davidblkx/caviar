@@ -3,7 +3,9 @@
 //! Queries use runtime `sqlx::query` / `query_as` (never the compile-time checked macros) so
 //! builds never need a `DATABASE_URL` or an offline `.sqlx` cache.
 
+pub mod auth;
 pub mod db;
+pub mod time;
 
 pub use db::{SqlitePool, StorageError, connect_in_memory, connect_sqlite};
 

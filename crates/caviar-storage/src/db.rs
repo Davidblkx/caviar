@@ -21,6 +21,21 @@ pub enum StorageError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// A stored value could not be decoded (bad timestamp, UUID or enum string).
+    #[error("corrupt stored value in {column}: {message}")]
+    Corrupt {
+        column: &'static str,
+        message: String,
+    },
+}
+
+impl StorageError {
+    pub(crate) fn corrupt(column: &'static str, message: impl ToString) -> Self {
+        Self::Corrupt {
+            column,
+            message: message.to_string(),
+        }
+    }
 }
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");

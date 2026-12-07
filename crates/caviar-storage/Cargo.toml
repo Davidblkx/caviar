@@ -10,8 +10,11 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+caviar-protocol.workspace = true
+chrono.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

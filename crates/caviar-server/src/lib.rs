@@ -1,16 +1,27 @@
 //! Caviar server: Axum HTTP API, static SPA serving and process wiring.
 
+pub mod auth;
+pub mod config_api;
+pub mod error;
+pub mod proton_api;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::Json;
+use axum::Router;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
-use axum::{Json, Router};
+use caviar_core::auth::{LoginRateLimiter, PasswordVerifier};
 use caviar_core::config::ConfigStore;
-use caviar_protocol::{ApiErrorResponse, HealthResponse};
+use caviar_protocol::HealthResponse;
+use caviar_storage::SqlitePool;
+use caviar_storage::auth::AuthRepo;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+
+use crate::auth::AuthState;
+use crate::error::ApiError;
 
 /// Version of this crate, as declared in the workspace manifest.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -19,6 +30,45 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ConfigStore>,
+    pub db: SqlitePool,
+    pub auth: Arc<AuthState>,
+    /// Shared outbound HTTP client (rustls).
+    pub http: reqwest::Client,
+}
+
+impl AppState {
+    pub fn new(
+        config: ConfigStore,
+        db: SqlitePool,
+        verifier: PasswordVerifier,
+        secure_cookies: bool,
+    ) -> Result<Self, reqwest::Error> {
+        install_crypto_provider();
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("caviar/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            config: Arc::new(config),
+            auth: Arc::new(AuthState {
+                verifier,
+                limiter: LoginRateLimiter::default(),
+                repo: AuthRepo::new(db.clone()),
+                secure_cookies,
+            }),
+            db,
+            http,
+        })
+    }
+}
+
+/// Installs ring as the process-wide rustls provider (reqwest is built without one).
+/// Safe to call repeatedly.
+///
+/// ring is the workspace-wide choice (smaller, no C/cmake build); its provider is deprecated
+/// in rustls 0.23.48 only for lacking post-quantum key exchange, same as in the sidecar.
+#[allow(deprecated)]
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 /// Builds the HTTP router.
@@ -27,7 +77,11 @@ pub struct AppState {
 /// other path is served from `static_dir` when it exists, falling back to its `index.html`
 /// so client-side routes work on reload.
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
-    let api = Router::new().fallback(api_not_found);
+    let v1 = Router::new()
+        .merge(auth::routes())
+        .merge(config_api::routes())
+        .merge(proton_api::routes());
+    let api = Router::new().nest("/v1", v1).fallback(api_not_found);
 
     let router = Router::new()
         .route("/healthz", get(healthz))
@@ -54,13 +108,5 @@ async fn healthz() -> Json<HealthResponse> {
 }
 
 async fn api_not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(ApiErrorResponse {
-            error: "Resource not found".into(),
-            code: "not_found".into(),
-            details: None,
-        }),
-    )
-        .into_response()
+    ApiError::not_found("Resource not found").into_response()
 }

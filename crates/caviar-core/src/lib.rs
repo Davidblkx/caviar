@@ -1,5 +1,6 @@
 //! Caviar core: configuration, workflow engine, job runner and domain services.
 
+pub mod auth;
 pub mod config;
 pub mod env;
 

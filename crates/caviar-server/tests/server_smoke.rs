@@ -1,30 +1,13 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
-use caviar_core::config::{ConfigStore, core_config_schema};
+use axum::http::{StatusCode, header};
 use caviar_protocol::{ApiErrorResponse, HealthResponse};
-use caviar_server::{AppState, build_router};
+use common::TestApp;
 use tempfile::TempDir;
-use tower::ServiceExt;
 
 const INDEX_HTML: &str = "<!doctype html><title>Caviar test shell</title>";
 
-struct TestApp {
-    router: Router,
-    _data: TempDir,
-    _web: Option<TempDir>,
-}
-
-fn app(with_static: bool) -> TestApp {
-    let data = TempDir::new().unwrap();
-    let config = ConfigStore::load_or_init(data.path(), core_config_schema()).unwrap();
-    let state = AppState {
-        config: Arc::new(config),
-    };
-
+async fn app(with_static: bool) -> (TestApp, Option<TempDir>) {
     let web = with_static.then(|| {
         let web = TempDir::new().unwrap();
         std::fs::write(web.path().join("index.html"), INDEX_HTML).unwrap();
@@ -32,39 +15,18 @@ fn app(with_static: bool) -> TestApp {
         std::fs::write(web.path().join("assets/app.js"), "console.log(1)").unwrap();
         web
     });
-    let static_dir: Option<PathBuf> = web.as_ref().map(|w| w.path().to_path_buf());
-
-    TestApp {
-        router: build_router(state, static_dir),
-        _data: data,
-        _web: web,
-    }
-}
-
-async fn get(app: &TestApp, uri: &str) -> (StatusCode, Option<String>, Vec<u8>) {
-    let response = app
-        .router
-        .clone()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .map(|v| v.to_str().unwrap().to_string());
-    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    (status, content_type, body.to_vec())
+    let app = TestApp::with_static_dir(web.as_ref().map(|w| w.path().to_path_buf())).await;
+    (app, web)
 }
 
 #[tokio::test]
 async fn healthz_returns_ok() {
     for with_static in [false, true] {
-        let app = app(with_static);
-        let (status, content_type, body) = get(&app, "/healthz").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(content_type.as_deref(), Some("application/json"));
-        let health: HealthResponse = serde_json::from_slice(&body).unwrap();
+        let (app, _web) = app(with_static).await;
+        let res = app.get("/healthz", None).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert_eq!(res.header(header::CONTENT_TYPE), Some("application/json"));
+        let health: HealthResponse = serde_json::from_slice(&res.body).unwrap();
         assert_eq!(health.status, "ok");
         assert_eq!(health.version, env!("CARGO_PKG_VERSION"));
     }
@@ -73,12 +35,22 @@ async fn healthz_returns_ok() {
 #[tokio::test]
 async fn unknown_api_route_is_json_404_not_spa() {
     for with_static in [false, true] {
-        let app = app(with_static);
-        for uri in ["/api/v1/does-not-exist", "/api", "/api/"] {
-            let (status, content_type, body) = get(&app, uri).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
-            assert_eq!(content_type.as_deref(), Some("application/json"), "{uri}");
-            let err: ApiErrorResponse = serde_json::from_slice(&body).unwrap();
+        let (app, _web) = app(with_static).await;
+        for uri in [
+            "/api/v1/does-not-exist",
+            "/api/v2/x",
+            "/api",
+            "/api/",
+            "/api/v1",
+        ] {
+            let res = app.get(uri, None).await;
+            assert_eq!(res.status, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                res.header(header::CONTENT_TYPE),
+                Some("application/json"),
+                "{uri}"
+            );
+            let err: ApiErrorResponse = serde_json::from_slice(&res.body).unwrap();
             assert_eq!(err.code, "not_found");
         }
     }
@@ -86,22 +58,27 @@ async fn unknown_api_route_is_json_404_not_spa() {
 
 #[tokio::test]
 async fn client_routes_fall_back_to_index_html() {
-    let app = app(true);
+    let (app, _web) = app(true).await;
     for uri in ["/", "/workflows/123", "/finance/invoices"] {
-        let (status, content_type, body) = get(&app, uri).await;
-        assert_eq!(status, StatusCode::OK, "{uri}");
-        assert!(content_type.unwrap().starts_with("text/html"), "{uri}");
-        assert_eq!(body, INDEX_HTML.as_bytes(), "{uri}");
+        let res = app.get(uri, None).await;
+        assert_eq!(res.status, StatusCode::OK, "{uri}");
+        assert!(
+            res.header(header::CONTENT_TYPE)
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert_eq!(res.body, INDEX_HTML.as_bytes(), "{uri}");
     }
-
-    let (status, _, body) = get(&app, "/assets/app.js").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, b"console.log(1)");
+    let res = app.get("/assets/app.js", None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, b"console.log(1)");
 }
 
 #[tokio::test]
 async fn without_static_dir_unknown_paths_are_404() {
-    let app = app(false);
-    let (status, _, _) = get(&app, "/workflows/123").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (app, _web) = app(false).await;
+    assert_eq!(
+        app.get("/workflows/123", None).await.status,
+        StatusCode::NOT_FOUND
+    );
 }

@@ -1,10 +1,12 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
+use caviar_core::auth::PasswordVerifier;
 use caviar_core::config::{ConfigStore, core_config_schema};
 use caviar_core::env::AppEnv;
 use caviar_server::{AppState, CRATE_VERSION, build_router};
+use caviar_storage::db::DB_FILE_NAME;
 use tracing_subscriber::EnvFilter;
 
 const ENV_WEB_DIR: &str = "CAVIAR_WEB_DIR";
@@ -30,7 +32,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(version = CRATE_VERSION, "caviar-server starting");
 
-    let env = AppEnv::from_os_env()?;
+    let mut env = AppEnv::from_os_env()?;
     tracing::debug!(?env, "loaded environment");
 
     let config = ConfigStore::load_or_init(&env.data_folder, core_config_schema())?;
@@ -42,16 +44,27 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => tracing::warn!("no web UI build found; serving the API only"),
     }
 
-    let state = AppState {
-        config: Arc::new(config),
-    };
+    let db_path = env.data_folder.join(DB_FILE_NAME);
+    let db = caviar_storage::connect_sqlite(&db_path).await?;
+    tracing::info!(path = %db_path.display(), "database ready");
+
+    // Hash the password once at boot; the plain text is dropped right after.
+    let password = std::mem::take(&mut env.password);
+    let verifier =
+        tokio::task::spawn_blocking(move || PasswordVerifier::from_plain(&password)).await??;
+
+    let state = AppState::new(config, db, verifier, env.secure_cookies)?;
     let app = build_router(state, static_dir);
 
     let listener = tokio::net::TcpListener::bind(env.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // Connect info provides the client address for login rate limiting.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     tracing::info!("shut down cleanly");
     Ok(())

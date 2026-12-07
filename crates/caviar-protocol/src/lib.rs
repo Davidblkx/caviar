@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod auth;
+pub mod config;
+pub mod proton;
+
 /// Response body of `GET /healthz`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthResponse {

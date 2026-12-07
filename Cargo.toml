@@ -35,7 +35,7 @@ async-imap = { version = "0.12", default-features = false, features = ["runtime-
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.23"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 futures-util = "0.3"
 mail-parser = "1.0"
 portable-pty = "0.9"
@@ -60,3 +60,10 @@ uuid = { version = "1", features = ["v7", "serde", "js"] }
 webpki-roots = "1"
 wiremock = "0.6"
 rr-value = "1.0.0"
+
+# Argon2 is far too slow unoptimised: keep logins and auth tests fast in debug builds.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
