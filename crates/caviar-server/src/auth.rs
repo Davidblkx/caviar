@@ -18,7 +18,8 @@ use caviar_protocol::auth::{
     LoginRequest, TokenScope,
 };
 use caviar_storage::auth::{ApiTokenRecord, AuthRepo, NewApiToken};
-use chrono::{Duration, Utc};
+use caviar_storage::time::now as utc_now;
+use chrono::Duration;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -87,7 +88,7 @@ fn session_cookie(headers: &HeaderMap) -> Option<&str> {
 
 /// Resolves the request's principal. A Bearer token takes precedence over a cookie.
 async fn authenticate(parts: &Parts, state: &AppState) -> Result<AuthPrincipal, ApiError> {
-    let now = Utc::now();
+    let now = utc_now();
     if let Some(token) = bearer_token(&parts.headers) {
         let record = state
             .auth
@@ -245,7 +246,7 @@ async fn login(
     }
     auth.limiter.reset(&ip);
 
-    let now = Utc::now();
+    let now = utc_now();
     auth.repo.purge_expired_sessions(now).await?;
     let (raw, hash) = generate_session_token();
     let user_agent = headers
@@ -340,7 +341,7 @@ async fn create_token(
         ));
     }
 
-    let now = Utc::now();
+    let now = utc_now();
     let (raw, prefix, hash) = generate_api_token();
     let record = state
         .auth
@@ -374,7 +375,7 @@ async fn revoke_token(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = parse_id(&id)?;
-    if state.auth.repo.revoke_api_token(id, Utc::now()).await? {
+    if state.auth.repo.revoke_api_token(id, utc_now()).await? {
         tracing::info!(token_id = %id, "API token revoked");
         Ok(StatusCode::NO_CONTENT)
     } else {

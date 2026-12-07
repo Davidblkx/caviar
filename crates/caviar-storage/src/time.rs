@@ -4,10 +4,16 @@
 //! (`2026-01-02T03:04:05.123456Z`) so lexicographic order equals chronological order and
 //! SQL comparisons like `next_run_at <= ?` work on the text column.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use uuid::Uuid;
 
 use crate::StorageError;
+
+/// Current time at the stored precision (microseconds), so values read back from the
+/// database compare equal to the ones written.
+pub fn now() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(6)
+}
 
 pub fn fmt_ts(ts: DateTime<Utc>) -> String {
     ts.to_rfc3339_opts(SecondsFormat::Micros, true)

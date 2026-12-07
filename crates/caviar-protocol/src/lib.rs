@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod auth;
 pub mod config;
+pub mod files;
 pub mod proton;
 
 /// Response body of `GET /healthz`.

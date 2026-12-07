@@ -278,6 +278,8 @@ version = "1.0.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
+ "caviar-storage",
+ "chrono",
  "rand",
  "rr-value",
  "serde",
@@ -286,6 +288,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -3,9 +3,10 @@
 pub mod auth;
 pub mod config_api;
 pub mod error;
+pub mod files_api;
 pub mod proton_api;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
@@ -14,6 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use caviar_core::auth::{LoginRateLimiter, PasswordVerifier};
 use caviar_core::config::ConfigStore;
+use caviar_core::files::StoredFileService;
+use caviar_core::workspace::WorkspaceManager;
 use caviar_protocol::HealthResponse;
 use caviar_storage::SqlitePool;
 use caviar_storage::auth::AuthRepo;
@@ -34,10 +37,13 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     /// Shared outbound HTTP client (rustls).
     pub http: reqwest::Client,
+    pub files: Arc<StoredFileService>,
+    pub workspaces: Arc<WorkspaceManager>,
 }
 
 impl AppState {
     pub fn new(
+        data_folder: &Path,
         config: ConfigStore,
         db: SqlitePool,
         verifier: PasswordVerifier,
@@ -55,6 +61,8 @@ impl AppState {
                 repo: AuthRepo::new(db.clone()),
                 secure_cookies,
             }),
+            files: Arc::new(StoredFileService::new(data_folder, db.clone())),
+            workspaces: Arc::new(WorkspaceManager::new(data_folder)),
             db,
             http,
         })
@@ -80,7 +88,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     let v1 = Router::new()
         .merge(auth::routes())
         .merge(config_api::routes())
-        .merge(proton_api::routes());
+        .merge(proton_api::routes())
+        .merge(files_api::routes());
     let api = Router::new().nest("/v1", v1).fallback(api_not_found);
 
     let router = Router::new()

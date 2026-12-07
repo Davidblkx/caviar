@@ -53,7 +53,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let verifier =
         tokio::task::spawn_blocking(move || PasswordVerifier::from_plain(&password)).await??;
 
-    let state = AppState::new(config, db, verifier, env.secure_cookies)?;
+    let state = AppState::new(&env.data_folder, config, db, verifier, env.secure_cookies)?;
     let app = build_router(state, static_dir);
 
     let listener = tokio::net::TcpListener::bind(env.bind_addr).await?;

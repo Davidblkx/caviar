@@ -52,7 +52,7 @@ impl TestApp {
         let config = ConfigStore::load_or_init(data.path(), core_config_schema()).unwrap();
         let db = caviar_storage::connect_in_memory().await.unwrap();
         let verifier = PasswordVerifier::from_plain(PASSWORD).unwrap();
-        let state = AppState::new(config, db, verifier, false).unwrap();
+        let state = AppState::new(data.path(), config, db, verifier, false).unwrap();
         Self {
             router: build_router(state.clone(), static_dir),
             state,

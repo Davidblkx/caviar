@@ -3,6 +3,8 @@
 pub mod auth;
 pub mod config;
 pub mod env;
+pub mod files;
+pub mod workspace;
 
 /// Version of this crate, as declared in the workspace manifest.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
