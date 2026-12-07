@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+/* Semantic tokens. Components only use these (through the Tailwind colors below), so a new
+   palette is just another [data-theme] block plus an entry in ThemeContext. */
+
+:root,
+[data-theme="zed-onedark"] {
+  color-scheme: dark;
+  --bg-canvas: #1e222a;
+  --bg-surface: #282c34;
+  --bg-chrome: #21252b;
+  --bg-elevated: #2c313c;
+  --bg-hover: #323842;
+  --border-subtle: #383e4a;
+  --border-strong: #4b5263;
+  --text-primary: #abb2bf;
+  --text-bright: #dcdfe4;
+  --text-muted: #7f848e;
+  --accent-blue: #61afef;
+  --accent-green: #98c379;
+  --accent-amber: #e5c07b;
+  --accent-red: #e06c75;
+  --accent-purple: #c678dd;
+  --accent-cyan: #56b6c2;
+}
+
+[data-theme="one-light"] {
+  color-scheme: light;
+  --bg-canvas: #ffffff;
+  --bg-surface: #fafafa;
+  --bg-chrome: #f0f0f1;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e5e5e6;
+  --border-subtle: #dbdbdc;
+  --border-strong: #c2c2c3;
+  --text-primary: #383a42;
+  --text-bright: #202227;
+  --text-muted: #696c77;
+  --accent-blue: #4078f2;
+  --accent-green: #50a14f;
+  --accent-amber: #c18401;
+  --accent-red: #e45649;
+  --accent-purple: #a626a4;
+  --accent-cyan: #0184bc;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-chrome: var(--bg-chrome);
+  --color-elevated: var(--bg-elevated);
+  --color-hover: var(--bg-hover);
+  --color-subtle: var(--border-subtle);
+  --color-strong: var(--border-strong);
+  --color-primary: var(--text-primary);
+  --color-bright: var(--text-bright);
+  --color-muted: var(--text-muted);
+  --color-accent-blue: var(--accent-blue);
+  --color-accent-green: var(--accent-green);
+  --color-accent-amber: var(--accent-amber);
+  --color-accent-red: var(--accent-red);
+  --color-accent-purple: var(--accent-purple);
+  --color-accent-cyan: var(--accent-cyan);
+  --font-sans:
+    Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono:
+    "JetBrains Mono", "Zed Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 1px;
+}

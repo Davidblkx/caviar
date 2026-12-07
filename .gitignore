@@ -13,3 +13,7 @@ config.toml
 .DS_Store
 .idea/
 .vscode/
+
+# Web frontend
+web/node_modules/
+web/dist/
