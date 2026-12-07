@@ -277,10 +277,12 @@ name = "caviar-core"
 version = "1.0.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "base64 0.23.1",
  "caviar-storage",
  "chrono",
  "rand",
+ "regex",
  "rr-value",
  "serde",
  "serde_json",

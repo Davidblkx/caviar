@@ -3,7 +3,10 @@
 pub mod auth;
 pub mod config;
 pub mod env;
+pub mod expr;
 pub mod files;
+pub mod interpolate;
+pub mod node;
 pub mod workspace;
 
 /// Version of this crate, as declared in the workspace manifest.

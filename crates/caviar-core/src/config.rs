@@ -32,7 +32,7 @@ pub enum ConfigFieldType {
 }
 
 /// Declaration of one configuration setting, used for defaults, validation and the UI.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigFieldSchema {
     /// Tab name in the settings UI.
     pub section: String,
