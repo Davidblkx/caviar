@@ -32,7 +32,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 - [x] [M0.4 — Axum Server Bootstrap, Static SPA Serving & CI Workflow](m0/04-server-bootstrap-and-ci.md)
 
 ### M1 — Storage, Auth & Core Workflow Engine
-- [ ] [M1.1 — SQLite WAL Pool & Complete v1.0 Schema Migrations](m1/01-sqlite-migrations-and-pool.md)
+- [x] [M1.1 — SQLite WAL Pool & Complete v1.0 Schema Migrations](m1/01-sqlite-migrations-and-pool.md)
 - [ ] [M1.2 — Auth (Argon2id Sessions, Scoped API Tokens), Config API & Proton Proxy](m1/02-auth-sessions-tokens-proton-proxy.md)
 - [ ] [M1.3 — Safe WorkspaceManager & Stored Files Service](m1/03-workspace-and-stored-files.md)
 - [ ] [M1.4 — Node Trait, Registry, `RRValue` Interpolation & Expression Engine](m1/04-node-traits-interpolation-expressions.md)

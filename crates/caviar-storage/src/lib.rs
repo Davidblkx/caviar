@@ -1,4 +1,11 @@
 //! Caviar storage layer: SQLite pool, migrations and repositories.
+//!
+//! Queries use runtime `sqlx::query` / `query_as` (never the compile-time checked macros) so
+//! builds never need a `DATABASE_URL` or an offline `.sqlx` cache.
+
+pub mod db;
+
+pub use db::{SqlitePool, StorageError, connect_in_memory, connect_sqlite};
 
 /// Version of this crate, as declared in the workspace manifest.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
