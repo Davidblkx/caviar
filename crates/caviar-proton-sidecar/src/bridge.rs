@@ -6,8 +6,8 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::comms::ProtonAuthRequest;
 use async_trait::async_trait;
-use caviar_protocol::ProtonAuthRequest;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use thiserror::Error;
 use tokio::net::TcpStream;

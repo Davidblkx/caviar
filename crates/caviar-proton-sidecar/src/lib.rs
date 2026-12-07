@@ -3,20 +3,21 @@
 //! over plain internal HTTP without storing IMAP secrets.
 
 pub mod bridge;
+mod comms;
 pub mod imap;
 
 use std::sync::Arc;
 
+use crate::comms::{
+    ApiErrorResponse, HealthResponse, ProtonAuthRequest, ProtonBridgeStatus, ProtonSearchRequest,
+    ProtonSearchResponse,
+};
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use caviar_protocol::{
-    ApiErrorResponse, HealthResponse, ProtonAuthRequest, ProtonBridgeStatus, ProtonSearchRequest,
-    ProtonSearchResponse,
-};
 use serde::Deserialize;
 
 use crate::bridge::{BridgeController, BridgeError};
@@ -247,7 +248,6 @@ mod tests {
     use async_trait::async_trait;
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request};
-    use caviar_protocol::{ProtonAttachmentMeta, ProtonMessageSummary};
     use tokio::sync::Mutex;
     use tower::ServiceExt;
 
@@ -303,14 +303,14 @@ mod tests {
         ) -> Result<ProtonSearchResponse, LocalImapError> {
             Ok(ProtonSearchResponse {
                 uid_validity: Some(11),
-                messages: vec![ProtonMessageSummary {
+                messages: vec![crate::comms::ProtonMessageSummary {
                     uid: 7,
                     message_id: "ev-1@example.com".to_string(),
                     from: "no-reply@ev.example".to_string(),
                     subject: "EV Session".to_string(),
                     date: Some("2026-12-05T19:00:00Z".to_string()),
                     body_text: "Total: 9.39 EUR".to_string(),
-                    attachments: vec![ProtonAttachmentMeta {
+                    attachments: vec![crate::comms::ProtonAttachmentMeta {
                         index: 0,
                         filename: "invoice.pdf".to_string(),
                         content_type: "application/pdf".to_string(),

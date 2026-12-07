@@ -1,4 +1,0 @@
-{$CAVIAR_DOMAIN} {
-    encode zstd gzip
-    reverse_proxy caviar:8080
-}

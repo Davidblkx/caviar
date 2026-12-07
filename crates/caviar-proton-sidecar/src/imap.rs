@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use async_imap::Client;
-use async_trait::async_trait;
-use caviar_protocol::{
+use crate::comms::{
     ProtonAttachmentMeta, ProtonMessageSummary, ProtonSearchRequest, ProtonSearchResponse,
 };
+use async_imap::Client;
+use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::TryStreamExt;
 use mail_parser::MessageParser;

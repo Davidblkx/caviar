@@ -13,7 +13,6 @@ workspace = true
 async-imap.workspace = true
 async-trait.workspace = true
 axum.workspace = true
-caviar-protocol.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 mail-parser.workspace = true

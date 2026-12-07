@@ -1,12 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/caviar-protocol",
-    "crates/caviar-core",
-    "crates/caviar-storage",
-    "crates/caviar-nodes",
-    "crates/caviar-server",
-    "crates/caviar-ui",
+    "crates/trials",
     "crates/caviar-proton-sidecar",
 ]
 
@@ -56,8 +51,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7", "serde", "js"] }
 webpki-roots = "1"
 wiremock = "0.6"
-
-caviar-protocol = { path = "crates/caviar-protocol" }
-caviar-core = { path = "crates/caviar-core" }
-caviar-storage = { path = "crates/caviar-storage" }
-caviar-nodes = { path = "crates/caviar-nodes" }
+rr-value = "1.0.0"

@@ -1,5 +1,5 @@
 [package]
-name = "caviar-protocol"
+name = "trials"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
+rr-value.workspace = true
 uuid.workspace = true
+chrono.workspace = true
