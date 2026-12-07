@@ -1,12 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/trials",
     "crates/caviar-proton-sidecar",
+    "crates/caviar-protocol",
+    "crates/caviar-storage",
+    "crates/caviar-core",
+    "crates/caviar-nodes",
+    "crates/caviar-server",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Davidblkx/caviar"
@@ -19,16 +23,20 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+# Internal crates
+caviar-protocol = { path = "crates/caviar-protocol" }
+caviar-storage = { path = "crates/caviar-storage" }
+caviar-core = { path = "crates/caviar-core" }
+caviar-nodes = { path = "crates/caviar-nodes" }
+
+# External crates
 argon2 = "0.6"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
-bakunin_config = "1.0.1"
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-dioxus = { version = "0.7", features = ["web"] }
 futures-util = "0.3"
-gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
 mail-parser = "1.0"
 portable-pty = "0.9"
 rand = "0.10"
