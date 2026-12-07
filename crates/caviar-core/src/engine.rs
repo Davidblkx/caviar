@@ -1,0 +1,912 @@
+//! Durable job runner.
+//!
+//! Every job lives in SQLite and advances one node per claimed step: the worker claims a
+//! runnable job, runs its current node, and persists the outcome (often together with the
+//! events it emitted, in one transaction) before the next step can be claimed. A crash at
+//! any point therefore loses at most the step in flight, which runs again on restart.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use caviar_protocol::jobs::{HistoryStatus, JobStatus, RetryMode, TriggerKind};
+use caviar_protocol::sse::SseEvent;
+use caviar_storage::jobs::{JobRecord, JobRepo};
+use caviar_storage::workflows::WorkflowRepo;
+use caviar_storage::{SqlitePool, time};
+use chrono::{DateTime, Timelike, Utc};
+use rr_value::RRValue;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, Notify};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::config::ConfigStore;
+use crate::event_bus::{EngineError, EventDispatcher, EventOrigin, new_job};
+use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
+use crate::interpolate::{InterpolationScope, JobMetaRef, StoredNodeResult, resolve_value};
+use crate::node::{
+    EmittedEvent, NodeContext, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH,
+    RetryPolicy,
+};
+use crate::workflow::{
+    WorkflowDefinition, WorkflowNode, WorkflowRecord, parse_cron, validate_workflow,
+};
+
+/// Longest idle wait before the worker looks for due retries/timers again.
+const IDLE_SWEEP: Duration = Duration::from_secs(5);
+const CRON_TICK: Duration = Duration::from_secs(15);
+const WORKSPACE_SWEEP: Duration = Duration::from_secs(3600);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+/// Delay before a step whose result could not be saved runs again.
+const INTERNAL_ERROR_BACKOFF: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
+const DEFAULT_MAX_CONCURRENT_JOBS: usize = 2;
+const KEEP_24H_HOURS: u64 = 24;
+
+/// One node execution, appended to the job's trace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeTraceEntry {
+    pub node_id: String,
+    pub node_key: String,
+    pub attempt: u32,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub duration_ms: u64,
+    /// `next`, `complete`, `wait_user`, `wait_until`, `retry` or `fail`.
+    pub outcome: String,
+    pub branch: Option<String>,
+    pub error: Option<String>,
+}
+
+fn outcome_kind(outcome: &NodeOutcome) -> &'static str {
+    match outcome {
+        NodeOutcome::Next { .. } => "next",
+        NodeOutcome::Complete { .. } => "complete",
+        NodeOutcome::WaitUser { .. } => "wait_user",
+        NodeOutcome::WaitUntil { .. } => "wait_until",
+        NodeOutcome::Retry { .. } => "retry",
+        NodeOutcome::Fail { .. } => "fail",
+    }
+}
+
+type Results = HashMap<String, StoredNodeResult>;
+
+/// What the engine needs from the rest of the application.
+#[derive(Clone)]
+pub struct EngineDeps {
+    pub db: SqlitePool,
+    pub config: Arc<ConfigStore>,
+    pub registry: Arc<NodeRegistry>,
+    pub events: Arc<EventCatalog>,
+    pub services: Arc<NodeServices>,
+    pub sse: crate::sse::SseHub,
+}
+
+pub struct Engine {
+    jobs: JobRepo,
+    workflows: WorkflowRepo,
+    config: Arc<ConfigStore>,
+    registry: Arc<NodeRegistry>,
+    events: Arc<EventCatalog>,
+    services: Arc<NodeServices>,
+    sse: crate::sse::SseHub,
+    notify: Arc<Notify>,
+    dispatcher: EventDispatcher,
+    /// Cron minute each workflow last fired in.
+    cron_last_fired: Mutex<HashMap<Uuid, DateTime<Utc>>>,
+}
+
+/// Running engine tasks; [`shutdown`](Self::shutdown) stops them gracefully.
+pub struct EngineHandle {
+    cancel: CancellationToken,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl EngineHandle {
+    /// Stops claiming new work and waits (up to 15 s) for steps in flight to finish.
+    pub async fn shutdown(self) {
+        self.cancel.cancel();
+        for task in self.tasks {
+            if let Err(e) = task.await
+                && e.is_panic()
+            {
+                tracing::error!(error = %e, "engine task panicked");
+            }
+        }
+    }
+}
+
+impl Engine {
+    pub fn new(deps: EngineDeps) -> Self {
+        let notify = Arc::new(Notify::new());
+        Self {
+            jobs: JobRepo::new(deps.db.clone()),
+            workflows: WorkflowRepo::new(deps.db),
+            dispatcher: EventDispatcher::new(deps.config.clone(), notify.clone()),
+            config: deps.config,
+            registry: deps.registry,
+            events: deps.events,
+            services: deps.services,
+            sse: deps.sse,
+            notify,
+            cron_last_fired: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn dispatcher(&self) -> &EventDispatcher {
+        &self.dispatcher
+    }
+
+    pub fn sse(&self) -> &crate::sse::SseHub {
+        &self.sse
+    }
+
+    pub fn jobs(&self) -> &JobRepo {
+        &self.jobs
+    }
+
+    fn pool(&self) -> &SqlitePool {
+        self.jobs.pool()
+    }
+
+    /// Crash recovery: steps interrupted by a previous process run again.
+    pub async fn recover(&self) -> Result<u64, EngineError> {
+        let reset = self.jobs.reset_running_to_ready().await?;
+        if reset > 0 {
+            tracing::warn!(count = reset, "re-queued jobs interrupted by a restart");
+        }
+        Ok(reset)
+    }
+
+    /// Recovers, then starts the worker loop, cron scheduler and workspace sweeper.
+    pub async fn start(self: &Arc<Self>) -> Result<EngineHandle, EngineError> {
+        self.recover().await?;
+        let cancel = CancellationToken::new();
+        let tasks = vec![
+            tokio::spawn(self.clone().worker_loop(cancel.clone())),
+            tokio::spawn(self.clone().cron_loop(cancel.clone())),
+            tokio::spawn(self.clone().sweep_loop(cancel.clone())),
+        ];
+        Ok(EngineHandle { cancel, tasks })
+    }
+
+    // ------------------------------------------------------------------ triggers
+
+    async fn load_workflow(&self, id: Uuid) -> Result<WorkflowRecord, EngineError> {
+        let row = self
+            .workflows
+            .get(id)
+            .await?
+            .ok_or(EngineError::WorkflowNotFound(id))?;
+        Ok(WorkflowRecord::from_row(row)?)
+    }
+
+    /// Starts a root job (manual or cron) for a workflow that passes validation.
+    pub async fn start_job(
+        &self,
+        workflow: &WorkflowRecord,
+        trigger_kind: TriggerKind,
+        trigger_source: String,
+        input: &RRValue,
+    ) -> Result<Uuid, EngineError> {
+        let entry = validate_workflow(
+            &workflow.definition,
+            workflow.cron.as_deref(),
+            &workflow.subscribed_events,
+            &self.registry,
+            &self.events,
+        )
+        .map_err(EngineError::InvalidWorkflow)?;
+        let job = new_job(
+            workflow,
+            entry,
+            trigger_kind,
+            trigger_source,
+            None,
+            0,
+            input,
+        )?;
+        self.jobs.insert(&job).await?;
+        self.sse.send(SseEvent::JobUpdated {
+            job_id: job.id,
+            workflow_id: workflow.id,
+            status: JobStatus::Ready,
+        });
+        self.dispatcher.notify_worker();
+        Ok(job.id)
+    }
+
+    /// Runs a workflow now with `input` as `$input`.
+    pub async fn trigger_manual(
+        &self,
+        workflow_id: Uuid,
+        input: &RRValue,
+    ) -> Result<Uuid, EngineError> {
+        let workflow = self.load_workflow(workflow_id).await?;
+        self.start_job(&workflow, TriggerKind::Manual, "manual".into(), input)
+            .await
+    }
+
+    /// Hands a person's response to a job waiting for one.
+    pub async fn resume(&self, job_id: Uuid, payload: &RRValue) -> Result<(), EngineError> {
+        let payload_json = serde_json::to_string(payload)?;
+        if !self.jobs.resume_waiting_user(job_id, &payload_json).await? {
+            return Err(match self.jobs.get(job_id).await? {
+                None => EngineError::JobNotFound(job_id),
+                Some(job) => EngineError::InvalidState(format!(
+                    "job is {}, not waiting for a response",
+                    job.status
+                )),
+            });
+        }
+        self.after_change(job_id, JobStatus::Ready).await;
+        Ok(())
+    }
+
+    /// Retries a job from the dead-letter queue.
+    pub async fn retry_failed(&self, job_id: Uuid, mode: RetryMode) -> Result<(), EngineError> {
+        let job = self
+            .jobs
+            .get(job_id)
+            .await?
+            .ok_or(EngineError::JobNotFound(job_id))?;
+        if job.status != JobStatus::Failed {
+            return Err(EngineError::InvalidState(format!(
+                "only failed jobs can be retried (job is {})",
+                job.status
+            )));
+        }
+        let changed = match mode {
+            RetryMode::Step => self.jobs.retry_failed_step(job_id).await?,
+            RetryMode::Latest => {
+                let workflow = self.load_workflow(job.workflow_id).await?;
+                let entry = validate_workflow(
+                    &workflow.definition,
+                    workflow.cron.as_deref(),
+                    &workflow.subscribed_events,
+                    &self.registry,
+                    &self.events,
+                )
+                .map_err(EngineError::InvalidWorkflow)?;
+                let snapshot = serde_json::to_string(&workflow.definition)?;
+                self.jobs
+                    .restart_failed_on_latest(job_id, &workflow.name, &snapshot, &entry)
+                    .await?
+            }
+        };
+        if !changed {
+            return Err(EngineError::InvalidState("job is no longer failed".into()));
+        }
+        self.after_change(job_id, JobStatus::Ready).await;
+        Ok(())
+    }
+
+    async fn after_change(&self, job_id: Uuid, status: JobStatus) {
+        if let Ok(Some(job)) = self.jobs.get(job_id).await {
+            self.sse.send(SseEvent::JobUpdated {
+                job_id,
+                workflow_id: job.workflow_id,
+                status,
+            });
+        }
+        self.dispatcher.notify_worker();
+    }
+
+    // ------------------------------------------------------------------ execution
+
+    /// Claims and runs one step if a job is runnable at `now`. Returns whether one ran.
+    pub async fn tick_at(&self, now: DateTime<Utc>) -> Result<bool, EngineError> {
+        match self.jobs.claim_next_ready(now).await? {
+            Some(job) => {
+                self.run_claimed(job).await;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Runs steps until nothing is runnable right now (tests and tooling).
+    pub async fn run_until_idle(&self) -> Result<usize, EngineError> {
+        let mut steps = 0;
+        while self.tick_at(time::now()).await? {
+            steps += 1;
+        }
+        Ok(steps)
+    }
+
+    /// Runs a claimed step. If its result cannot be saved, the step is rescheduled.
+    async fn run_claimed(&self, job: JobRecord) {
+        let (id, attempt, trace) = (job.id, job.attempt, job.trace_json.clone());
+        if let Err(e) = self.execute_single_step(job).await {
+            tracing::error!(job_id = %id, error = %e, "could not save job step; rescheduling");
+            let retry_at = time::now() + INTERNAL_ERROR_BACKOFF;
+            if let Err(e2) = self
+                .jobs
+                .set_waiting_retry(
+                    id,
+                    attempt,
+                    retry_at,
+                    &format!("internal error: {e}"),
+                    &trace,
+                )
+                .await
+            {
+                tracing::error!(job_id = %id, error = %e2, "could not reschedule job; it runs again after a restart");
+            }
+        }
+    }
+
+    async fn execute_single_step(&self, job: JobRecord) -> Result<(), EngineError> {
+        let mut trace: Vec<NodeTraceEntry> = serde_json::from_str(&job.trace_json)?;
+        let mut results: Results = serde_json::from_str(&job.results_json)?;
+        let definition: WorkflowDefinition = match serde_json::from_str(&job.workflow_snapshot_json)
+        {
+            Ok(d) => d,
+            Err(e) => {
+                let error = format!("workflow snapshot cannot be read: {e}");
+                return self.fail_job(&job, &trace, &error).await;
+            }
+        };
+        let Some(step) = definition.nodes.get(&job.current_node_id) else {
+            let error = format!("node `{}` is not in the workflow", job.current_node_id);
+            return self.fail_job(&job, &trace, &error).await;
+        };
+
+        // A timer on an unconnected branch parks the job on the node that already ran:
+        // waking up just finishes the job.
+        if let Some(done) = results.get(&step.id) {
+            let value = done.value.clone();
+            return self.complete(&job, value, Vec::new(), &trace).await;
+        }
+
+        let started_at = time::now();
+        let node = self.registry.get(&step.node_key);
+        let outcome = match &node {
+            None => NodeOutcome::fail(format!("unknown node type `{}`", step.node_key)),
+            Some(node) => match self.resolve_input(&job, step, &trace, &results) {
+                Err(e) => NodeOutcome::fail(format!("could not resolve input: {e}")),
+                Ok(input) => {
+                    let ctx = self.node_context(&job)?;
+                    let node = node.clone();
+                    // A panicking node fails its step instead of the worker.
+                    match tokio::spawn(async move { node.run(&ctx, input).await }).await {
+                        Ok(outcome) => outcome,
+                        Err(e) => NodeOutcome::fail(format!("node crashed: {e}")),
+                    }
+                }
+            },
+        };
+        let finished_at = time::now();
+
+        trace.push(NodeTraceEntry {
+            node_id: step.id.clone(),
+            node_key: step.node_key.clone(),
+            attempt: job.attempt,
+            started_at,
+            finished_at,
+            duration_ms: u64::try_from((finished_at - started_at).num_milliseconds()).unwrap_or(0),
+            outcome: outcome_kind(&outcome).into(),
+            branch: match &outcome {
+                NodeOutcome::Next { branch, .. } | NodeOutcome::WaitUntil { branch, .. } => {
+                    Some(branch.clone())
+                }
+                _ => None,
+            },
+            error: match &outcome {
+                NodeOutcome::Retry { reason, .. } | NodeOutcome::Fail { reason } => {
+                    Some(reason.clone())
+                }
+                _ => None,
+            },
+        });
+        self.sse.send(SseEvent::JobStep {
+            job_id: job.id,
+            workflow_id: job.workflow_id,
+            node_id: step.id.clone(),
+            outcome: outcome_kind(&outcome).into(),
+            branch: trace.last().and_then(|t| t.branch.clone()),
+        });
+
+        match outcome {
+            NodeOutcome::Next {
+                branch,
+                value,
+                events,
+            } => {
+                let target = step.branches.get(&branch).cloned();
+                results.insert(
+                    step.id.clone(),
+                    StoredNodeResult {
+                        branch,
+                        value: value.clone(),
+                    },
+                );
+                match target {
+                    Some(next) => self.advance(&job, &next, &results, &trace, &events).await,
+                    None => self.complete(&job, value, events, &trace).await,
+                }
+            }
+            NodeOutcome::Complete { value, events } => {
+                self.complete(&job, value, events, &trace).await
+            }
+            NodeOutcome::WaitUser { prompt } => {
+                let event = EmittedEvent::new(
+                    EVENT_JOB_WAITING_USER,
+                    self.job_event_data(
+                        &job,
+                        &step.id,
+                        [
+                            ("title", RRValue::from(prompt.title.as_str())),
+                            ("message", RRValue::from(prompt.message.as_str())),
+                        ],
+                    ),
+                );
+                let mut tx = self.pool().begin().await?;
+                JobRepo::set_waiting_user_in_tx(
+                    &mut tx,
+                    job.id,
+                    &serde_json::to_string(&prompt)?,
+                    &serde_json::to_string(&trace)?,
+                )
+                .await?;
+                self.dispatcher
+                    .dispatch_in_tx(&mut tx, &[event], Some(origin(&job)))
+                    .await?;
+                tx.commit().await?;
+                self.dispatcher.notify_worker();
+                self.sse.send(SseEvent::JobWaitingUser {
+                    job_id: job.id,
+                    workflow_id: job.workflow_id,
+                    node_id: step.id.clone(),
+                    title: prompt.title,
+                });
+                Ok(())
+            }
+            NodeOutcome::WaitUntil {
+                wake_at,
+                branch,
+                value,
+            } => {
+                // Unconnected: stay on this node, whose stored result completes the job.
+                let next = step
+                    .branches
+                    .get(&branch)
+                    .cloned()
+                    .unwrap_or_else(|| step.id.clone());
+                results.insert(step.id.clone(), StoredNodeResult { branch, value });
+                self.jobs
+                    .set_waiting_time(
+                        job.id,
+                        wake_at,
+                        &next,
+                        &serde_json::to_string(&results)?,
+                        &serde_json::to_string(&trace)?,
+                    )
+                    .await?;
+                self.sse_status(&job, JobStatus::WaitingTime);
+                Ok(())
+            }
+            NodeOutcome::Retry { reason, after } => {
+                let policy = step
+                    .retry_override
+                    .clone()
+                    .or_else(|| node.as_ref().map(|n| n.default_retry_policy()))
+                    .unwrap_or_else(RetryPolicy::none);
+                let next_attempt = job.attempt + 1;
+                if next_attempt <= policy.max_attempts {
+                    let delay = after.unwrap_or_else(|| policy.delay_for_attempt(next_attempt));
+                    let at = time::now()
+                        + chrono::TimeDelta::from_std(delay).unwrap_or(chrono::TimeDelta::MAX);
+                    tracing::info!(job_id = %job.id, node = %step.id, attempt = next_attempt, %reason, "step will be retried");
+                    self.jobs
+                        .set_waiting_retry(
+                            job.id,
+                            next_attempt,
+                            at,
+                            &reason,
+                            &serde_json::to_string(&trace)?,
+                        )
+                        .await?;
+                    self.sse_status(&job, JobStatus::WaitingRetry);
+                    self.dispatcher.notify_worker();
+                    Ok(())
+                } else {
+                    let reason = if policy.max_attempts == 0 {
+                        reason
+                    } else {
+                        format!("{reason} (gave up after {} retries)", policy.max_attempts)
+                    };
+                    self.fail_step(&job, step, results, &trace, &reason).await
+                }
+            }
+            NodeOutcome::Fail { reason } => {
+                self.fail_step(&job, step, results, &trace, &reason).await
+            }
+        }
+    }
+
+    fn resolve_input(
+        &self,
+        job: &JobRecord,
+        step: &WorkflowNode,
+        trace: &[NodeTraceEntry],
+        results: &Results,
+    ) -> Result<RRValue, Box<dyn std::error::Error + Send + Sync>> {
+        let job_input: RRValue = serde_json::from_str(&job.input_json)?;
+        // `$prev` is the output of the most recent other node that produced a result.
+        let prev_output = trace
+            .iter()
+            .rev()
+            .filter(|t| t.node_id != step.id)
+            .find_map(|t| results.get(&t.node_id))
+            .map(|r| &r.value);
+        let scope = InterpolationScope {
+            prev_output,
+            job_input: &job_input,
+            job_meta: JobMetaRef {
+                id: job.id,
+                workflow_id: job.workflow_id,
+                correlation_id: job.correlation_id,
+            },
+            node_results: results,
+        };
+        Ok(resolve_value(&step.input, &scope)?)
+    }
+
+    fn node_context(&self, job: &JobRecord) -> Result<NodeContext, EngineError> {
+        Ok(NodeContext {
+            job_id: job.id,
+            workflow_id: job.workflow_id,
+            correlation_id: job.correlation_id,
+            event_depth: job.event_depth,
+            node_id: job.current_node_id.clone(),
+            attempt: job.attempt,
+            workspace: self.services.workspaces.open_job(job.id),
+            config: self.config.clone(),
+            services: self.services.clone(),
+            resume_payload: job
+                .resume_payload_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+        })
+    }
+
+    fn job_event_data<const N: usize>(
+        &self,
+        job: &JobRecord,
+        node_id: &str,
+        extra: [(&str, RRValue); N],
+    ) -> RRValue {
+        let mut data = RRValue::empty_map();
+        let fields = [
+            ("job_id", RRValue::from(job.id.to_string())),
+            ("workflow_id", RRValue::from(job.workflow_id.to_string())),
+            ("workflow_name", RRValue::from(job.workflow_name.as_str())),
+            ("node_id", RRValue::from(node_id)),
+        ];
+        for (key, value) in fields.into_iter().chain(extra) {
+            // Keys are plain identifiers, so setting them cannot fail.
+            let _ = data.set_path(key, value);
+        }
+        data
+    }
+
+    fn sse_status(&self, job: &JobRecord, status: JobStatus) {
+        self.sse.send(SseEvent::JobUpdated {
+            job_id: job.id,
+            workflow_id: job.workflow_id,
+            status,
+        });
+    }
+
+    /// Moves to `next` and dispatches the step's events, atomically.
+    async fn advance(
+        &self,
+        job: &JobRecord,
+        next: &str,
+        results: &Results,
+        trace: &[NodeTraceEntry],
+        events: &[EmittedEvent],
+    ) -> Result<(), EngineError> {
+        let mut tx = self.pool().begin().await?;
+        self.dispatcher
+            .dispatch_in_tx(&mut tx, events, Some(origin(job)))
+            .await?;
+        JobRepo::update_step_in_tx(
+            &mut tx,
+            job.id,
+            next,
+            &serde_json::to_string(results)?,
+            &serde_json::to_string(trace)?,
+        )
+        .await?;
+        tx.commit().await?;
+        self.dispatcher.notify_worker();
+        self.sse_status(job, JobStatus::Ready);
+        Ok(())
+    }
+
+    /// Archives the job as completed with `value` and dispatches its events, atomically.
+    async fn complete(
+        &self,
+        job: &JobRecord,
+        value: RRValue,
+        events: Vec<EmittedEvent>,
+        trace: &[NodeTraceEntry],
+    ) -> Result<(), EngineError> {
+        let mut tx = self.pool().begin().await?;
+        self.dispatcher
+            .dispatch_in_tx(&mut tx, &events, Some(origin(job)))
+            .await?;
+        JobRepo::archive_to_history_in_tx(
+            &mut tx,
+            job.id,
+            HistoryStatus::Completed,
+            &serde_json::to_string(&value)?,
+            &serde_json::to_string(trace)?,
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        self.dispatcher.notify_worker();
+        self.sse.send(SseEvent::JobArchived {
+            job_id: job.id,
+            workflow_id: job.workflow_id,
+            status: HistoryStatus::Completed,
+        });
+        self.apply_retention(job.id).await;
+        Ok(())
+    }
+
+    /// A step failed for good: follow `on_error` if wired, otherwise fail the job.
+    async fn fail_step(
+        &self,
+        job: &JobRecord,
+        step: &WorkflowNode,
+        mut results: Results,
+        trace: &[NodeTraceEntry],
+        reason: &str,
+    ) -> Result<(), EngineError> {
+        if let Some(target) = step.branches.get(ON_ERROR_BRANCH) {
+            let mut value = RRValue::empty_map();
+            let _ = value.set_path("error", reason);
+            let _ = value.set_path("node_id", step.id.as_str());
+            let _ = value.set_path("attempts", i64::from(job.attempt));
+            results.insert(
+                step.id.clone(),
+                StoredNodeResult {
+                    branch: ON_ERROR_BRANCH.into(),
+                    value,
+                },
+            );
+            tracing::info!(job_id = %job.id, node = %step.id, %reason, "step failed; following on_error");
+            return self.advance(job, target, &results, trace, &[]).await;
+        }
+        self.fail_job(job, trace, reason).await
+    }
+
+    /// Moves the job to the dead-letter queue (workspace kept for inspection) and emits
+    /// `system.job.failed`, atomically.
+    async fn fail_job(
+        &self,
+        job: &JobRecord,
+        trace: &[NodeTraceEntry],
+        reason: &str,
+    ) -> Result<(), EngineError> {
+        tracing::warn!(job_id = %job.id, workflow = %job.workflow_name, node = %job.current_node_id, %reason, "job failed");
+        let event = EmittedEvent::new(
+            EVENT_JOB_FAILED,
+            self.job_event_data(
+                job,
+                &job.current_node_id,
+                [("error", RRValue::from(reason))],
+            ),
+        );
+        let mut tx = self.pool().begin().await?;
+        JobRepo::set_failed_in_tx(&mut tx, job.id, reason, &serde_json::to_string(trace)?).await?;
+        self.dispatcher
+            .dispatch_in_tx(&mut tx, &[event], Some(origin(job)))
+            .await?;
+        tx.commit().await?;
+        self.dispatcher.notify_worker();
+        self.sse_status(job, JobStatus::Failed);
+        Ok(())
+    }
+
+    async fn retention(&self) -> String {
+        self.config
+            .get_string("engine.workspace_retention")
+            .await
+            .unwrap_or_else(|| "delete_on_success".into())
+    }
+
+    async fn apply_retention(&self, job_id: Uuid) {
+        if self.retention().await == "delete_on_success"
+            && let Err(e) = self
+                .services
+                .workspaces
+                .open_job(job_id)
+                .delete_workspace()
+                .await
+        {
+            tracing::warn!(%job_id, error = %e, "could not delete job workspace");
+        }
+    }
+
+    /// With `keep_24h` retention, removes workspaces of finished jobs older than 24 h.
+    pub async fn sweep_workspaces(&self) -> Result<usize, EngineError> {
+        if self.retention().await != "keep_24h" {
+            return Ok(0);
+        }
+        let active: HashSet<Uuid> = self.jobs.list_ids().await?.into_iter().collect();
+        self.services
+            .workspaces
+            .cleanup_expired(KEEP_24H_HOURS, &active)
+            .await
+            .map_err(|e| EngineError::InvalidState(format!("workspace sweep failed: {e}")))
+    }
+
+    // ------------------------------------------------------------------ cron
+
+    /// Starts a job for every active cron workflow due in `now`'s minute (in the configured
+    /// `general.timezone`), at most once per workflow per minute. Returns the new job ids.
+    pub async fn cron_tick(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, EngineError> {
+        let minute = now
+            .with_second(0)
+            .and_then(|t| t.with_nanosecond(0))
+            .unwrap_or(now);
+        let tz_name = self.config.get_string("general.timezone").await;
+        let tz: chrono_tz::Tz = match tz_name.as_deref().map(str::parse) {
+            Some(Ok(tz)) => tz,
+            Some(Err(_)) => {
+                tracing::warn!(timezone = ?tz_name, "unknown timezone; cron uses UTC");
+                chrono_tz::UTC
+            }
+            None => chrono_tz::UTC,
+        };
+        let local = minute.with_timezone(&tz);
+
+        let mut started = Vec::new();
+        let mut last_fired = self.cron_last_fired.lock().await;
+        for row in self.workflows.list_active_with_cron().await? {
+            let Some(expr) = row.cron.clone() else {
+                continue;
+            };
+            if last_fired.get(&row.id) == Some(&minute) {
+                continue;
+            }
+            let cron = match parse_cron(&expr) {
+                Ok(cron) => cron,
+                Err(e) => {
+                    tracing::warn!(workflow_id = %row.id, cron = %expr, error = %e, "invalid cron");
+                    continue;
+                }
+            };
+            if !cron.is_time_matching(&local).unwrap_or(false) {
+                continue;
+            }
+            last_fired.insert(row.id, minute);
+            let workflow_id = row.id;
+            let record = WorkflowRecord::from_row(row)?;
+            let mut input = RRValue::empty_map();
+            let _ = input.set_path("scheduled_at", local.to_rfc3339());
+            match self
+                .start_job(&record, TriggerKind::Cron, expr, &input)
+                .await
+            {
+                Ok(id) => started.push(id),
+                Err(e) => tracing::error!(%workflow_id, error = %e, "cron could not start job"),
+            }
+        }
+        Ok(started)
+    }
+
+    // ------------------------------------------------------------------ loops
+
+    async fn max_concurrent(&self) -> usize {
+        self.config
+            .get_i64("engine.max_concurrent_jobs")
+            .await
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_JOBS)
+    }
+
+    async fn idle_wait(&self) -> Duration {
+        match self.jobs.next_due_at().await {
+            Ok(Some(due)) => (due - time::now())
+                .to_std()
+                .unwrap_or(Duration::ZERO)
+                .clamp(Duration::from_millis(10), IDLE_SWEEP),
+            _ => IDLE_SWEEP,
+        }
+    }
+
+    async fn worker_loop(self: Arc<Self>, cancel: CancellationToken) {
+        let mut running: JoinSet<()> = JoinSet::new();
+        loop {
+            while let Some(done) = running.try_join_next() {
+                if let Err(e) = done {
+                    tracing::error!(error = %e, "job step task failed");
+                }
+            }
+            // Read on every pass so a config change applies immediately.
+            if running.len() >= self.max_concurrent().await {
+                tokio::select! {
+                    _ = running.join_next() => {}
+                    _ = cancel.cancelled() => break,
+                }
+                continue;
+            }
+            match self.jobs.claim_next_ready(time::now()).await {
+                Ok(Some(job)) => {
+                    let engine = self.clone();
+                    running.spawn(async move { engine.run_claimed(job).await });
+                }
+                Ok(None) => {
+                    let wait = self.idle_wait().await;
+                    tokio::select! {
+                        _ = self.notify.notified() => {}
+                        _ = tokio::time::sleep(wait) => {}
+                        Some(_) = running.join_next(), if !running.is_empty() => {}
+                        _ = cancel.cancelled() => break,
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "could not claim a job");
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = cancel.cancelled() => break,
+                    }
+                }
+            }
+        }
+        if !running.is_empty() {
+            tracing::info!(
+                in_flight = running.len(),
+                "waiting for running steps to finish"
+            );
+            let drain = async { while running.join_next().await.is_some() {} };
+            if tokio::time::timeout(SHUTDOWN_GRACE, drain).await.is_err() {
+                tracing::warn!("steps still running after the grace period; they rerun on restart");
+                running.abort_all();
+            }
+        }
+    }
+
+    async fn cron_loop(self: Arc<Self>, cancel: CancellationToken) {
+        loop {
+            if let Err(e) = self.cron_tick(time::now()).await {
+                tracing::error!(error = %e, "cron tick failed");
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(CRON_TICK) => {}
+                _ = cancel.cancelled() => break,
+            }
+        }
+    }
+
+    async fn sweep_loop(self: Arc<Self>, cancel: CancellationToken) {
+        loop {
+            match self.sweep_workspaces().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "removed expired job workspaces"),
+                Err(e) => tracing::warn!(error = %e, "workspace sweep failed"),
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(WORKSPACE_SWEEP) => {}
+                _ = cancel.cancelled() => break,
+            }
+        }
+    }
+}
+
+fn origin(job: &JobRecord) -> EventOrigin {
+    EventOrigin {
+        correlation_id: job.correlation_id,
+        event_depth: job.event_depth,
+        source_workflow_id: Some(job.workflow_id),
+    }
+}

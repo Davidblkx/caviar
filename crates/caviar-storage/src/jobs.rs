@@ -1,0 +1,793 @@
+//! `jobs` (live work queue) and `job_history` (finished jobs).
+//!
+//! Functions ending in `_in_tx` take a connection so the caller can commit a job change
+//! together with events it dispatched (and, later, domain mutations) atomically.
+
+use caviar_protocol::jobs::{HistoryStatus, JobStatus, TriggerKind};
+use chrono::{DateTime, Utc};
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Row, SqliteConnection};
+use uuid::Uuid;
+
+use crate::time::{fmt_ts, now, parse_opt_ts, parse_ts, parse_uuid};
+use crate::{SqlitePool, StorageError};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewJob {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub workflow_snapshot_json: String,
+    pub trigger_kind: TriggerKind,
+    pub trigger_source: String,
+    pub correlation_id: Uuid,
+    pub event_depth: u32,
+    pub entry_node_id: String,
+    pub input_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobRecord {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub workflow_snapshot_json: String,
+    pub trigger_kind: TriggerKind,
+    pub trigger_source: String,
+    pub correlation_id: Uuid,
+    pub event_depth: u32,
+    pub status: JobStatus,
+    pub current_node_id: String,
+    pub attempt: u32,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub input_json: String,
+    pub results_json: String,
+    pub trace_json: String,
+    pub waiting_prompt_json: Option<String>,
+    pub resume_payload_json: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryRecord {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub trigger_kind: TriggerKind,
+    pub trigger_source: String,
+    pub correlation_id: Uuid,
+    pub status: HistoryStatus,
+    pub input_json: String,
+    pub output_json: String,
+    pub trace_json: String,
+    pub last_error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JobFilter {
+    pub status: Option<JobStatus>,
+    pub workflow_id: Option<Uuid>,
+    pub limit: Option<u32>,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HistoryFilter {
+    pub status: Option<HistoryStatus>,
+    pub workflow_id: Option<Uuid>,
+    pub limit: Option<u32>,
+    pub offset: u32,
+}
+
+const DEFAULT_PAGE: u32 = 50;
+const MAX_PAGE: u32 = 500;
+
+const JOB_COLUMNS: &str = "id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind, \
+    trigger_source, correlation_id, event_depth, status, current_node_id, attempt, next_run_at, \
+    input_json, results_json, trace_json, waiting_prompt_json, resume_payload_json, last_error, \
+    created_at, updated_at";
+
+const HISTORY_COLUMNS: &str = "id, workflow_id, workflow_name, trigger_kind, trigger_source, \
+    correlation_id, status, input_json, output_json, trace_json, last_error, started_at, finished_at";
+
+fn parse_enum<T: std::str::FromStr<Err = String>>(
+    column: &'static str,
+    value: &str,
+) -> Result<T, StorageError> {
+    value.parse().map_err(|e| StorageError::corrupt(column, e))
+}
+
+fn non_negative(column: &'static str, value: i64) -> Result<u32, StorageError> {
+    u32::try_from(value).map_err(|e| StorageError::corrupt(column, e))
+}
+
+fn job_from_row(row: &SqliteRow) -> Result<JobRecord, StorageError> {
+    Ok(JobRecord {
+        id: parse_uuid("jobs.id", row.try_get("id")?)?,
+        workflow_id: parse_uuid("jobs.workflow_id", row.try_get("workflow_id")?)?,
+        workflow_name: row.try_get("workflow_name")?,
+        workflow_snapshot_json: row.try_get("workflow_snapshot_json")?,
+        trigger_kind: parse_enum("jobs.trigger_kind", row.try_get("trigger_kind")?)?,
+        trigger_source: row.try_get("trigger_source")?,
+        correlation_id: parse_uuid("jobs.correlation_id", row.try_get("correlation_id")?)?,
+        event_depth: non_negative("jobs.event_depth", row.try_get("event_depth")?)?,
+        status: parse_enum("jobs.status", row.try_get("status")?)?,
+        current_node_id: row.try_get("current_node_id")?,
+        attempt: non_negative("jobs.attempt", row.try_get("attempt")?)?,
+        next_run_at: parse_opt_ts("jobs.next_run_at", row.try_get("next_run_at")?)?,
+        input_json: row.try_get("input_json")?,
+        results_json: row.try_get("results_json")?,
+        trace_json: row.try_get("trace_json")?,
+        waiting_prompt_json: row.try_get("waiting_prompt_json")?,
+        resume_payload_json: row.try_get("resume_payload_json")?,
+        last_error: row.try_get("last_error")?,
+        created_at: parse_ts("jobs.created_at", row.try_get("created_at")?)?,
+        updated_at: parse_ts("jobs.updated_at", row.try_get("updated_at")?)?,
+    })
+}
+
+fn history_from_row(row: &SqliteRow) -> Result<HistoryRecord, StorageError> {
+    Ok(HistoryRecord {
+        id: parse_uuid("job_history.id", row.try_get("id")?)?,
+        workflow_id: parse_uuid("job_history.workflow_id", row.try_get("workflow_id")?)?,
+        workflow_name: row.try_get("workflow_name")?,
+        trigger_kind: parse_enum("job_history.trigger_kind", row.try_get("trigger_kind")?)?,
+        trigger_source: row.try_get("trigger_source")?,
+        correlation_id: parse_uuid("job_history.correlation_id", row.try_get("correlation_id")?)?,
+        status: parse_enum("job_history.status", row.try_get("status")?)?,
+        input_json: row.try_get("input_json")?,
+        output_json: row.try_get("output_json")?,
+        trace_json: row.try_get("trace_json")?,
+        last_error: row.try_get("last_error")?,
+        started_at: parse_ts("job_history.started_at", row.try_get("started_at")?)?,
+        finished_at: parse_ts("job_history.finished_at", row.try_get("finished_at")?)?,
+    })
+}
+
+fn page(limit: Option<u32>) -> i64 {
+    i64::from(limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE))
+}
+
+#[derive(Debug, Clone)]
+pub struct JobRepo {
+    pool: SqlitePool,
+}
+
+impl JobRepo {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    // ----- inside a caller's transaction -----
+
+    /// Inserts a `ready` job starting at its entry node.
+    pub async fn insert_in_tx(
+        conn: &mut SqliteConnection,
+        job: &NewJob,
+    ) -> Result<(), StorageError> {
+        let ts = fmt_ts(now());
+        sqlx::query(
+            "INSERT INTO jobs (id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind,
+                               trigger_source, correlation_id, event_depth, status, current_node_id,
+                               attempt, input_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?)",
+        )
+        .bind(job.id.to_string())
+        .bind(job.workflow_id.to_string())
+        .bind(&job.workflow_name)
+        .bind(&job.workflow_snapshot_json)
+        .bind(job.trigger_kind.as_str())
+        .bind(&job.trigger_source)
+        .bind(job.correlation_id.to_string())
+        .bind(i64::from(job.event_depth))
+        .bind(&job.entry_node_id)
+        .bind(&job.input_json)
+        .bind(&ts)
+        .bind(&ts)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether `workflow_id` already has a job (live or archived) under `correlation_id`.
+    pub async fn has_run_in_correlation(
+        conn: &mut SqliteConnection,
+        correlation_id: Uuid,
+        workflow_id: Uuid,
+    ) -> Result<bool, StorageError> {
+        let (corr, wf) = (correlation_id.to_string(), workflow_id.to_string());
+        let found: i64 = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE correlation_id = ?1 AND workflow_id = ?2)
+                 OR EXISTS (SELECT 1 FROM job_history WHERE correlation_id = ?1 AND workflow_id = ?2)",
+        )
+        .bind(corr)
+        .bind(wf)
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(found != 0)
+    }
+
+    /// Moves a running job to `next_node_id` as a fresh `ready` step. Clears any retry,
+    /// prompt and resume state.
+    pub async fn update_step_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        next_node_id: &str,
+        results_json: &str,
+        trace_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', current_node_id = ?, attempt = 0, next_run_at = NULL,
+                    results_json = ?, trace_json = ?, waiting_prompt_json = NULL,
+                    resume_payload_json = NULL, last_error = NULL, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(next_node_id)
+        .bind(results_json)
+        .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Pauses a job for a person. The previous resume payload is consumed.
+    pub async fn set_waiting_user_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        prompt_json: &str,
+        trace_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'waiting_user', waiting_prompt_json = ?, trace_json = ?,
+                    resume_payload_json = NULL, attempt = 0, next_run_at = NULL, last_error = NULL,
+                    updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(prompt_json)
+        .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Moves a job to the dead-letter queue.
+    pub async fn set_failed_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        last_error: &str,
+        trace_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'failed', last_error = ?, trace_json = ?, next_run_at = NULL,
+                    resume_payload_json = NULL, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(last_error)
+        .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Copies a job into `job_history` with its final state and deletes it from `jobs`.
+    pub async fn archive_to_history_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        final_status: HistoryStatus,
+        output_json: &str,
+        trace_json: &str,
+        last_error: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "INSERT INTO job_history (id, workflow_id, workflow_name, trigger_kind, trigger_source,
+                                      correlation_id, status, input_json, output_json, trace_json,
+                                      last_error, started_at, finished_at)
+             SELECT id, workflow_id, workflow_name, trigger_kind, trigger_source, correlation_id,
+                    ?, input_json, ?, ?, ?, created_at, ?
+             FROM jobs WHERE id = ?",
+        )
+        .bind(final_status.as_str())
+        .bind(output_json)
+        .bind(trace_json)
+        .bind(last_error)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM jobs WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&mut *conn)
+            .await?;
+        Ok(true)
+    }
+
+    // ----- standalone -----
+
+    pub async fn insert(&self, job: &NewJob) -> Result<(), StorageError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::insert_in_tx(&mut conn, job).await
+    }
+
+    /// Crash recovery: jobs left `running` by a previous process run their step again.
+    pub async fn reset_running_to_ready(&self) -> Result<u64, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', next_run_at = NULL, updated_at = ?
+             WHERE status = 'running'",
+        )
+        .bind(fmt_ts(now()))
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Atomically claims the next runnable job (oldest first): `ready`, or
+    /// `waiting_retry`/`waiting_time` whose `next_run_at` has passed.
+    pub async fn claim_next_ready(
+        &self,
+        at: DateTime<Utc>,
+    ) -> Result<Option<JobRecord>, StorageError> {
+        let at = fmt_ts(at);
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE jobs SET status = 'running', next_run_at = NULL, updated_at = ?1
+             WHERE id = (
+                 SELECT id FROM jobs
+                 WHERE status = 'ready'
+                    OR (status IN ('waiting_retry', 'waiting_time') AND next_run_at <= ?1)
+                 ORDER BY COALESCE(next_run_at, updated_at), id
+                 LIMIT 1)
+             RETURNING {JOB_COLUMNS}"
+        )))
+        .bind(at)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| job_from_row(&r)).transpose()
+    }
+
+    /// Earliest `next_run_at` among jobs waiting for a retry or a timer.
+    pub async fn next_due_at(&self) -> Result<Option<DateTime<Utc>>, StorageError> {
+        let next: Option<String> = sqlx::query_scalar(
+            "SELECT MIN(next_run_at) FROM jobs
+             WHERE status IN ('waiting_retry', 'waiting_time') AND next_run_at IS NOT NULL",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        parse_opt_ts("jobs.next_run_at", next)
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<Option<JobRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| job_from_row(&r)).transpose()
+    }
+
+    /// Newest first.
+    pub async fn list(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StorageError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR workflow_id = ?2)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?3 OFFSET ?4"
+        )))
+        .bind(filter.status.map(|s| s.as_str()))
+        .bind(filter.workflow_id.map(|id| id.to_string()))
+        .bind(page(filter.limit))
+        .bind(i64::from(filter.offset))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(job_from_row).collect()
+    }
+
+    /// Ids of every job still in `jobs` (their workspaces must not be swept).
+    pub async fn list_ids(&self) -> Result<Vec<Uuid>, StorageError> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM jobs")
+            .fetch_all(&self.pool)
+            .await?;
+        ids.into_iter()
+            .map(|id| parse_uuid("jobs.id", &id))
+            .collect()
+    }
+
+    pub async fn count_waiting_user(&self) -> Result<i64, StorageError> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'waiting_user'")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Schedules another attempt of the current step.
+    pub async fn set_waiting_retry(
+        &self,
+        id: Uuid,
+        attempt: u32,
+        next_run_at: DateTime<Utc>,
+        last_error: &str,
+        trace_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'waiting_retry', attempt = ?, next_run_at = ?, last_error = ?,
+                    trace_json = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(i64::from(attempt))
+        .bind(fmt_ts(next_run_at))
+        .bind(last_error)
+        .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Sleeps until `wake_at`, then continues at `next_node_id`.
+    pub async fn set_waiting_time(
+        &self,
+        id: Uuid,
+        wake_at: DateTime<Utc>,
+        next_node_id: &str,
+        results_json: &str,
+        trace_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'waiting_time', next_run_at = ?, current_node_id = ?,
+                    results_json = ?, trace_json = ?, attempt = 0, resume_payload_json = NULL,
+                    waiting_prompt_json = NULL, last_error = NULL, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(fmt_ts(wake_at))
+        .bind(next_node_id)
+        .bind(results_json)
+        .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Hands a person's response to a `waiting_user` job and makes it runnable. `false` if
+    /// the job is not waiting for a person.
+    pub async fn resume_waiting_user(
+        &self,
+        id: Uuid,
+        resume_payload_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', resume_payload_json = ?, waiting_prompt_json = NULL,
+                    updated_at = ?
+             WHERE id = ? AND status = 'waiting_user'",
+        )
+        .bind(resume_payload_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// DLQ retry from the failed step with the job's original snapshot.
+    pub async fn retry_failed_step(&self, id: Uuid) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', attempt = 0, last_error = NULL, next_run_at = NULL,
+                    updated_at = ?
+             WHERE id = ? AND status = 'failed'",
+        )
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// DLQ retry from the entry node of the workflow's latest definition.
+    pub async fn restart_failed_on_latest(
+        &self,
+        id: Uuid,
+        workflow_name: &str,
+        latest_snapshot_json: &str,
+        entry_node_id: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', workflow_name = ?, workflow_snapshot_json = ?,
+                    current_node_id = ?, results_json = '{}', trace_json = '[]', attempt = 0,
+                    last_error = NULL, next_run_at = NULL, waiting_prompt_json = NULL,
+                    resume_payload_json = NULL, updated_at = ?
+             WHERE id = ? AND status = 'failed'",
+        )
+        .bind(workflow_name)
+        .bind(latest_snapshot_json)
+        .bind(entry_node_id)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn archive_to_history(
+        &self,
+        id: Uuid,
+        final_status: HistoryStatus,
+        output_json: &str,
+        trace_json: &str,
+        last_error: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let mut tx = self.pool.begin().await?;
+        let done = Self::archive_to_history_in_tx(
+            &mut tx,
+            id,
+            final_status,
+            output_json,
+            trace_json,
+            last_error,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(done)
+    }
+
+    /// Newest first.
+    pub async fn list_history(
+        &self,
+        filter: &HistoryFilter,
+    ) -> Result<Vec<HistoryRecord>, StorageError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {HISTORY_COLUMNS} FROM job_history
+             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR workflow_id = ?2)
+             ORDER BY finished_at DESC, id DESC
+             LIMIT ?3 OFFSET ?4"
+        )))
+        .bind(filter.status.map(|s| s.as_str()))
+        .bind(filter.workflow_id.map(|id| id.to_string()))
+        .bind(page(filter.limit))
+        .bind(i64::from(filter.offset))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(history_from_row).collect()
+    }
+
+    pub async fn get_history(&self, id: Uuid) -> Result<Option<HistoryRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {HISTORY_COLUMNS} FROM job_history WHERE id = ?"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| history_from_row(&r)).transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connect_in_memory;
+    use chrono::Duration;
+
+    fn new_job(workflow_id: Uuid, correlation_id: Uuid) -> NewJob {
+        NewJob {
+            id: Uuid::now_v7(),
+            workflow_id,
+            workflow_name: "wf".into(),
+            workflow_snapshot_json: "{}".into(),
+            trigger_kind: TriggerKind::Manual,
+            trigger_source: String::new(),
+            correlation_id,
+            event_depth: 0,
+            entry_node_id: "a".into(),
+            input_json: r#"{"x":1}"#.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn lifecycle() {
+        let repo = JobRepo::new(connect_in_memory().await.unwrap());
+        let (wf, corr) = (Uuid::now_v7(), Uuid::now_v7());
+        let job = new_job(wf, corr);
+        repo.insert(&job).await.unwrap();
+
+        let claimed = repo.claim_next_ready(now()).await.unwrap().unwrap();
+        assert_eq!((claimed.id, claimed.status), (job.id, JobStatus::Running));
+        assert_eq!(claimed.current_node_id, "a");
+        assert!(repo.claim_next_ready(now()).await.unwrap().is_none());
+
+        // Retry in the future is not claimable yet.
+        let later = now() + Duration::seconds(60);
+        repo.set_waiting_retry(job.id, 1, later, "boom", "[]")
+            .await
+            .unwrap();
+        assert!(repo.claim_next_ready(now()).await.unwrap().is_none());
+        assert_eq!(repo.next_due_at().await.unwrap(), Some(later));
+        let retried = repo.claim_next_ready(later).await.unwrap().unwrap();
+        assert_eq!((retried.attempt, retried.next_run_at), (1, None));
+        assert_eq!(retried.last_error.as_deref(), Some("boom"));
+
+        JobRepo::update_step_in_tx(
+            &mut repo.pool().acquire().await.unwrap(),
+            job.id,
+            "b",
+            r#"{"a":{}}"#,
+            "[1]",
+        )
+        .await
+        .unwrap();
+        let stepped = repo.get(job.id).await.unwrap().unwrap();
+        assert_eq!((stepped.status, stepped.attempt), (JobStatus::Ready, 0));
+        assert_eq!(
+            (stepped.current_node_id.as_str(), stepped.last_error),
+            ("b", None)
+        );
+
+        // Waiting for a person: resume only works from waiting_user.
+        assert!(!repo.resume_waiting_user(job.id, "{}").await.unwrap());
+        JobRepo::set_waiting_user_in_tx(
+            &mut repo.pool().acquire().await.unwrap(),
+            job.id,
+            r#"{"title":"t"}"#,
+            "[]",
+        )
+        .await
+        .unwrap();
+        assert_eq!(repo.count_waiting_user().await.unwrap(), 1);
+        assert!(
+            repo.resume_waiting_user(job.id, r#"{"ok":true}"#)
+                .await
+                .unwrap()
+        );
+        let resumed = repo.get(job.id).await.unwrap().unwrap();
+        assert_eq!(resumed.status, JobStatus::Ready);
+        assert_eq!(
+            resumed.resume_payload_json.as_deref(),
+            Some(r#"{"ok":true}"#)
+        );
+
+        // Failure, DLQ retries.
+        JobRepo::set_failed_in_tx(
+            &mut repo.pool().acquire().await.unwrap(),
+            job.id,
+            "dead",
+            "[]",
+        )
+        .await
+        .unwrap();
+        assert!(repo.retry_failed_step(job.id).await.unwrap());
+        assert!(!repo.retry_failed_step(job.id).await.unwrap());
+        JobRepo::set_failed_in_tx(
+            &mut repo.pool().acquire().await.unwrap(),
+            job.id,
+            "dead",
+            "[]",
+        )
+        .await
+        .unwrap();
+        assert!(
+            repo.restart_failed_on_latest(job.id, "wf v2", "{\"v\":2}", "start")
+                .await
+                .unwrap()
+        );
+        let restarted = repo.get(job.id).await.unwrap().unwrap();
+        assert_eq!(restarted.current_node_id, "start");
+        assert_eq!(
+            (
+                restarted.results_json.as_str(),
+                restarted.trace_json.as_str()
+            ),
+            ("{}", "[]")
+        );
+        assert_eq!(restarted.workflow_name, "wf v2");
+
+        // Crash recovery.
+        repo.claim_next_ready(now()).await.unwrap().unwrap();
+        assert_eq!(repo.reset_running_to_ready().await.unwrap(), 1);
+
+        assert!(
+            JobRepo::has_run_in_correlation(&mut repo.pool().acquire().await.unwrap(), corr, wf)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !JobRepo::has_run_in_correlation(
+                &mut repo.pool().acquire().await.unwrap(),
+                Uuid::now_v7(),
+                wf
+            )
+            .await
+            .unwrap()
+        );
+
+        assert!(
+            repo.archive_to_history(job.id, HistoryStatus::Completed, "42", "[\"t\"]", None)
+                .await
+                .unwrap()
+        );
+        assert!(repo.get(job.id).await.unwrap().is_none());
+        let hist = repo.get_history(job.id).await.unwrap().unwrap();
+        assert_eq!(hist.status, HistoryStatus::Completed);
+        assert_eq!(
+            (hist.output_json.as_str(), hist.input_json.as_str()),
+            ("42", r#"{"x":1}"#)
+        );
+        assert_eq!(hist.started_at, claimed.created_at);
+        assert!(
+            JobRepo::has_run_in_correlation(&mut repo.pool().acquire().await.unwrap(), corr, wf)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            repo.list_history(&HistoryFilter {
+                workflow_id: Some(wf),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn list_filters_and_ordering() {
+        let repo = JobRepo::new(connect_in_memory().await.unwrap());
+        let wf = Uuid::now_v7();
+        let a = new_job(wf, Uuid::now_v7());
+        let b = new_job(Uuid::now_v7(), Uuid::now_v7());
+        repo.insert(&a).await.unwrap();
+        repo.insert(&b).await.unwrap();
+
+        let all = repo.list(&JobFilter::default()).await.unwrap();
+        assert_eq!(all.iter().map(|j| j.id).collect::<Vec<_>>(), [b.id, a.id]);
+        let by_wf = repo
+            .list(&JobFilter {
+                workflow_id: Some(wf),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(by_wf.len(), 1);
+        let running = repo
+            .list(&JobFilter {
+                status: Some(JobStatus::Running),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(running.is_empty());
+        let paged = repo
+            .list(&JobFilter {
+                limit: Some(1),
+                offset: 1,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(paged[0].id, a.id);
+        assert_eq!(repo.list_ids().await.unwrap().len(), 2);
+
+        // The oldest ready job is claimed first.
+        assert_eq!(
+            repo.claim_next_ready(now()).await.unwrap().unwrap().id,
+            a.id
+        );
+    }
+}

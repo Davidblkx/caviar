@@ -6,6 +6,7 @@ pub mod config_api;
 pub mod error;
 pub mod files_api;
 pub mod proton_api;
+pub mod sse_api;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,13 +17,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use caviar_core::auth::{LoginRateLimiter, PasswordVerifier};
 use caviar_core::config::ConfigStore;
+use caviar_core::engine::{Engine, EngineDeps};
 use caviar_core::events::EventCatalog;
 use caviar_core::files::StoredFileService;
-use caviar_core::node::NodeRegistry;
+use caviar_core::node::{NodeRegistry, NodeServices};
+use caviar_core::sse::SseHub;
 use caviar_core::workspace::WorkspaceManager;
 use caviar_protocol::HealthResponse;
 use caviar_storage::SqlitePool;
 use caviar_storage::auth::AuthRepo;
+use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -44,6 +48,11 @@ pub struct AppState {
     pub workspaces: Arc<WorkspaceManager>,
     pub registry: Arc<NodeRegistry>,
     pub events: Arc<EventCatalog>,
+    /// Job runner; [`Engine::start`] is called by `main`, not here.
+    pub engine: Arc<Engine>,
+    /// Cancelled when the server starts shutting down, so long-lived responses (SSE) end
+    /// and graceful shutdown is not held open by connected dashboards.
+    pub shutdown: CancellationToken,
 }
 
 impl AppState {
@@ -59,18 +68,37 @@ impl AppState {
         let http = reqwest::Client::builder()
             .user_agent(concat!("caviar/", env!("CARGO_PKG_VERSION")))
             .build()?;
+        let config = Arc::new(config);
+        let files = Arc::new(StoredFileService::new(data_folder, db.clone()));
+        let workspaces = Arc::new(WorkspaceManager::new(data_folder));
+        let registry = Arc::new(registry);
+        let events = Arc::new(EventCatalog::new());
+        let engine = Arc::new(Engine::new(EngineDeps {
+            db: db.clone(),
+            config: config.clone(),
+            registry: registry.clone(),
+            events: events.clone(),
+            services: Arc::new(NodeServices {
+                db: db.clone(),
+                files: files.clone(),
+                workspaces: workspaces.clone(),
+            }),
+            sse: SseHub::new(),
+        }));
         Ok(Self {
-            config: Arc::new(config),
+            config,
             auth: Arc::new(AuthState {
                 verifier,
                 limiter: LoginRateLimiter::default(),
                 repo: AuthRepo::new(db.clone()),
                 secure_cookies,
             }),
-            files: Arc::new(StoredFileService::new(data_folder, db.clone())),
-            workspaces: Arc::new(WorkspaceManager::new(data_folder)),
-            registry: Arc::new(registry),
-            events: Arc::new(EventCatalog::new()),
+            files,
+            workspaces,
+            registry,
+            events,
+            engine,
+            shutdown: CancellationToken::new(),
             db,
             http,
         })
@@ -98,7 +126,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(config_api::routes())
         .merge(proton_api::routes())
         .merge(files_api::routes())
-        .merge(catalog_api::routes());
+        .merge(catalog_api::routes())
+        .merge(sse_api::routes());
     let api = Router::new().nest("/v1", v1).fallback(api_not_found);
 
     let router = Router::new()

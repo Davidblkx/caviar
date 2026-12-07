@@ -80,6 +80,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         env.secure_cookies,
         registry,
     )?;
+    let engine = state.engine.clone();
+    let shutdown = state.shutdown.clone();
+    let engine_handle = engine.start().await?;
     let app = build_router(state, static_dir);
 
     let listener = tokio::net::TcpListener::bind(env.bind_addr).await?;
@@ -89,8 +92,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        shutdown.cancel();
+    })
     .await?;
+
+    // Let steps in flight finish (bounded) before the database closes.
+    engine_handle.shutdown().await;
 
     tracing::info!("shut down cleanly");
     Ok(())

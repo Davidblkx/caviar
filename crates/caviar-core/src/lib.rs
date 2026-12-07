@@ -2,12 +2,15 @@
 
 pub mod auth;
 pub mod config;
+pub mod engine;
 pub mod env;
+pub mod event_bus;
 pub mod events;
 pub mod expr;
 pub mod files;
 pub mod interpolate;
 pub mod node;
+pub mod sse;
 pub mod workflow;
 pub mod workspace;
 
