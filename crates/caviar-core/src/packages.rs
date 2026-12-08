@@ -63,11 +63,19 @@ impl PackageService {
                 "description and provider must not be empty".into(),
             ));
         }
+        let url = blank_to_none(input.url);
+        if let Some(url) = &url
+            && !is_web_url(url)
+        {
+            return Err(DomainError::Invalid(
+                "url must be an http:// or https:// address".into(),
+            ));
+        }
         Ok(CreatePackageRequest {
             description,
             provider,
             tracking_id: blank_to_none(input.tracking_id),
-            url: blank_to_none(input.url),
+            url,
             notes: blank_to_none(input.notes),
             ..input
         })
@@ -172,10 +180,41 @@ impl PackageService {
     }
 }
 
+/// Tracking links are rendered as links, so only plain web addresses are accepted
+/// (never `javascript:`, `data:` and the like).
+fn is_web_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    matches!(rest, Some(host) if !host.is_empty() && !host.starts_with('/'))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn only_web_urls_are_accepted() {
+        for ok in ["https://track.example/RR1", "HTTP://example.test/a?b=c"] {
+            assert!(is_web_url(ok), "{ok}");
+        }
+        for bad in [
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,x",
+            "//example.test",
+            "https://",
+            "https:///path",
+            "ftp://example.test",
+            "https://exa mple.test",
+            "https://example.test/\nx",
+        ] {
+            assert!(!is_web_url(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn delivered_at_follows_status() {

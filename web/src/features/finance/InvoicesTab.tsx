@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { Link2, Paperclip, Pencil, Plus, Trash2, Wallet } from "lucide-react";
 import { api, call } from "../../api/client.ts";
@@ -51,6 +52,18 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
   const [editing, setEditing] = useState<Invoice | "new" | null>(null);
   const [reconciling, setReconciling] = useState<string[] | null>(null);
   const [viewing, setViewing] = useState<Invoice | null>(null);
+  // `?invoice=<id>` (e.g. from a package) opens that invoice.
+  const linkedId = params.get("invoice");
+  const linked = useQuery({
+    queryKey: ["finance", "invoice", linkedId],
+    queryFn: () => call(api.GET("/api/v1/finance/invoices/{id}", { params: { path: { id: linkedId! } } })),
+    enabled: !!linkedId,
+  });
+  const closeLinked = () => {
+    const p = new URLSearchParams(params);
+    p.delete("invoice");
+    setParams(p, { replace: true });
+  };
 
   const setStatus = (s: InvoiceStatus | undefined) => {
     const p = new URLSearchParams(params);
@@ -221,6 +234,10 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
           <span>Page {page + 1}</span>
           <Button size="sm" disabled={rows.length < PAGE} onClick={() => setPage(page + 1)}>Older</Button>
         </div>
+      )}
+      {linkedId && linked.error && <ErrorBanner error={linked.error} />}
+      {!editing && linkedId && linked.data && users.data && categories.data && (
+        <InvoiceFormDrawer invoice={linked.data} users={users.data} categories={categories.data} currency={currency} onClose={closeLinked} />
       )}
       {editing && users.data && categories.data && (
         <InvoiceFormDrawer

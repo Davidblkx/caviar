@@ -1,3 +1,4 @@
+import { useMediaQuery } from "../lib/hooks.ts";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
@@ -50,7 +51,13 @@ function readCollapsed(): boolean {
 }
 
 export default function AppShell() {
-  const [collapsed, setCollapsed] = useState(readCollapsed);
+  // The saved preference applies on wide screens; narrow ones start collapsed so the
+  // page keeps its width, and their toggle is not remembered.
+  const wide = useMediaQuery("(min-width: 1280px)");
+  const [wideCollapsed, setWideCollapsed] = useState(readCollapsed);
+  const [narrowCollapsed, setNarrowCollapsed] = useState(true);
+  const collapsed = wide ? wideCollapsed : narrowCollapsed;
+  const setCollapsed = wide ? setWideCollapsed : setNarrowCollapsed;
   const { theme, cycleTheme } = useTheme();
   const { logout } = useAuth();
   const navigate = useNavigate();
@@ -59,11 +66,11 @@ export default function AppShell() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(COLLAPSED_KEY, String(collapsed));
+      localStorage.setItem(COLLAPSED_KEY, String(wideCollapsed));
     } catch {
       // Ignore unavailable storage.
     }
-  }, [collapsed]);
+  }, [wideCollapsed]);
 
   const ThemeIcon = theme === "one-light" ? Moon : Sun;
   const themeLabel = theme === "one-light" ? "Switch to dark theme" : "Switch to light theme";

@@ -100,7 +100,7 @@ function PlainField({
           onClick={() => onChange(!on)}
           className={`relative h-5 w-9 rounded-full transition-colors ${on ? "bg-accent-blue" : "bg-hover"}`}
         >
-          <span className={`absolute top-0.5 size-4 rounded-full bg-white transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
+          <span className={`absolute top-0.5 size-4 rounded-full bg-[var(--text-bright)] transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
         </button>
         <span className="text-xs text-muted">{field.description}</span>
       </div>

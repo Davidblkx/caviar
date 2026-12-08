@@ -56,7 +56,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 ### M4 — Personal Finance & Package Tracking UI
 - [x] [M4.1 — Finance Overview, Budgets, Accounts, Cards, Categories & Mappings UI](m4/01-finance-overview-budgets-accounts.md)
 - [x] [M4.2 — Invoices, Consolidation Drawer, File Preview & Ledger UI](m4/02-finance-invoices-consolidation-ledger.md)
-- [ ] [M4.3 — Package Tracking UI & Multi-Viewport / Theme Polish](m4/03-packages-ui-and-responsive-polish.md)
+- [x] [M4.3 — Package Tracking UI & Multi-Viewport / Theme Polish](m4/03-packages-ui-and-responsive-polish.md)
 
 ### M5 — Docker, CI/CD & Production Launch
 - [ ] [M5.1 — Multi-Stage Dockerfile, Docker Compose, Release CI & Deployment Docs](m5/01-docker-compose-and-release-ci.md)

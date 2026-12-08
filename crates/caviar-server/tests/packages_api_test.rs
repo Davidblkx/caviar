@@ -101,6 +101,17 @@ async fn create_linked_package_and_list_active() {
     )
     .await;
 
+    // Tracking links must be web addresses: they are rendered as links.
+    ok(
+        &app,
+        &auth,
+        Method::POST,
+        "/api/v1/packages",
+        Some(json!({ "description": "Lamp", "provider": "CTT", "url": "javascript:alert(1)" })),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
     // Search spans description, provider and tracking id; shared_only skips Ana's package.
     for (query, expected) in [
         ("search=headph", vec!["Headphones"]),
