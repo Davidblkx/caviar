@@ -65,6 +65,10 @@ pub struct HistoryRecord {
     pub input_json: String,
     pub output_json: String,
     pub trace_json: String,
+    /// The workflow graph the job ran (`{}` for jobs archived before it was kept).
+    pub workflow_snapshot_json: String,
+    /// Node id → last `{ branch, value }` (`{}` for jobs archived before it was kept).
+    pub results_json: String,
     pub last_error: Option<String>,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
@@ -96,7 +100,8 @@ const JOB_COLUMNS: &str = "id, workflow_id, workflow_name, workflow_snapshot_jso
     created_at, updated_at";
 
 const HISTORY_COLUMNS: &str = "id, workflow_id, workflow_name, trigger_kind, trigger_source, \
-    correlation_id, status, input_json, output_json, trace_json, last_error, started_at, finished_at";
+    correlation_id, status, input_json, output_json, trace_json, workflow_snapshot_json, results_json, \
+    last_error, started_at, finished_at";
 
 fn parse_enum<T: std::str::FromStr<Err = String>>(
     column: &'static str,
@@ -148,6 +153,8 @@ fn history_from_row(row: &SqliteRow) -> Result<HistoryRecord, StorageError> {
         input_json: row.try_get("input_json")?,
         output_json: row.try_get("output_json")?,
         trace_json: row.try_get("trace_json")?,
+        workflow_snapshot_json: row.try_get("workflow_snapshot_json")?,
+        results_json: row.try_get("results_json")?,
         last_error: row.try_get("last_error")?,
         started_at: parse_ts("job_history.started_at", row.try_get("started_at")?)?,
         finished_at: parse_ts("job_history.finished_at", row.try_get("finished_at")?)?,
@@ -290,9 +297,10 @@ impl JobRepo {
         let res = sqlx::query(
             "INSERT INTO job_history (id, workflow_id, workflow_name, trigger_kind, trigger_source,
                                       correlation_id, status, input_json, output_json, trace_json,
+                                      workflow_snapshot_json, results_json,
                                       last_error, started_at, finished_at)
              SELECT id, workflow_id, workflow_name, trigger_kind, trigger_source, correlation_id,
-                    ?, input_json, ?, ?, ?, created_at, ?
+                    ?, input_json, ?, ?, workflow_snapshot_json, results_json, ?, created_at, ?
              FROM jobs WHERE id = ? AND status = ?",
         )
         .bind(final_status.as_str())

@@ -343,6 +343,8 @@ async fn get_history(
         input: json_or_null(&record.input_json),
         output: json_or_null(&record.output_json),
         trace: json_or_null(&record.trace_json),
+        workflow_snapshot: json_or_null(&record.workflow_snapshot_json),
+        results: json_or_null(&record.results_json),
     }))
 }
 

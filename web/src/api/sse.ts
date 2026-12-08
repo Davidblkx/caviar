@@ -13,6 +13,7 @@ interface JobEvent {
 }
 
 const MAX_RETRY_MS = 30_000;
+const BATCH_MS = 150;
 
 export function useEventStream(): StreamStatus {
   const queryClient = useQueryClient();
@@ -25,10 +26,22 @@ export function useEventStream(): StreamStatus {
     let delay = 1000;
     let missedEvents = false;
 
-    const invalidateJob = (jobId: string) => {
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["history"] });
-      void queryClient.invalidateQueries({ queryKey: ["jobs", jobId] });
+    // A running job emits bursts of events. Each invalidation cancels the refetch already
+    // in flight, so coalesce a burst into one refetch per query prefix.
+    const pending = new Set<string>();
+    let flushTimer: number | undefined;
+    const invalidate = (prefix: string) => {
+      pending.add(prefix);
+      flushTimer ??= window.setTimeout(() => {
+        flushTimer = undefined;
+        for (const key of pending) void queryClient.invalidateQueries({ queryKey: [key] });
+        pending.clear();
+      }, BATCH_MS);
+    };
+    // `["jobs"]` covers every job's detail query too.
+    const invalidateJob = () => {
+      invalidate("jobs");
+      invalidate("history");
     };
 
     const connect = () => {
@@ -65,11 +78,11 @@ export function useEventStream(): StreamStatus {
         });
       };
 
-      on<JobEvent>("job.updated", (e) => invalidateJob(e.job_id));
-      on<JobEvent>("job.step", (e) => invalidateJob(e.job_id));
-      on<JobEvent>("job.archived", (e) => invalidateJob(e.job_id));
+      on<JobEvent>("job.updated", invalidateJob);
+      on<JobEvent>("job.step", invalidateJob);
+      on<JobEvent>("job.archived", invalidateJob);
       on<JobEvent & { title: string }>("job.waiting_user", (e) => {
-        invalidateJob(e.job_id);
+        invalidateJob();
         toast({
           kind: "info",
           message: `Waiting for you: ${e.title}`,
@@ -77,7 +90,7 @@ export function useEventStream(): StreamStatus {
         });
       });
       on<{ domain: string }>("domain.changed", (e) => {
-        void queryClient.invalidateQueries({ queryKey: [e.domain] });
+        invalidate(e.domain);
       });
       // The server dropped events for this client: refetch everything shown.
       on<unknown>("resync", () => void queryClient.invalidateQueries());
@@ -86,6 +99,7 @@ export function useEventStream(): StreamStatus {
     connect();
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(flushTimer);
       source?.close();
     };
   }, [queryClient, toast]);

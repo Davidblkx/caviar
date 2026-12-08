@@ -4497,7 +4497,9 @@
           "entry",
           "input",
           "output",
-          "trace"
+          "trace",
+          "workflow_snapshot",
+          "results"
         ],
         "properties": {
           "entry": {
@@ -4505,7 +4507,13 @@
           },
           "input": {},
           "output": {},
-          "trace": {}
+          "results": {
+            "description": "Node id → last `{ branch, value }`."
+          },
+          "trace": {},
+          "workflow_snapshot": {
+            "description": "The workflow graph the job ran (`{}` if archived before this was kept)."
+          }
         }
       },
       "HistoryEntryDto": {

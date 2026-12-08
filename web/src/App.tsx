@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import AppShell from "./components/AppShell.tsx";
 import { RequireAuth } from "./features/auth/AuthContext.tsx";
@@ -9,6 +10,10 @@ import FinancePage from "./pages/FinancePage.tsx";
 import PackagesPage from "./pages/PackagesPage.tsx";
 import SettingsPage from "./pages/SettingsPage.tsx";
 import LoginPage from "./pages/LoginPage.tsx";
+import { Spinner } from "./components/ui.tsx";
+
+// Job details draw the workflow with React Flow: load them on demand.
+const JobDetailPage = lazy(() => import("./features/jobs/JobDetailPage.tsx"));
 
 export default function App() {
   return (
@@ -19,7 +24,23 @@ export default function App() {
           <Route index element={<DashboardPage />} />
           <Route path="action-needed" element={<ActionNeededPage />} />
           <Route path="workflows/*" element={<WorkflowsPage />} />
-          <Route path="jobs/*" element={<JobsPage />} />
+          <Route path="jobs" element={<JobsPage />} />
+          <Route
+            path="jobs/:id"
+            element={
+              <Suspense fallback={<Spinner />}>
+                <JobDetailPage source="job" />
+              </Suspense>
+            }
+          />
+          <Route
+            path="history/:id"
+            element={
+              <Suspense fallback={<Spinner />}>
+                <JobDetailPage source="history" />
+              </Suspense>
+            }
+          />
           <Route path="finance/*" element={<FinancePage />} />
           <Route path="packages/*" element={<PackagesPage />} />
           <Route path="settings/*" element={<SettingsPage />} />

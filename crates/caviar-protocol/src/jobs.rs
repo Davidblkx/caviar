@@ -189,6 +189,10 @@ pub struct HistoryDetailDto {
     pub input: serde_json::Value,
     pub output: serde_json::Value,
     pub trace: serde_json::Value,
+    /// The workflow graph the job ran (`{}` if archived before this was kept).
+    pub workflow_snapshot: serde_json::Value,
+    /// Node id → last `{ branch, value }`.
+    pub results: serde_json::Value,
 }
 
 #[derive(

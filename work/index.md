@@ -50,7 +50,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 ### M3 — React Studio & Operational Views
 - [x] [M3.1 — Typed API Client, Auth Guard, SSE Live Updates & Dashboard](m3/01-web-api-auth-sse-dashboard.md)
 - [x] [M3.2 — Horizontal Visual Workflow Studio (`@xyflow/react`)](m3/02-workflow-studio-canvas.md)
-- [ ] [M3.3 — Action Needed Queue, Jobs/DLQ, Workspace Inspector & Run Trace](m3/03-jobs-history-action-needed.md)
+- [x] [M3.3 — Action Needed Queue, Jobs/DLQ, Workspace Inspector & Run Trace](m3/03-jobs-history-action-needed.md)
 - [ ] [M3.4 — Tabbed Settings (Schema Config, Proton Bridge, API Tokens, Dedup)](m3/04-settings-tabs.md)
 
 ### M4 — Personal Finance & Package Tracking UI

@@ -307,6 +307,16 @@ async fn multipart_run_feeds_csv_reader() {
     )
     .await;
     assert_eq!(done["entry"]["status"], "completed");
+    // History keeps the graph that ran and each node's result for the trace view.
+    assert_eq!(
+        done["workflow_snapshot"]["nodes"]["csv_reader"]["node_key"],
+        "csv_reader"
+    );
+    assert_eq!(done["results"]["csv_reader"]["branch"], "ok");
+    assert_eq!(
+        done["results"]["csv_reader"]["value"]["rows"][0]["Valor"],
+        "12,50"
+    );
     assert_eq!(
         done["output"],
         json!({ "rows": [{ "Data": "2026-01-02", "Descricao": "Mercado; Lisboa", "Valor": "12,50" }], "note": "january" })

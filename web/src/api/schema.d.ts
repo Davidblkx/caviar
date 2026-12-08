@@ -1262,7 +1262,11 @@ export interface components {
             entry: components["schemas"]["HistoryEntryDto"];
             input: unknown;
             output: unknown;
+            /** @description Node id → last `{ branch, value }`. */
+            results: unknown;
             trace: unknown;
+            /** @description The workflow graph the job ran (`{}` if archived before this was kept). */
+            workflow_snapshot: unknown;
         };
         /** @description An archived job (`GET /history`). */
         HistoryEntryDto: {
