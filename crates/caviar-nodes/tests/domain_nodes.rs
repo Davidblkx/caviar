@@ -1,0 +1,344 @@
+//! Finance and package nodes against the real services (synthetic data).
+
+mod common;
+
+use caviar_core::domain::MutationCtx;
+use caviar_protocol::jobs::JobStatus;
+use common::{Harness, node};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+async fn harness() -> Harness {
+    Harness::new(|r| {
+        caviar_nodes::register_flow_and_human_nodes(r).unwrap();
+        caviar_nodes::register_domain_nodes(r).unwrap();
+    })
+    .await
+}
+
+/// Runs `key` once with `input` and returns (branch, output) of the step.
+async fn step(h: &Harness, key: &str, input: Value) -> (String, Value) {
+    let wf = h
+        .workflow(key, &[], vec![node("step", key, input, &[])])
+        .await;
+    let job = h.run(wf, json!({})).await;
+    (h.branch(job, "step").await, h.output(job).await)
+}
+
+async fn step_error(h: &Harness, key: &str, input: Value) -> String {
+    let wf = h
+        .workflow(key, &[], vec![node("step", key, input, &[])])
+        .await;
+    let job = h.run(wf, json!({})).await;
+    let live = h.live(job).await;
+    assert_eq!(live.status, JobStatus::Failed);
+    live.last_error.unwrap()
+}
+
+fn from_value<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn invoice_nodes_find_update_and_consolidate() {
+    let h = harness().await;
+    h.set_config(json!({ "general": { "default_currency": "usd" } }))
+        .await;
+    let finance = &h.engine.domain().finance;
+    let account = finance
+        .create_account(from_value(json!({ "name": "Main" })))
+        .await
+        .unwrap();
+
+    let (_, water) = step(
+        &h,
+        "finance_create_invoice",
+        json!({ "provider": "Synthetic Water", "amount_cents": 5000, "invoice_date": "2099-03-01T08:00:00Z", "due_date": "2099-03-20" }),
+    )
+    .await;
+    assert_eq!(
+        (water["currency"].as_str(), water["status"].as_str()),
+        (Some("USD"), Some("unpaid"))
+    );
+    assert_eq!(water["invoice_date"], "2099-03-01");
+    let (_, power) = step(
+        &h,
+        "finance_create_invoice",
+        json!({ "provider": "Synthetic Power", "amount_cents": "3000" }),
+    )
+    .await;
+    assert_eq!(
+        power["due_date"], power["invoice_date"],
+        "due date defaults to the invoice date"
+    );
+
+    let (branch, found) = step(
+        &h,
+        "finance_find_invoices",
+        json!({ "provider": "synthetic", "min_amount_cents": 4000 }),
+    )
+    .await;
+    assert_eq!((branch.as_str(), found["count"].as_i64()), ("ok", Some(1)));
+    assert_eq!(found["invoices"][0]["id"], water["id"]);
+    let (branch, _) = step(
+        &h,
+        "finance_find_invoices",
+        json!({ "due_before": "2000-01-01" }),
+    )
+    .await;
+    assert_eq!(branch, "empty");
+
+    let (branch, updated) = step(
+        &h,
+        "finance_update_invoice",
+        json!({ "id": water["id"], "description": "March", "due_date": "2099-03-31" }),
+    )
+    .await;
+    assert_eq!(branch, "ok");
+    assert_eq!(
+        (
+            updated["description"].as_str(),
+            updated["due_date"].as_str()
+        ),
+        (Some("March"), Some("2099-03-31"))
+    );
+    assert_eq!(
+        (
+            updated["provider"].as_str(),
+            updated["amount_cents"].as_i64()
+        ),
+        (Some("Synthetic Water"), Some(5000)),
+        "kept"
+    );
+    let (branch, out) = step(
+        &h,
+        "finance_update_invoice",
+        json!({ "id": Uuid::now_v7() }),
+    )
+    .await;
+    assert_eq!(branch, "not_found");
+    assert!(out["id"].is_string());
+    assert!(
+        step_error(
+            &h,
+            "finance_update_invoice",
+            json!({ "id": water["id"], "status": "paid" })
+        )
+        .await
+        .contains("cannot be set")
+    );
+
+    // Pay mode: creates the expense row.
+    let (_, paid) = step(
+        &h,
+        "finance_consolidate_invoice",
+        json!({ "invoice_id": water["id"], "account_id": account.id, "date": "2026-03-05" }),
+    )
+    .await;
+    assert_eq!(paid["invoices"][0]["status"], "paid");
+    let payment_row = paid["ledger_row_id"].as_str().unwrap().to_owned();
+
+    // Match mode: an imported bank row settles the other invoice.
+    let (branch, row) = step(
+        &h,
+        "finance_create_ledger_row",
+        json!({ "kind": "expense", "amount_cents": 3000, "account_id": account.id, "date": "2026-03-06",
+                "description": "DD SYNTHETIC POWER", "external_fingerprint": "bank-1" }),
+    )
+    .await;
+    assert_eq!(branch, "created");
+    let (_, matched) = step(
+        &h,
+        "finance_consolidate_invoice",
+        json!({ "ledger_row_id": row["id"], "invoice_ids": [power["id"]] }),
+    )
+    .await;
+    assert_eq!(matched["invoices"][0]["status"], "paid");
+    assert_eq!(matched["ledger_row_id"], row["id"]);
+    assert!(
+        step_error(
+            &h,
+            "finance_consolidate_invoice",
+            json!({ "ledger_row_id": row["id"], "invoice_ids": [power["id"]] })
+        )
+        .await
+        .contains("nothing left")
+    );
+
+    let (branch, rows) = step(
+        &h,
+        "finance_find_ledger_rows",
+        json!({ "account_id": account.id, "kind": "expense" }),
+    )
+    .await;
+    assert_eq!(
+        (
+            branch.as_str(),
+            rows["count"].as_i64(),
+            rows["total_cents"].as_i64()
+        ),
+        ("ok", Some(2), Some(8000))
+    );
+    let ids: Vec<&str> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&payment_row.as_str()));
+    let (branch, _) = step(&h, "finance_find_ledger_rows", json!({ "kind": "income" })).await;
+    assert_eq!(branch, "empty");
+
+    let (branch, dup) = step(
+        &h,
+        "finance_create_ledger_row",
+        json!({ "kind": "expense", "amount_cents": 3000, "account_id": account.id, "date": "2026-03-06",
+                "description": "again", "external_fingerprint": "bank-1" }),
+    )
+    .await;
+    assert_eq!((branch.as_str(), &dup["id"]), ("duplicate", &row["id"]));
+
+    let (branch, out) = step(
+        &h,
+        "finance_lookup_category",
+        json!({ "provider": "Nobody" }),
+    )
+    .await;
+    assert_eq!(
+        (branch.as_str(), out["provider"].as_str()),
+        ("unmatched", Some("Nobody"))
+    );
+    let (_, budgets) = step(&h, "finance_budget_status", json!({})).await;
+    assert_eq!(
+        budgets,
+        json!({ "budgets": [], "over_threshold": [], "has_alerts": false })
+    );
+}
+
+#[tokio::test]
+async fn node_events_respect_emit_flag_and_loop_guard() {
+    let h = harness().await;
+    // Reacts to every new invoice by creating another one: without lineage on node
+    // events this would loop until max_event_depth.
+    let echo = h
+        .workflow(
+            "echo invoices",
+            &["finance.invoice.created"],
+            vec![node(
+                "copy",
+                "finance_create_invoice",
+                json!({ "provider": "Copy of {{$input.provider}}", "amount_cents": "{{$input.amount_cents}}" }),
+                &[],
+            )],
+        )
+        .await;
+    let quiet = h
+        .workflow(
+            "quiet",
+            &[],
+            vec![node(
+                "make",
+                "finance_create_invoice",
+                json!({ "provider": "Silent", "amount_cents": 1, "emit_events": false }),
+                &[],
+            )],
+        )
+        .await;
+    h.run(quiet, json!({})).await;
+    assert!(h.history_of(echo).await.is_empty(), "emit_events: false");
+
+    let finance = &h.engine.domain().finance;
+    finance
+        .create_invoice(
+            from_value(json!({ "provider": "Original", "amount_cents": 700, "invoice_date": "2026-01-01", "due_date": "2026-01-01" })),
+            &MutationCtx::api(),
+        )
+        .await
+        .unwrap();
+    h.engine.run_until_idle().await.unwrap();
+    assert_eq!(
+        h.history_of(echo).await.len(),
+        1,
+        "the copy's own event is blocked"
+    );
+    let invoices = finance.list_invoices(&Default::default()).await.unwrap();
+    let mut providers: Vec<&str> = invoices.iter().map(|i| i.provider.as_str()).collect();
+    providers.sort();
+    assert_eq!(providers, ["Copy of Original", "Original", "Silent"]);
+}
+
+#[tokio::test]
+async fn package_nodes() {
+    let h = harness().await;
+    let (_, invoice) = step(
+        &h,
+        "finance_create_invoice",
+        json!({ "provider": "Synthetic Shop", "amount_cents": 2599 }),
+    )
+    .await;
+    let (_, pkg) = step(
+        &h,
+        "package_create",
+        json!({ "description": "Desk lamp", "provider": "Synthetic Post", "tracking_id": "SP123",
+                "invoice_id": invoice["id"], "expected_delivery": "2026-04-02" }),
+    )
+    .await;
+    assert_eq!(
+        (pkg["status"].as_str(), pkg["invoice_id"].clone()),
+        (Some("ordered"), invoice["id"].clone())
+    );
+
+    let (branch, found) = step(
+        &h,
+        "package_find",
+        json!({ "tracking_id": "SP123", "active_only": true }),
+    )
+    .await;
+    assert_eq!((branch.as_str(), found["count"].as_i64()), ("ok", Some(1)));
+
+    let (_, moving) = step(
+        &h,
+        "package_update",
+        json!({ "id": pkg["id"], "status": "in_transit", "notes": "left hub" }),
+    )
+    .await;
+    assert_eq!(
+        (moving["status"].as_str(), moving["notes"].as_str()),
+        (Some("in_transit"), Some("left hub"))
+    );
+    assert_eq!(moving["description"], "Desk lamp", "kept");
+
+    let (_, delivered) = step(
+        &h,
+        "package_update",
+        json!({ "id": pkg["id"], "status": "delivered", "delivered_at": "2026-04-01T15:30:00Z" }),
+    )
+    .await;
+    assert_eq!(delivered["delivered_at"], "2026-04-01T15:30:00Z");
+    let (branch, _) = step(&h, "package_find", json!({ "active_only": true })).await;
+    assert_eq!(branch, "empty");
+    let (branch, found) = step(
+        &h,
+        "package_find",
+        json!({ "invoice_id": invoice["id"], "status": "delivered" }),
+    )
+    .await;
+    assert_eq!((branch.as_str(), found["count"].as_i64()), ("ok", Some(1)));
+
+    let (branch, _) = step(
+        &h,
+        "package_update",
+        json!({ "id": Uuid::now_v7(), "status": "shipped" }),
+    )
+    .await;
+    assert_eq!(branch, "not_found");
+    assert!(
+        step_error(
+            &h,
+            "package_update",
+            json!({ "id": pkg["id"], "status": "lost" })
+        )
+        .await
+        .contains("unknown value")
+    );
+}

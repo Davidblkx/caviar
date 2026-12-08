@@ -23,15 +23,18 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::config::ConfigStore;
+use crate::domain::DomainServices;
 use crate::event_bus::{
     EngineError, EventDispatcher, EventOrigin, JobLineage, SpawnedJob, new_job,
 };
 use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
+use crate::finance::FinanceService;
 use crate::interpolate::{StoredNodeResult, resolve_value};
 use crate::node::{
     EmittedEvent, NodeContext, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH,
     RetryPolicy,
 };
+use crate::packages::PackageService;
 use crate::workflow::{
     WorkflowDefinition, WorkflowNode, WorkflowRecord, parse_cron, validate_workflow,
 };
@@ -95,6 +98,7 @@ pub struct Engine {
     sse: crate::sse::SseHub,
     notify: Arc<Notify>,
     dispatcher: EventDispatcher,
+    domain: Arc<DomainServices>,
     /// Cron minute each workflow last fired in.
     cron_last_fired: Mutex<HashMap<Uuid, DateTime<Utc>>>,
 }
@@ -122,10 +126,25 @@ impl EngineHandle {
 impl Engine {
     pub fn new(deps: EngineDeps) -> Self {
         let notify = Arc::new(Notify::new());
+        let dispatcher = EventDispatcher::new(deps.config.clone(), notify.clone());
+        let domain = Arc::new(DomainServices {
+            finance: Arc::new(FinanceService::new(
+                deps.db.clone(),
+                deps.config.clone(),
+                dispatcher.clone(),
+                deps.sse.clone(),
+            )),
+            packages: Arc::new(PackageService::new(
+                deps.db.clone(),
+                dispatcher.clone(),
+                deps.sse.clone(),
+            )),
+        });
         Self {
             jobs: JobRepo::new(deps.db.clone()),
             workflows: WorkflowRepo::new(deps.db),
-            dispatcher: EventDispatcher::new(deps.config.clone(), notify.clone()),
+            dispatcher,
+            domain,
             config: deps.config,
             registry: deps.registry,
             events: deps.events,
@@ -134,6 +153,11 @@ impl Engine {
             notify,
             cron_last_fired: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Finance and package services, shared with the API.
+    pub fn domain(&self) -> &Arc<DomainServices> {
+        &self.domain
     }
 
     pub fn dispatcher(&self) -> &EventDispatcher {
@@ -580,6 +604,8 @@ impl Engine {
             workspace: self.services.workspaces.open_job(job.id),
             config: self.config.clone(),
             services: self.services.clone(),
+            domain: self.domain.clone(),
+            origin: origin(job),
             resume_payload: job
                 .resume_payload_json
                 .as_deref()

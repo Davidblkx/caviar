@@ -88,17 +88,8 @@ impl AppState {
             }),
             sse: SseHub::new(),
         }));
-        let finance = Arc::new(FinanceService::new(
-            db.clone(),
-            config.clone(),
-            engine.dispatcher().clone(),
-            engine.sse().clone(),
-        ));
-        let packages = Arc::new(PackageService::new(
-            db.clone(),
-            engine.dispatcher().clone(),
-            engine.sse().clone(),
-        ));
+        let finance = engine.domain().finance.clone();
+        let packages = engine.domain().packages.clone();
         Ok(Self {
             finance,
             packages,

@@ -290,6 +290,11 @@ impl FinanceService {
     }
 
     /// Category mapped to `text`: an exact pattern wins, then the longest `contains` one.
+    pub async fn match_provider(&self, text: &str) -> Res<Option<ProviderMappingDto>> {
+        Ok(db::lookup_mapping(&mut *self.pool.acquire().await?, &normalize_provider(text)).await?)
+    }
+
+    /// Category mapped to `text` (see [`Self::match_provider`]).
     pub async fn lookup_provider_category(&self, text: &str) -> Res<Option<Uuid>> {
         Ok(
             db::lookup_category(&mut *self.pool.acquire().await?, &normalize_provider(text))

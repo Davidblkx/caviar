@@ -278,9 +278,17 @@ pub struct InvoiceQuery {
     pub status: Option<InvoiceStatus>,
     pub user_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
+    /// Case-insensitive substring of the provider.
+    pub provider: Option<String>,
     /// Inclusive bounds on `invoice_date`.
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
+    /// Inclusive bounds on `due_date`.
+    pub due_from: Option<NaiveDate>,
+    pub due_to: Option<NaiveDate>,
+    /// Inclusive bounds on `amount_cents`.
+    pub min_amount_cents: Option<i64>,
+    pub max_amount_cents: Option<i64>,
     pub limit: Option<u32>,
     #[serde(default)]
     pub offset: u32,
@@ -378,6 +386,7 @@ pub struct LedgerRowInput {
 pub struct LedgerQuery {
     pub kind: Option<LedgerKind>,
     pub account_id: Option<Uuid>,
+    pub credit_card_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
     /// Inclusive bounds on `date`.

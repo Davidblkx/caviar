@@ -278,34 +278,39 @@ pub async fn delete_mapping(conn: &mut Conn, id: Uuid) -> Res<bool> {
 /// Category for already-normalized text: an exact mapping wins, otherwise the longest
 /// `contains` pattern found in the text.
 pub async fn lookup_category(conn: &mut Conn, normalized: &str) -> Res<Option<Uuid>> {
+    Ok(lookup_mapping(conn, normalized)
+        .await?
+        .map(|m| m.category_id))
+}
+
+/// The mapping for a normalized provider: an exact pattern wins, then the longest
+/// `contains` pattern.
+pub async fn lookup_mapping(conn: &mut Conn, normalized: &str) -> Res<Option<ProviderMappingDto>> {
     if normalized.is_empty() {
         return Ok(None);
     }
-    let exact: Option<String> = sqlx::query_scalar(
-        "SELECT category_id FROM provider_category_mappings
-         WHERE match_mode = 'exact' AND provider_pattern = ?",
-    )
+    let exact = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{MAPPING_SELECT} WHERE m.match_mode = 'exact' AND m.provider_pattern = ?"
+    )))
     .bind(normalized)
     .fetch_optional(&mut *conn)
     .await?;
-    let found = match exact {
-        Some(id) => Some(id),
+    let row = match exact {
+        Some(row) => Some(row),
         None => {
-            sqlx::query_scalar(
-                "SELECT category_id FROM provider_category_mappings
-                 WHERE match_mode = 'contains' AND provider_pattern != ''
-                   AND instr(?, provider_pattern) > 0
-                 ORDER BY length(provider_pattern) DESC, provider_pattern
-                 LIMIT 1",
-            )
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{MAPPING_SELECT}
+                 WHERE m.match_mode = 'contains' AND m.provider_pattern != ''
+                   AND instr(?, m.provider_pattern) > 0
+                 ORDER BY length(m.provider_pattern) DESC, m.provider_pattern
+                 LIMIT 1"
+            )))
             .bind(normalized)
             .fetch_optional(&mut *conn)
             .await?
         }
     };
-    found
-        .map(|id| parse_uuid("provider_category_mappings.category_id", &id))
-        .transpose()
+    row.as_ref().map(mapping).transpose()
 }
 
 // ======================================================================= accounts
@@ -687,6 +692,9 @@ pub async fn list_invoices(
          WHERE {status_clause}
            AND (?3 IS NULL OR i.user_id = ?3) AND (?4 IS NULL OR i.category_id = ?4)
            AND (?5 IS NULL OR i.invoice_date >= ?5) AND (?6 IS NULL OR i.invoice_date <= ?6)
+           AND (?9 IS NULL OR instr(lower(i.provider), lower(?9)) > 0)
+           AND (?10 IS NULL OR i.due_date >= ?10) AND (?11 IS NULL OR i.due_date <= ?11)
+           AND (?12 IS NULL OR i.amount_cents >= ?12) AND (?13 IS NULL OR i.amount_cents <= ?13)
          ORDER BY i.invoice_date DESC, i.id DESC
          LIMIT ?7 OFFSET ?8"
     )))
@@ -698,6 +706,16 @@ pub async fn list_invoices(
     .bind(q.to.map(fmt_date))
     .bind(page(q.limit))
     .bind(i64::from(q.offset))
+    .bind(
+        q.provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty()),
+    )
+    .bind(q.due_from.map(fmt_date))
+    .bind(q.due_to.map(fmt_date))
+    .bind(q.min_amount_cents)
+    .bind(q.max_amount_cents)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|r| invoice(r, today)).collect()
@@ -910,6 +928,7 @@ pub async fn list_ledger(conn: &mut Conn, q: &LedgerQuery) -> Res<Vec<LedgerRowD
          WHERE (?1 IS NULL OR r.kind = ?1) AND (?2 IS NULL OR r.account_id = ?2)
            AND (?3 IS NULL OR r.category_id = ?3) AND (?4 IS NULL OR r.user_id = ?4)
            AND (?5 IS NULL OR r.date >= ?5) AND (?6 IS NULL OR r.date <= ?6)
+           AND (?9 IS NULL OR r.credit_card_id = ?9)
          ORDER BY r.date DESC, r.id DESC
          LIMIT ?7 OFFSET ?8"
     )))
@@ -921,6 +940,7 @@ pub async fn list_ledger(conn: &mut Conn, q: &LedgerQuery) -> Res<Vec<LedgerRowD
     .bind(q.to.map(fmt_date))
     .bind(page(q.limit))
     .bind(i64::from(q.offset))
+    .bind(opt_str(q.credit_card_id))
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(ledger).collect()

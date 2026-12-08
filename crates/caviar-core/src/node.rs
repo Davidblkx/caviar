@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::config::{ConfigFieldSchema, ConfigStore};
+use crate::domain::DomainServices;
+use crate::event_bus::EventOrigin;
 use crate::files::StoredFileService;
 use crate::interpolate::{InterpolationScope, JobMetaRef, StoredNodeResult};
 use crate::workspace::{WorkspaceHandle, WorkspaceManager};
@@ -311,6 +313,10 @@ pub struct NodeContext {
     /// Live configuration: read it on each run so edits apply immediately.
     pub config: Arc<ConfigStore>,
     pub services: Arc<NodeServices>,
+    /// Finance and package services (mutations emit domain events).
+    pub domain: Arc<DomainServices>,
+    /// Lineage for events this step causes, so the loop guard sees them.
+    pub origin: EventOrigin,
     /// The person's response when resuming from `WaitUser`.
     pub resume_payload: Option<RRValue>,
     /// The job's trigger input (`$input`).

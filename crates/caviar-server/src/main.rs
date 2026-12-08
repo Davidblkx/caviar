@@ -6,7 +6,6 @@ use caviar_core::auth::PasswordVerifier;
 use caviar_core::config::{ConfigStore, core_config_schema};
 use caviar_core::env::AppEnv;
 use caviar_core::events::EventCatalog;
-use caviar_core::node::NodeRegistry;
 use caviar_core::workflow::audit_workflows_on_startup;
 use caviar_server::{AppState, CRATE_VERSION, build_router};
 use caviar_storage::db::DB_FILE_NAME;
@@ -39,7 +38,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut env = AppEnv::from_os_env()?;
     tracing::debug!(?env, "loaded environment");
 
-    let config = ConfigStore::load_or_init(&env.data_folder, core_config_schema())?;
+    let registry = caviar_nodes::build_default_registry(caviar_server::http_client()?)?;
+    tracing::info!(nodes = registry.len(), "built-in nodes registered");
+    // Core settings first; nodes may add their own (a path is declared once).
+    let mut schema = core_config_schema();
+    for field in registry.collect_config_schemas() {
+        if !schema.iter().any(|f| f.path == field.path) {
+            schema.push(field);
+        }
+    }
+    let config = ConfigStore::load_or_init(&env.data_folder, schema)?;
     tracing::info!(path = %config.file_path().display(), "configuration loaded");
 
     let static_dir = resolve_static_dir();
@@ -57,9 +65,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let verifier =
         tokio::task::spawn_blocking(move || PasswordVerifier::from_plain(&password)).await??;
 
-    let mut registry = NodeRegistry::new();
-    caviar_nodes::register_flow_and_human_nodes(&mut registry)?;
-    caviar_nodes::register_io_external_nodes(&mut registry, caviar_server::http_client()?)?;
     let invalidated = audit_workflows_on_startup(
         &WorkflowRepo::new(db.clone()),
         &registry,

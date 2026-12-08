@@ -144,3 +144,141 @@ pub fn status_outcome(service: &str, status: reqwest::StatusCode, detail: &str) 
         NodeOutcome::fail(reason)
     }
 }
+
+/// A DTO as an `RRValue` (via JSON).
+pub fn to_rr<T: serde::Serialize>(value: &T) -> RRValue {
+    serde_json::to_value(value)
+        .map(from_json)
+        .unwrap_or_default()
+}
+
+/// Optional UUID input; `""` counts as unset.
+pub fn opt_uuid(input: &RRValue, key: &str) -> Result<Option<uuid::Uuid>, String> {
+    match opt(input, key) {
+        None => Ok(None),
+        Some(RRValue::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(RRValue::String(s)) => s
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("`{key}` must be a UUID, got `{s}`")),
+        Some(other) => Err(format!("`{key}` must be a UUID, got {}", other.type_name())),
+    }
+}
+
+pub fn req_uuid(input: &RRValue, key: &str) -> Result<uuid::Uuid, String> {
+    opt_uuid(input, key)?.ok_or_else(|| format!("`{key}` is required"))
+}
+
+/// Optional list of UUIDs (a single UUID string is accepted too).
+pub fn opt_uuids(input: &RRValue, key: &str) -> Result<Option<Vec<uuid::Uuid>>, String> {
+    match opt(input, key) {
+        None => Ok(None),
+        Some(RRValue::String(_)) => Ok(opt_uuid(input, key)?.map(|id| vec![id])),
+        Some(RRValue::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .and_then(|s| s.trim().parse().ok())
+                    .ok_or_else(|| format!("`{key}` must contain only UUIDs"))
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(other) => Err(format!(
+            "`{key}` must be a list of UUIDs, got {}",
+            other.type_name()
+        )),
+    }
+}
+
+/// Optional date: `YYYY-MM-DD`, or an RFC 3339 timestamp (its date part).
+pub fn opt_date(input: &RRValue, key: &str) -> Result<Option<chrono::NaiveDate>, String> {
+    let Some(raw) = opt_nonempty(input, key) else {
+        return Ok(None);
+    };
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
+        return Ok(Some(date));
+    }
+    chrono::DateTime::parse_from_rfc3339(&raw)
+        .map(|dt| Some(dt.date_naive()))
+        .map_err(|_| format!("`{key}` must be a date (YYYY-MM-DD), got `{raw}`"))
+}
+
+/// Optional RFC 3339 timestamp (a bare date means midnight UTC).
+pub fn opt_datetime(
+    input: &RRValue,
+    key: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    let Some(raw) = opt_nonempty(input, key) else {
+        return Ok(None);
+    };
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&raw) {
+        return Ok(Some(dt.with_timezone(&chrono::Utc)));
+    }
+    chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d")
+        .map(|d| Some(d.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc()))
+        .map_err(|_| format!("`{key}` must be an RFC 3339 timestamp, got `{raw}`"))
+}
+
+/// Parses an enum from its snake_case name.
+pub fn opt_enum<T: std::str::FromStr>(input: &RRValue, key: &str) -> Result<Option<T>, String> {
+    match opt_nonempty(input, key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .to_lowercase()
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("`{key}` has an unknown value `{raw}`")),
+    }
+}
+
+/// Amount in cents: an integer ≥ 0 (numeric strings accepted).
+pub fn opt_cents(input: &RRValue, key: &str) -> Result<Option<i64>, String> {
+    match opt_i64(input, key)? {
+        Some(c) if c < 0 => Err(format!("`{key}` must not be negative")),
+        other => Ok(other),
+    }
+}
+
+/// Domain errors: invalid input and conflicts are permanent, storage errors transient.
+pub fn domain_failure(error: caviar_core::domain::DomainError) -> NodeOutcome {
+    use caviar_core::domain::DomainError;
+    match error {
+        DomainError::NotFound(what) => NodeOutcome::fail(format!("{what} not found")),
+        DomainError::Invalid(msg) => NodeOutcome::fail(msg),
+        DomainError::Conflict(msg) => NodeOutcome::fail(format!("conflict: {msg}")),
+        DomainError::Storage(e) => NodeOutcome::retry(format!("storage error: {e}")),
+        DomainError::Engine(e) => NodeOutcome::retry(format!("engine error: {e}")),
+    }
+}
+
+/// Unwraps a domain result, returning the failure outcome on error.
+macro_rules! try_domain {
+    ($expr:expr) => {
+        match $expr {
+            Ok(value) => value,
+            Err(error) => return $crate::util::domain_failure(error),
+        }
+    };
+}
+pub(crate) use try_domain;
+
+/// The `emit_events` input every mutating domain node accepts.
+pub fn emit_events_field() -> caviar_core::node::NodeField {
+    caviar_core::node::NodeField::optional(
+        "emit_events",
+        caviar_core::node::NodeFieldType::Bool,
+        "Emit domain events for this change",
+    )
+    .with_default(true)
+}
+
+/// Default currency from the live settings.
+pub async fn default_currency(ctx: &NodeContext) -> String {
+    ctx.config
+        .get_string("general.default_currency")
+        .await
+        .map(|c| c.trim().to_uppercase())
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "EUR".into())
+}

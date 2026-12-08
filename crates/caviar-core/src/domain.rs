@@ -1,6 +1,8 @@
 //! Shared plumbing for domain services (finance, packages): error type, mutation context,
 //! and committing a change together with the events it emits.
 
+use std::sync::Arc;
+
 use caviar_protocol::jobs::JobStatus;
 use caviar_protocol::sse::SseEvent;
 use caviar_storage::StorageError;
@@ -9,7 +11,9 @@ use serde::Serialize;
 use sqlx::{Sqlite, Transaction};
 
 use crate::event_bus::{EngineError, EventDispatcher, EventOrigin};
+use crate::finance::FinanceService;
 use crate::node::EmittedEvent;
+use crate::packages::PackageService;
 use crate::sse::SseHub;
 
 #[derive(Debug, thiserror::Error)]
@@ -109,4 +113,26 @@ pub async fn commit_with_events(
         dispatcher.notify_worker();
     }
     Ok(())
+}
+
+/// Domain services shared by the API and workflow nodes (one instance per engine).
+pub struct DomainServices {
+    pub finance: Arc<FinanceService>,
+    pub packages: Arc<PackageService>,
+}
+
+impl MutationCtx {
+    /// A mutation made by a workflow node: events carry the job's lineage.
+    pub fn node(emit_events: bool, origin: &EventOrigin) -> Self {
+        Self {
+            emit_events,
+            origin: Some(origin.clone()),
+        }
+    }
+}
+
+impl std::fmt::Debug for DomainServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DomainServices").finish_non_exhaustive()
+    }
 }

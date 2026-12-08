@@ -6,8 +6,10 @@ use caviar_core::node::{NodeRegistry, RegistryError};
 
 pub mod external;
 pub mod files;
+pub mod finance;
 pub mod flow;
 pub mod human;
+pub mod packages;
 pub mod proton;
 mod util;
 
@@ -45,4 +47,29 @@ pub fn register_io_external_nodes(
     registry.register(Arc::new(external::Telegram::new(http.clone())))?;
     registry.register(Arc::new(external::Request::new(http)))?;
     Ok(())
+}
+
+/// Registers the finance and package nodes.
+pub fn register_domain_nodes(registry: &mut NodeRegistry) -> Result<(), RegistryError> {
+    registry.register(Arc::new(finance::CreateInvoice))?;
+    registry.register(Arc::new(finance::UpdateInvoice))?;
+    registry.register(Arc::new(finance::FindInvoices))?;
+    registry.register(Arc::new(finance::ConsolidateInvoice))?;
+    registry.register(Arc::new(finance::CreateLedgerRow))?;
+    registry.register(Arc::new(finance::FindLedgerRows))?;
+    registry.register(Arc::new(finance::LookupCategory))?;
+    registry.register(Arc::new(finance::BudgetStatus))?;
+    registry.register(Arc::new(packages::PackageCreate))?;
+    registry.register(Arc::new(packages::PackageUpdate))?;
+    registry.register(Arc::new(packages::PackageFind))?;
+    Ok(())
+}
+
+/// Every built-in node. HTTP nodes share `http` (the server's client).
+pub fn build_default_registry(http: reqwest::Client) -> Result<NodeRegistry, RegistryError> {
+    let mut registry = NodeRegistry::new();
+    register_flow_and_human_nodes(&mut registry)?;
+    register_io_external_nodes(&mut registry, http)?;
+    register_domain_nodes(&mut registry)?;
+    Ok(registry)
 }
