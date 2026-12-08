@@ -84,6 +84,18 @@ async fn upload_download_delete_roundtrip() {
     let pdf_id = files[0]["id"].as_str().unwrap().to_owned();
     let html_id = files[1]["id"].as_str().unwrap().to_owned();
 
+    // Metadata without the content.
+    let res = app
+        .get(
+            &format!("/api/v1/files/{pdf_id}/meta"),
+            Some(session.clone()),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let meta = res.json();
+    assert_eq!(meta["original_filename"], "Fatura Luz (março).pdf");
+    assert_eq!(meta["mime_type"], "application/pdf");
+
     // Exact bytes and safe headers.
     let res = app
         .get(&format!("/api/v1/files/{pdf_id}"), Some(session.clone()))

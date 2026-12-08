@@ -1,0 +1,246 @@
+import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Link2, Paperclip, Pencil, Plus, Trash2, Wallet } from "lucide-react";
+import { api, call } from "../../api/client.ts";
+import MoneyText from "../../components/MoneyText.tsx";
+import StatusBadge from "../../components/StatusBadge.tsx";
+import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
+import { useDebounced } from "../../lib/hooks.ts";
+import { formatDate, humanize } from "../../lib/format.ts";
+import ConsolidationDrawer from "./ConsolidationDrawer.tsx";
+import FilesModal from "./FilesModal.tsx";
+import InvoiceFormDrawer from "./InvoiceFormDrawer.tsx";
+import { CategoryPill, UserLabel, confirmDelete } from "./common.tsx";
+import {
+  byId,
+  isOpen,
+  ownerQuery,
+  useCategories,
+  useDefaultCurrency,
+  useFinanceAction,
+  useFinanceUsers,
+  useInvoices,
+  type Invoice,
+  type InvoiceStatus,
+  type Owner,
+} from "./financeData.ts";
+
+const STATUSES: InvoiceStatus[] = ["unpaid", "partially_paid", "overdue", "paid", "cancelled"];
+const PAGE = 100;
+
+export default function InvoicesTab({ owner }: { owner: Owner }) {
+  const [params, setParams] = useSearchParams();
+  const status = (STATUSES as string[]).includes(params.get("status") ?? "") ? (params.get("status") as InvoiceStatus) : undefined;
+  const [categoryId, setCategoryId] = useState("");
+  const [provider, setProvider] = useState("");
+  const [page, setPage] = useState(0);
+  const debounced = useDebounced(provider.trim(), 300);
+  const invoices = useInvoices({
+    status,
+    category_id: categoryId || undefined,
+    provider: debounced || undefined,
+    ...ownerQuery(owner),
+    limit: PAGE,
+    offset: page * PAGE,
+  });
+  const users = useFinanceUsers();
+  const categories = useCategories();
+  const currency = useDefaultCurrency();
+  const { busy, run } = useFinanceAction();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<Invoice | "new" | null>(null);
+  const [reconciling, setReconciling] = useState<string[] | null>(null);
+  const [viewing, setViewing] = useState<Invoice | null>(null);
+
+  const setStatus = (s: InvoiceStatus | undefined) => {
+    const p = new URLSearchParams(params);
+    if (s) p.set("status", s);
+    else p.delete("status");
+    setParams(p, { replace: true });
+    setPage(0);
+    setSelected(new Set());
+  };
+
+  const error = invoices.error ?? users.error ?? categories.error;
+  const rows = invoices.data ?? [];
+  const selectable = rows.filter(isOpen);
+  // Only invoices still on screen and open can stay selected.
+  const chosen = selectable.filter((i) => selected.has(i.id));
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const userMap = byId(users.data);
+  const categoryMap = byId(categories.data);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by status">
+          {[undefined, ...STATUSES].map((s) => (
+            <button
+              key={s ?? "all"}
+              type="button"
+              onClick={() => setStatus(s)}
+              aria-pressed={status === s}
+              className={`h-7 rounded-full border px-3 text-[12px] ${status === s ? "border-accent-blue bg-accent-blue/15 text-bright" : "border-subtle text-muted hover:text-bright"}`}
+            >
+              {s ? humanize(s) : "All"}
+            </button>
+          ))}
+        </div>
+        <select className={inputCls("w-44")} value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(0); }} aria-label="Filter by category">
+          <option value="">All categories</option>
+          {(categories.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <input className={inputCls("w-52")} placeholder="Search provider" value={provider} onChange={(e) => { setProvider(e.target.value); setPage(0); }} aria-label="Search provider" />
+        <div className="ml-auto flex gap-2">
+          {chosen.length > 0 && (
+            <Button icon={Link2} onClick={() => setReconciling(chosen.map((i) => i.id))}>
+              Reconcile selected ({chosen.length})
+            </Button>
+          )}
+          <Button variant="primary" icon={Plus} onClick={() => setEditing("new")}>New invoice</Button>
+        </div>
+      </div>
+
+      {error ? (
+        <ErrorBanner error={error} />
+      ) : !invoices.data || !users.data || !categories.data ? (
+        <Spinner />
+      ) : rows.length === 0 ? (
+        <EmptyState>No invoices match.</EmptyState>
+      ) : (
+        <div className="overflow-x-auto rounded-md border border-subtle bg-surface">
+          <table className="w-full text-[13px]">
+            <thead className="border-b border-subtle text-left text-[11px] tracking-wide text-muted uppercase">
+              <tr>
+                <th className="w-8 px-3 py-2">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all open invoices"
+                    checked={selectable.length > 0 && chosen.length === selectable.length}
+                    onChange={(e) => setSelected(new Set(e.target.checked ? selectable.map((i) => i.id) : []))}
+                    className="accent-[var(--accent-blue)]"
+                  />
+                </th>
+                <th className="px-2 py-2 font-medium">Provider</th>
+                <th className="px-2 py-2 font-medium">Category</th>
+                <th className="px-2 py-2 font-medium">User</th>
+                <th className="px-2 py-2 font-medium">Invoice date</th>
+                <th className="px-2 py-2 font-medium">Due</th>
+                <th className="px-2 py-2 text-right font-medium">Amount / paid</th>
+                <th className="px-2 py-2 font-medium">Status</th>
+                <th className="px-4 py-2 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((i) => {
+                const overdue = i.status === "overdue";
+                const pct = i.amount_cents > 0 ? Math.min(100, (i.paid_cents * 100) / i.amount_cents) : 100;
+                return (
+                  <tr key={i.id} className={`border-b border-subtle last:border-0 ${selected.has(i.id) ? "bg-accent-blue/5" : ""}`}>
+                    <td className="px-3 py-2">
+                      {isOpen(i) && (
+                        <input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.provider}`} className="accent-[var(--accent-blue)]" />
+                      )}
+                    </td>
+                    <td className="max-w-[260px] px-2 py-2">
+                      <div className="truncate text-bright">{i.provider}</div>
+                      {(i.reference || i.description) && (
+                        <div className="truncate text-[11px] text-muted">
+                          {i.reference && <span className="font-mono">{i.reference}</span>}
+                          {i.reference && i.description && " · "}
+                          {i.description}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2 py-2"><CategoryPill category={i.category_id ? categoryMap.get(i.category_id) : null} /></td>
+                    <td className="px-2 py-2 text-xs"><UserLabel users={userMap} id={i.user_id} /></td>
+                    <td className="px-2 py-2 text-xs whitespace-nowrap text-muted">{formatDate(i.invoice_date)}</td>
+                    <td className={`px-2 py-2 text-xs whitespace-nowrap ${overdue ? "font-medium text-accent-red" : "text-muted"}`}>{formatDate(i.due_date)}</td>
+                    <td className="px-2 py-2 text-right">
+                      <MoneyText cents={i.amount_cents} currency={i.currency} className="text-bright" />
+                      {i.paid_cents > 0 && i.status !== "paid" && (
+                        <div className="mt-1 ml-auto flex w-24 items-center gap-1.5">
+                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-elevated" role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Paid">
+                            <div className="h-full bg-accent-green" style={{ width: `${pct}%` }} />
+                          </div>
+                          <MoneyText cents={i.paid_cents} currency={i.currency} className="text-[10px] text-muted" />
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2 py-2"><StatusBadge status={i.status} /></td>
+                    <td className="px-4 py-2">
+                      <div className="flex justify-end gap-0.5">
+                        {isOpen(i) && (
+                          <Button size="sm" icon={Wallet} onClick={() => setReconciling([i.id])}>Pay / reconcile</Button>
+                        )}
+                        {!isOpen(i) && i.allocations.length > 0 && (
+                          <Button size="sm" variant="ghost" icon={Link2} onClick={() => setReconciling([i.id])} aria-label={`Payments of ${i.provider}`} title="Linked payments" />
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={Paperclip}
+                          disabled={i.file_ids.length === 0}
+                          onClick={() => setViewing(i)}
+                          aria-label={`${i.file_ids.length} attachments`}
+                          title={i.file_ids.length ? "View files" : "No files"}
+                        >
+                          {i.file_ids.length > 0 ? i.file_ids.length : null}
+                        </Button>
+                        <Button size="sm" variant="ghost" icon={Pencil} onClick={() => setEditing(i)} aria-label={`Edit ${i.provider}`} />
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={Trash2}
+                          busy={busy === i.id}
+                          className="hover:text-accent-red"
+                          aria-label={`Delete ${i.provider}`}
+                          onClick={() =>
+                            confirmDelete(`the ${i.provider} invoice${i.allocations.length ? " and its payment links" : ""}`) &&
+                            void run(i.id, () => call(api.DELETE("/api/v1/finance/invoices/{id}", { params: { path: { id: i.id } } })), "Invoice deleted")
+                          }
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {(page > 0 || rows.length === PAGE) && (
+        <div className="flex items-center justify-end gap-2 text-xs text-muted">
+          <Button size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Newer</Button>
+          <span>Page {page + 1}</span>
+          <Button size="sm" disabled={rows.length < PAGE} onClick={() => setPage(page + 1)}>Older</Button>
+        </div>
+      )}
+      {editing && users.data && categories.data && (
+        <InvoiceFormDrawer
+          invoice={editing === "new" ? null : editing}
+          users={users.data}
+          categories={categories.data}
+          currency={currency}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {reconciling && (
+        <ConsolidationDrawer
+          invoiceIds={reconciling}
+          onClose={() => {
+            setReconciling(null);
+            setSelected(new Set());
+          }}
+        />
+      )}
+      {viewing && <FilesModal title={`${viewing.provider} · files`} fileIds={viewing.file_ids} onClose={() => setViewing(null)} />}
+    </div>
+  );
+}

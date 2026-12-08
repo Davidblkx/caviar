@@ -1,0 +1,180 @@
+import { useState } from "react";
+import { FileText, X } from "lucide-react";
+import { api, call, postForm, filesForm } from "../../api/client.ts";
+import Drawer from "../../components/Drawer.tsx";
+import FileDropZone from "../../components/FileDropZone.tsx";
+import { Button, Field, inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
+import { formatBytes } from "../../lib/format.ts";
+import { UserSelect } from "./common.tsx";
+import {
+  blankToNull,
+  today,
+  useFileMeta,
+  useFinanceAction,
+  type Category,
+  type FinanceUser,
+  type Invoice,
+  type StoredFile,
+} from "./financeData.ts";
+import { centsToDecimalInput, parseDecimalToCents } from "./moneyUtils.ts";
+
+const ACCEPT = [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv"];
+
+export default function InvoiceFormDrawer({
+  invoice,
+  users,
+  categories,
+  currency,
+  onClose,
+}: {
+  invoice: Invoice | null;
+  users: FinanceUser[];
+  categories: Category[];
+  currency: string;
+  onClose: () => void;
+}) {
+  const [f, setF] = useState({
+    provider: invoice?.provider ?? "",
+    reference: invoice?.reference ?? "",
+    description: invoice?.description ?? "",
+    amount: invoice ? centsToDecimalInput(invoice.amount_cents) : "",
+    currency: invoice?.currency ?? currency,
+    invoice_date: invoice?.invoice_date ?? today(),
+    due_date: invoice?.due_date ?? "",
+    category_id: invoice?.category_id ?? null,
+    user_id: invoice?.user_id ?? null,
+    cancelled: invoice?.status === "cancelled",
+  });
+  const [fileIds, setFileIds] = useState<string[]>(invoice?.file_ids ?? []);
+  const [newFiles, setNewFiles] = useState<File[]>([]);
+  const [touched, setTouched] = useState(false);
+  const { busy, run } = useFinanceAction();
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setF({ ...f, [k]: e.target.value });
+
+  const cents = parseDecimalToCents(f.amount);
+  const errors = {
+    provider: f.provider.trim() ? undefined : "Required",
+    amount: cents === null ? "Enter an amount like 42,10" : undefined,
+    currency: /^[A-Za-z]{3}$/.test(f.currency.trim()) ? undefined : "3 letters",
+    invoice_date: f.invoice_date ? undefined : "Required",
+    due_date: !f.due_date ? "Required" : f.due_date < f.invoice_date ? "Before the invoice date" : undefined,
+  };
+  const valid = Object.values(errors).every((e) => !e);
+  const paidSomething = (invoice?.paid_cents ?? 0) > 0;
+
+  const save = async () => {
+    setTouched(true);
+    if (!valid || cents === null) return;
+    const ok = await run(
+      "save",
+      async () => {
+        // Upload new attachments first so the invoice references stored files.
+        const uploaded = newFiles.length
+          ? await postForm<StoredFile[]>("/api/v1/files", filesForm(newFiles))
+          : [];
+        const body = {
+          provider: f.provider.trim(),
+          reference: blankToNull(f.reference),
+          description: blankToNull(f.description),
+          amount_cents: cents,
+          currency: f.currency.trim().toUpperCase(),
+          invoice_date: f.invoice_date,
+          due_date: f.due_date,
+          category_id: f.category_id,
+          user_id: f.user_id,
+          cancelled: f.cancelled,
+          file_ids: [...fileIds, ...uploaded.map((u) => u.id)],
+        };
+        return invoice
+          ? call(api.PUT("/api/v1/finance/invoices/{id}", { params: { path: { id: invoice.id } }, body }))
+          : call(api.POST("/api/v1/finance/invoices", { body }));
+      },
+      invoice ? "Invoice updated" : "Invoice created",
+    );
+    if (ok) onClose();
+  };
+
+  return (
+    <Drawer
+      title={invoice ? `Edit invoice · ${invoice.provider}` : "New invoice"}
+      onClose={onClose}
+      onSubmit={() => void save()}
+      width="max-w-lg"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={busy === "save"}>{invoice ? "Save" : "Create"}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Field label="Provider" required error={touched ? errors.provider : undefined}>
+          <input className={inputClass} value={f.provider} onChange={set("provider")} placeholder="EDP Comercial" />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Reference"><input className={inputCls("font-mono")} value={f.reference} onChange={set("reference")} /></Field>
+          <div className="grid grid-cols-[1fr_72px] gap-2">
+            <Field label="Amount" required error={touched ? errors.amount : undefined}>
+              <input className={inputCls("font-mono")} inputMode="decimal" value={f.amount} onChange={set("amount")} placeholder="42,10" />
+            </Field>
+            <Field label="Cur." error={touched ? errors.currency : undefined}>
+              <input className={inputCls("font-mono uppercase")} maxLength={3} value={f.currency} onChange={set("currency")} aria-label="Currency" />
+            </Field>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Invoice date" required error={touched ? errors.invoice_date : undefined}>
+            <input type="date" className={inputClass} value={f.invoice_date} onChange={set("invoice_date")} />
+          </Field>
+          <Field label="Due date" required error={touched ? errors.due_date : undefined}>
+            <input type="date" className={inputClass} value={f.due_date} onChange={set("due_date")} />
+          </Field>
+        </div>
+        <Field label="Description">
+          <textarea className={`${textareaClass} h-16 font-sans text-[13px]`} value={f.description} onChange={set("description")} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Category" hint="Leave blank to auto-assign via provider rules">
+            <select className={inputClass} value={f.category_id ?? ""} onChange={(e) => setF({ ...f, category_id: e.target.value || null })}>
+              <option value="">Auto</option>
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </Field>
+          <Field label="For"><UserSelect users={users} value={f.user_id} onChange={(user_id) => setF({ ...f, user_id })} /></Field>
+        </div>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={f.cancelled} onChange={(e) => setF({ ...f, cancelled: e.target.checked })} className="size-4 accent-[var(--accent-blue)]" disabled={paidSomething && !f.cancelled} />
+          Cancelled
+          {paidSomething && !f.cancelled && <span className="text-xs text-muted">(unlink its payments first)</span>}
+        </label>
+        <p className="text-xs text-muted">Paid, partially paid and overdue follow from linked payments and the due date.</p>
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-[13px] text-muted">Attachments</legend>
+          {fileIds.length > 0 && (
+            <ul className="flex flex-col gap-1">
+              {fileIds.map((id) => (
+                <AttachedFile key={id} id={id} onRemove={() => setFileIds((ids) => ids.filter((x) => x !== id))} />
+              ))}
+            </ul>
+          )}
+          <FileDropZone files={newFiles} onChange={setNewFiles} accept={ACCEPT} multiple />
+        </fieldset>
+      </div>
+    </Drawer>
+  );
+}
+
+function AttachedFile({ id, onRemove }: { id: string; onRemove: () => void }) {
+  const meta = useFileMeta(id);
+  return (
+    <li className="flex items-center gap-2 rounded border border-subtle px-2 py-1 text-[12px]">
+      <FileText className="size-3.5 text-muted" aria-hidden />
+      <span className="min-w-0 flex-1 truncate">{meta.data?.original_filename ?? "…"}</span>
+      {meta.data && <span className="font-mono text-[10px] text-muted">{formatBytes(meta.data.size_bytes)}</span>}
+      <button type="button" onClick={onRemove} className="text-muted hover:text-accent-red" aria-label="Detach file" title="Detach (the file stays stored)">
+        <X className="size-3.5" />
+      </button>
+    </li>
+  );
+}

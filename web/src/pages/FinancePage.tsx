@@ -1,10 +1,12 @@
 import { useSearchParams } from "react-router-dom";
-import PageHeader, { Placeholder } from "../components/PageHeader.tsx";
+import PageHeader from "../components/PageHeader.tsx";
 import { Tabs, inputCls } from "../components/ui.tsx";
 import FinanceOverviewTab from "../features/finance/FinanceOverviewTab.tsx";
 import AccountsCardsTab from "../features/finance/AccountsCardsTab.tsx";
 import CategoriesMappingsTab from "../features/finance/CategoriesMappingsTab.tsx";
 import UsersTab from "../features/finance/UsersTab.tsx";
+import InvoicesTab from "../features/finance/InvoicesTab.tsx";
+import LedgerTab from "../features/finance/LedgerTab.tsx";
 import { useFinanceUsers, useOwner } from "../features/finance/financeData.ts";
 
 const TABS = [
@@ -62,8 +64,8 @@ export default function FinancePage() {
         <Tabs tabs={[...TABS]} value={tab} onChange={selectTab} className="overflow-x-auto px-6 pt-3" />
         <div className="min-h-0 flex-1 overflow-auto p-6">
           {tab === "overview" && <FinanceOverviewTab owner={owner} />}
-          {tab === "invoices" && <Placeholder milestone="M4.2">Invoices.</Placeholder>}
-          {tab === "ledger" && <Placeholder milestone="M4.2">Ledger.</Placeholder>}
+          {tab === "invoices" && <InvoicesTab owner={owner} />}
+          {tab === "ledger" && <LedgerTab owner={owner} />}
           {tab === "accounts" && <AccountsCardsTab />}
           {tab === "categories" && <CategoriesMappingsTab />}
           {tab === "users" && <UsersTab />}

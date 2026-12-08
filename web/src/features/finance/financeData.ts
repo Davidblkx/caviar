@@ -124,3 +124,70 @@ export function byId<T extends { id: string }>(items: T[] | undefined): Map<stri
 
 /** Empty text → `null`, for optional string fields. */
 export const blankToNull = (s: string): string | null => (s.trim() === "" ? null : s.trim());
+
+// ------------------------------------------------------------ invoices & ledger
+
+export interface InvoiceFilter extends OwnerQuery {
+  status?: InvoiceStatus;
+  category_id?: string;
+  provider?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export const useInvoices = (filter: InvoiceFilter) =>
+  useQuery({
+    queryKey: ["finance", "invoices", filter],
+    queryFn: () => call(api.GET("/api/v1/finance/invoices", { params: { query: filter } })),
+  });
+
+export interface LedgerFilter extends OwnerQuery {
+  kind?: LedgerKind;
+  account_id?: string;
+  credit_card_id?: string;
+  category_id?: string;
+  search?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export const useLedger = (filter: LedgerFilter, enabled = true) =>
+  useQuery({
+    queryKey: ["finance", "ledger", filter],
+    queryFn: () => call(api.GET("/api/v1/finance/ledger", { params: { query: filter } })),
+    enabled,
+  });
+
+/** A stored file's name and type (content is at `fileUrl`). */
+export const useFileMeta = (id: string) =>
+  useQuery({
+    queryKey: ["files", id],
+    queryFn: () => call(api.GET("/api/v1/files/{id}/meta", { params: { path: { id } } })),
+    staleTime: Infinity,
+  });
+
+export const fileUrl = (id: string) => `/api/v1/files/${id}`;
+
+/** What is still owed on an invoice. */
+export const remainingCents = (i: Invoice) => Math.max(0, i.amount_cents - i.paid_cents);
+
+/** Invoices that can still take payments. */
+export const isOpen = (i: Invoice) => i.status !== "paid" && i.status !== "cancelled";
+
+/** Today as `YYYY-MM-DD` in local time. */
+export function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The configured default currency (from the summary, which every finance view loads). */
+export function useDefaultCurrency(): string {
+  const summary = useQuery({
+    queryKey: ["finance", "summary", "current", "all"],
+    queryFn: () => call(api.GET("/api/v1/finance/summary")),
+    staleTime: 60_000,
+  });
+  return summary.data?.currency ?? "EUR";
+}

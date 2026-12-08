@@ -40,6 +40,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
         .routes(routes!(download, remove))
+        .routes(routes!(metadata))
 }
 
 pub fn stored_file_dto(file: StoredFile) -> StoredFileDto {
@@ -139,6 +140,23 @@ async fn download(
         &meta.mime_type,
         &meta.original_filename,
     ))
+}
+
+/// A file's name, type and size without its content.
+#[utoipa::path(get, path = "/files/{id}/meta", tag = "files",
+    params(("id" = uuid::Uuid, Path)),
+    responses((status = 200, body = StoredFileDto), (status = 404, body = ApiErrorResponse)))]
+async fn metadata(
+    State(state): State<AppState>,
+    _auth: RequireRead,
+    Path(id): Path<String>,
+) -> Result<Json<StoredFileDto>, ApiError> {
+    let meta = state
+        .files
+        .get_meta(parse_id(&id)?)
+        .await?
+        .ok_or_else(|| ApiError::not_found("File not found"))?;
+    Ok(Json(stored_file_dto(meta)))
 }
 
 /// A download response: safe types inline, everything else as an attachment, never
