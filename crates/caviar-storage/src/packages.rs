@@ -57,6 +57,9 @@ pub async fn list(conn: &mut SqliteConnection, q: &PackageListQuery) -> Res<Vec<
            AND (?3 IS NULL OR user_id = ?3) AND (?4 IS NULL OR invoice_id = ?4)
            AND (?5 IS NULL OR lower(provider) = lower(?5))
            AND (?6 IS NULL OR tracking_id = ?6)
+           AND (?9 = 0 OR user_id IS NULL)
+           AND (?10 IS NULL OR instr(lower(description || ' ' || provider || ' ' ||
+                                           COALESCE(tracking_id, '')), lower(?10)) > 0)
          ORDER BY updated_at DESC, id DESC
          LIMIT ?7 OFFSET ?8",
     )
@@ -68,6 +71,8 @@ pub async fn list(conn: &mut SqliteConnection, q: &PackageListQuery) -> Res<Vec<
     .bind(q.tracking_id.as_deref())
     .bind(i64::from(q.limit.unwrap_or(100).clamp(1, 1000)))
     .bind(i64::from(q.offset))
+    .bind(q.shared_only)
+    .bind(q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(package).collect()

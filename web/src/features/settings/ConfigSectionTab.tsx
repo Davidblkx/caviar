@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Eye, EyeOff, Trash2, Undo2 } from "lucide-react";
 import type { ConfigField } from "../../api/types.ts";
-import { Field, inputClass } from "../../components/ui.tsx";
+import { Field, inputClass, inputCls } from "../../components/ui.tsx";
 import { HIDDEN, checkValue, getPath, type ConfigDraft } from "./configModel.ts";
 
 /** One config section's fields, editing the shared draft. */
@@ -168,7 +168,7 @@ function SecretField({
       <div className="flex gap-2">
         <div className="relative flex-1">
           <input
-            className={`${inputClass} pr-9 font-mono`}
+            className={inputCls("pr-9 font-mono")}
             type={reveal ? "text" : "password"}
             autoComplete="new-password"
             value={typed}

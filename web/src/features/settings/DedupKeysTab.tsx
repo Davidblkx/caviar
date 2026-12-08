@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { api, call, errorMessage } from "../../api/client.ts";
 import type { DedupEntry } from "../../api/types.ts";
-import { Button, Card, EmptyState, ErrorBanner, JsonView, Spinner, inputClass } from "../../components/ui.tsx";
+import { Button, Card, EmptyState, ErrorBanner, JsonView, Spinner, inputCls } from "../../components/ui.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { useDebounced } from "../../lib/hooks.ts";
 import { formatDateTime } from "../../lib/format.ts";
@@ -45,7 +45,7 @@ export default function DedupKeysTab() {
       title="Deduplication keys"
       actions={
         <input
-          className={`${inputClass} h-7 w-56`}
+          className={inputCls("h-7 w-56")}
           placeholder="Filter by scope"
           aria-label="Filter by scope"
           value={scope}

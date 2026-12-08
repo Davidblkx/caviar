@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check, Copy, KeyRound, Plus } from "lucide-react";
 import { api, call, errorMessage } from "../../api/client.ts";
 import type { ApiToken, TokenScope } from "../../api/types.ts";
-import { Button, Card, EmptyState, ErrorBanner, Field, Modal, Spinner, inputClass } from "../../components/ui.tsx";
+import { Button, Card, EmptyState, ErrorBanner, Field, Modal, Spinner, inputClass, inputCls } from "../../components/ui.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { formatDateTime, relativeTime } from "../../lib/format.ts";
 import { useNow } from "../../lib/useNow.ts";
@@ -148,7 +148,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (name: string, token: strin
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Phone" />
           </Field>
           <Field label="Expires in (days)" hint="Empty: never" error={daysValid ? undefined : "Whole days, at least 1"}>
-            <input className={`${inputClass} font-mono`} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+            <input className={inputCls("font-mono")} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
           </Field>
         </div>
         <fieldset className="flex flex-col gap-1.5">
@@ -210,7 +210,7 @@ function CopyOnceModal({ name, token, onClose }: { name: string; token: string; 
             value={token}
             aria-label="New API token"
             onFocus={(e) => e.target.select()}
-            className={`${inputClass} font-mono text-[12px]`}
+            className={inputCls("font-mono text-[12px]")}
           />
           <Button icon={copied ? Check : Copy} onClick={() => void copy()}>
             {copied ? "Copied" : "Copy"}

@@ -102,6 +102,11 @@ fn invoice_output() -> Vec<NodeField> {
         NodeField::optional("category_id", T::String, "Category"),
         NodeField::optional("user_id", T::String, "Finance user"),
         NodeField::required("file_ids", T::Array, "Attached file ids"),
+        NodeField::required(
+            "allocations",
+            T::Array,
+            "Ledger rows paying it: [{ ledger_row_id, allocated_cents, date, description }]",
+        ),
         NodeField::required("created_at", T::String, "Created at"),
         NodeField::required("updated_at", T::String, "Last updated at"),
     ]

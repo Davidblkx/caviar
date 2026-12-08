@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
-import { inputClass } from "../../../components/ui.tsx";
+import { inputCls } from "../../../components/ui.tsx";
 import { isObject } from "../graphUtils.ts";
 import VariablePickerPopover, { type PickerScope } from "./VariablePickerPopover.tsx";
 
@@ -54,7 +54,7 @@ export default function SwitchCaseEditor({
           <div key={i} className="flex flex-col gap-1.5 rounded border border-subtle bg-canvas p-2">
             <div className="flex items-center gap-1.5">
               <input
-                className={`${inputClass} h-7 w-28 font-mono text-[11px] ${dup || badKey ? "border-accent-red" : ""}`}
+                className={inputCls(`h-7 w-28 font-mono text-[11px] ${dup || badKey ? "border-accent-red" : ""}`)}
                 value={c.key}
                 aria-label={`Case ${i + 1} key`}
                 onChange={(e) => {
@@ -64,7 +64,7 @@ export default function SwitchCaseEditor({
                 }}
               />
               <input
-                className={`${inputClass} h-7 min-w-0 flex-1 text-[11px]`}
+                className={inputCls("h-7 min-w-0 flex-1 text-[11px]")}
                 placeholder="Label"
                 value={c.label ?? ""}
                 aria-label={`Case ${i + 1} label`}
@@ -76,7 +76,7 @@ export default function SwitchCaseEditor({
             </div>
             <div className="flex items-start gap-1.5">
               <input
-                className={`${inputClass} h-7 font-mono text-[11px]`}
+                className={inputCls("h-7 font-mono text-[11px]")}
                 placeholder='$status == "paid"'
                 value={c.expr}
                 aria-label={`Case ${i + 1} expression`}

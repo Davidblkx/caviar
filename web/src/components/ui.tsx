@@ -102,8 +102,20 @@ export function EmptyState({ children }: { children: ReactNode }) {
   return <p className="p-4 text-center text-sm text-muted">{children}</p>;
 }
 
-export const inputClass =
-  "h-8 w-full rounded border border-strong bg-canvas px-2.5 text-[13px] text-bright outline-none placeholder:text-muted focus:border-accent-blue disabled:opacity-60";
+const inputBase =
+  "rounded border border-strong bg-canvas px-2.5 text-[13px] text-bright outline-none placeholder:text-muted focus:border-accent-blue disabled:opacity-60";
+
+export const inputClass = `h-8 w-full ${inputBase}`;
+
+/**
+ * `inputClass` plus extra classes. The default height and full width are left out when
+ * `extra` sets its own, since Tailwind does not let a later class override an earlier one.
+ */
+export function inputCls(extra: string): string {
+  const height = /(^|\s)h-/.test(extra) ? "" : "h-8 ";
+  const width = /(^|\s)(w-|flex-|min-w-)/.test(extra) ? "" : "w-full ";
+  return `${height}${width}${inputBase} ${extra}`;
+}
 
 export const textareaClass =
   "w-full rounded border border-strong bg-canvas px-2.5 py-2 font-mono text-xs text-bright outline-none placeholder:text-muted focus:border-accent-blue";
@@ -237,10 +249,18 @@ export function JsonView({ value, className = "" }: { value: unknown; className?
 }
 
 /** A thin horizontal progress bar; turns amber at 80% and red above 100%. */
-export function ProgressBar({ percent }: { percent: number }) {
-  const color = percent > 100 ? "bg-accent-red" : percent >= 80 ? "bg-accent-amber" : "bg-accent-green";
+/** Budget-style meter: green below 75 %, amber up to 100 %, red at or over the limit. */
+export function ProgressBar({ percent, label }: { percent: number; label?: string }) {
+  const color = percent >= 100 ? "bg-accent-red" : percent >= 75 ? "bg-accent-amber" : "bg-accent-green";
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+    <div
+      className="h-1.5 w-full overflow-hidden rounded-full bg-elevated"
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(Math.min(100, Math.max(0, percent)))}
+      aria-label={label}
+    >
       <div className={`h-full rounded-full ${color}`} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
     </div>
   );

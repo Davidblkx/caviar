@@ -415,5 +415,16 @@ async fn summary(
     _: RequireRead,
     ApiQuery(q): ApiQuery<SummaryQuery>,
 ) -> ApiResult<Json<FinanceSummaryDto>> {
-    Ok(Json(state.finance.summary(q.month.as_deref()).await?))
+    Ok(Json(
+        state
+            .finance
+            .summary(
+                q.month.as_deref(),
+                caviar_storage::finance::Owner {
+                    user_id: q.user_id,
+                    shared_only: q.shared_only,
+                },
+            )
+            .await?,
+    ))
 }

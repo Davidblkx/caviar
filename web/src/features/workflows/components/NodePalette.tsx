@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import type { NodeCatalogEntry } from "../../../api/types.ts";
 import { CATEGORY_META, CATEGORY_ORDER } from "../studioContext.ts";
-import { inputClass } from "../../../components/ui.tsx";
+import { inputCls } from "../../../components/ui.tsx";
 
 export const NODE_DRAG_TYPE = "application/x-caviar-node";
 
@@ -33,7 +33,7 @@ export default function NodePalette({
       <div className="relative border-b border-subtle p-2">
         <Search className="pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/2 text-muted" aria-hidden />
         <input
-          className={`${inputClass} pl-7`}
+          className={inputCls("pl-7")}
           placeholder="Search nodes"
           value={query}
           onChange={(e) => setQuery(e.target.value)}

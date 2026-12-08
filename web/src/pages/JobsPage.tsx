@@ -1,6 +1,6 @@
 import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader.tsx";
-import { Button, ErrorBanner, Spinner, Tabs, inputClass } from "../components/ui.tsx";
+import { Button, ErrorBanner, Spinner, Tabs, inputCls } from "../components/ui.tsx";
 import { useHistory, useJobs, useWorkflows } from "../api/queries.ts";
 import type { HistoryStatus, JobStatus } from "../api/types.ts";
 import ActiveJobsTable from "../features/jobs/ActiveJobsTable.tsx";
@@ -47,7 +47,7 @@ export default function JobsPage() {
         />
         <div className="flex flex-wrap items-center gap-2">
           <select
-            className={`${inputClass} max-w-64`}
+            className={inputCls("max-w-64")}
             value={workflowId ?? ""}
             onChange={(e) => set({ workflow: e.target.value || undefined, page: undefined })}
             aria-label="Filter by workflow"

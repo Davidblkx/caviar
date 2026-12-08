@@ -115,6 +115,11 @@ pub struct PackageListQuery {
     #[serde(default)]
     pub active_only: bool,
     pub user_id: Option<Uuid>,
+    /// Only packages not assigned to a user.
+    #[serde(default)]
+    pub shared_only: bool,
+    /// Case-insensitive substring of the description, provider or tracking id.
+    pub search: Option<String>,
     pub invoice_id: Option<Uuid>,
     /// Case-insensitive exact match.
     pub provider: Option<String>,

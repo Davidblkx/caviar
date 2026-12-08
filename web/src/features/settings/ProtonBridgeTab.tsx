@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, call } from "../../api/client.ts";
-import { Button, Card, ErrorBanner, Field, Spinner, inputClass } from "../../components/ui.tsx";
+import { Button, Card, ErrorBanner, Field, Spinner, inputClass, inputCls } from "../../components/ui.tsx";
 import { useToast } from "../../components/Toast.tsx";
 
 const STATUS_KEY = ["integrations", "proton", "status"];
@@ -149,7 +149,7 @@ function LoginForm({ busy, onLogin }: { busy: boolean; onLogin: (c: Credentials)
           <input className={inputClass} type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" />
         </Field>
         <Field label="2FA code" hint="Only if two-factor authentication is on">
-          <input className={`${inputClass} font-mono`} inputMode="numeric" value={totp} onChange={(e) => setTotp(e.target.value)} autoComplete="one-time-code" />
+          <input className={inputCls("font-mono")} inputMode="numeric" value={totp} onChange={(e) => setTotp(e.target.value)} autoComplete="one-time-code" />
         </Field>
         <Field label="Mailbox password" hint="Only for two-password accounts">
           <input className={inputClass} type="password" value={mailbox} onChange={(e) => setMailbox(e.target.value)} autoComplete="new-password" />

@@ -101,6 +101,31 @@ async fn create_linked_package_and_list_active() {
     )
     .await;
 
+    // Search spans description, provider and tracking id; shared_only skips Ana's package.
+    for (query, expected) in [
+        ("search=headph", vec!["Headphones"]),
+        ("search=rr1234", vec!["Headphones"]),
+        ("search=dhl", vec!["Old book"]),
+        ("shared_only=true", vec!["Old book"]),
+    ] {
+        let found = ok(
+            &app,
+            &auth,
+            Method::GET,
+            &format!("/api/v1/packages?{query}"),
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        let names: Vec<_> = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["description"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, expected, "{query}");
+    }
+
     let active = ok(
         &app,
         &auth,

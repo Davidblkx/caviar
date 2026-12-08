@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import type { EventCatalogEntry } from "../../../api/types.ts";
-import { Button, Field, Modal, inputClass, textareaClass } from "../../../components/ui.tsx";
+import { Button, Field, Modal, inputClass, inputCls, textareaClass } from "../../../components/ui.tsx";
 
 export interface WorkflowMeta {
   name: string;
@@ -69,7 +69,7 @@ export default function WorkflowSettingsModal({
           hint="5 fields in the configured timezone, e.g. 0 8 * * 1 (Mondays 08:00). Leave empty for none."
         >
           <input
-            className={`${inputClass} font-mono`}
+            className={inputCls("font-mono")}
             value={draft.cron}
             placeholder="min hour day month weekday"
             onChange={(e) => setDraft({ ...draft, cron: e.target.value })}
@@ -98,7 +98,7 @@ export default function WorkflowSettingsModal({
           )}
           <div className="flex gap-2">
             <input
-              className={`${inputClass} font-mono`}
+              className={inputCls("font-mono")}
               list={listId}
               placeholder="finance.invoice.created or custom.*"
               value={eventText}

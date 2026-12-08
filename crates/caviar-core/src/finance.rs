@@ -880,7 +880,8 @@ impl FinanceService {
 
     /// Totals for `month` (`YYYY-MM`, default: this month) plus open invoices and current
     /// budget periods.
-    pub async fn summary(&self, month: Option<&str>) -> Res<FinanceSummaryDto> {
+    /// Month totals, open invoices and budgets, optionally for one user or shared items only.
+    pub async fn summary(&self, month: Option<&str>, owner: db::Owner) -> Res<FinanceSummaryDto> {
         let today = self.today().await;
         let first = match month {
             Some(m) => NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d")
@@ -889,11 +890,14 @@ impl FinanceService {
         };
         let (start, end) = month_bounds(first);
         let mut conn = self.pool.acquire().await?;
-        let (income_cents, expense_cents) = db::ledger_totals(&mut conn, start, end).await?;
+        let (income_cents, expense_cents) = db::ledger_totals(&mut conn, start, end, owner).await?;
         let (unpaid_invoices_count, unpaid_invoices_total_cents, overdue_invoices_count) =
-            db::open_invoice_stats(&mut conn, today).await?;
+            db::open_invoice_stats(&mut conn, today, owner).await?;
         let mut budgets = Vec::new();
         for budget in db::list_budgets(&mut conn).await? {
+            if !owner.includes(budget.user_id) {
+                continue;
+            }
             budgets.push(Self::status_of(&mut conn, budget, today).await?);
         }
         Ok(FinanceSummaryDto {

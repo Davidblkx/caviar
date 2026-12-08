@@ -1079,6 +1079,15 @@
             }
           },
           {
+            "name": "shared_only",
+            "in": "query",
+            "description": "Only invoices not assigned to a user (shared by the household).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "category_id",
             "in": "query",
             "required": false,
@@ -1507,6 +1516,24 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "shared_only",
+            "in": "query",
+            "description": "Only rows not assigned to a user (shared by the household).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Case-insensitive substring of the description or merchant.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -1953,6 +1980,25 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "description": "Only this user's ledger rows, invoices and budgets.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "shared_only",
+            "in": "query",
+            "description": "Only shared (unassigned) ledger rows, invoices and budgets.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -2813,6 +2859,24 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "shared_only",
+            "in": "query",
+            "description": "Only packages not assigned to a user.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Case-insensitive substring of the description, provider or tracking id.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -4580,6 +4644,33 @@
           "cancelled"
         ]
       },
+      "InvoiceAllocationDto": {
+        "type": "object",
+        "description": "One ledger row's share of an invoice payment.",
+        "required": [
+          "ledger_row_id",
+          "allocated_cents",
+          "date",
+          "description"
+        ],
+        "properties": {
+          "allocated_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "description": {
+            "type": "string"
+          },
+          "ledger_row_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "InvoiceDto": {
         "type": "object",
         "required": [
@@ -4592,10 +4683,18 @@
           "due_date",
           "status",
           "file_ids",
+          "allocations",
           "created_at",
           "updated_at"
         ],
         "properties": {
+          "allocations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InvoiceAllocationDto"
+            },
+            "description": "Ledger rows paying this invoice, oldest first."
+          },
           "amount_cents": {
             "type": "integer",
             "format": "int64"

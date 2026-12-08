@@ -54,7 +54,7 @@ Read [AGENTS.md](../AGENTS.md) and [project_v1.md](../project_v1.md) before star
 - [x] [M3.4 — Tabbed Settings (Schema Config, Proton Bridge, API Tokens, Dedup)](m3/04-settings-tabs.md)
 
 ### M4 — Personal Finance & Package Tracking UI
-- [ ] [M4.1 — Finance Overview, Budgets, Accounts, Cards, Categories & Mappings UI](m4/01-finance-overview-budgets-accounts.md)
+- [x] [M4.1 — Finance Overview, Budgets, Accounts, Cards, Categories & Mappings UI](m4/01-finance-overview-budgets-accounts.md)
 - [ ] [M4.2 — Invoices, Consolidation Drawer, File Preview & Ledger UI](m4/02-finance-invoices-consolidation-ledger.md)
 - [ ] [M4.3 — Package Tracking UI & Multi-Viewport / Theme Polish](m4/03-packages-ui-and-responsive-polish.md)
 

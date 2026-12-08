@@ -496,6 +496,13 @@ async fn invoice_consolidation() {
     );
     let row = api.get(&format!("{f}/ledger/{debit_id}")).await;
     assert_eq!(row["allocated_cents"], 2000);
+    // Each invoice lists the ledger rows paying it.
+    let allocations = api.get(&format!("{f}/invoices/{ev1}")).await["allocations"].clone();
+    assert_eq!(
+        allocations,
+        json!([{ "ledger_row_id": debit_id, "allocated_cents": 1200,
+                 "date": today(), "description": "EV MONTHLY" }])
+    );
     assert_eq!(row["linked_invoice_ids"].as_array().unwrap().len(), 2);
 
     // Over-allocating a ledger row is rejected and changes nothing.
@@ -784,4 +791,75 @@ async fn creating_invoice_starts_subscribed_workflow() {
         }
     }
     assert!(seen_domain);
+}
+
+#[tokio::test]
+async fn owner_filters_and_search() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    let ana = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Ana" }))
+        .await;
+    let budget = |name: &str, user: Option<&str>| json!({ "name": name, "amount_cents": 10000, "frequency": "monthly", "user_id": user });
+    api.post(&format!("{f}/budgets"), budget("Hers", Some(&ana)))
+        .await;
+    api.post(&format!("{f}/budgets"), budget("Home", None))
+        .await;
+    api.expense(
+        &acc,
+        1000,
+        json!({ "description": "Market", "user_id": ana }),
+    )
+    .await;
+    api.expense(
+        &acc,
+        300,
+        json!({ "description": "Bakery", "merchant": "Synthetic Breads" }),
+    )
+    .await;
+    let mut shared = api.invoice("Water", 500).await;
+    let mut hers = api.invoice("Gym", 700).await;
+    hers["user_id"] = json!(ana);
+    let hers_id = hers["id"].as_str().unwrap().to_owned();
+    api.put(&format!("{f}/invoices/{hers_id}"), hers).await;
+    shared["user_id"] = Value::Null;
+
+    let names = |v: &Value, key: &str| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x[key].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = api.get(&format!("{f}/summary")).await;
+    assert_eq!(all["expense_cents"], 1300);
+    assert_eq!(all["unpaid_invoices_total_cents"], 1200);
+    assert_eq!(all["budgets"].as_array().unwrap().len(), 2);
+
+    let mine = api.get(&format!("{f}/summary?user_id={ana}")).await;
+    assert_eq!(mine["expense_cents"], 1000);
+    assert_eq!(mine["unpaid_invoices_total_cents"], 700);
+    let budgets: Vec<_> = mine["budgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["budget"]["name"].clone())
+        .collect();
+    assert_eq!(budgets, vec![json!("Hers")]);
+
+    let home = api.get(&format!("{f}/summary?shared_only=true")).await;
+    assert_eq!(home["expense_cents"], 300);
+    assert_eq!(home["unpaid_invoices_total_cents"], 500);
+    assert_eq!(home["budgets"][0]["budget"]["name"], "Home");
+
+    let invoices = api.get(&format!("{f}/invoices?shared_only=true")).await;
+    assert_eq!(names(&invoices, "provider"), vec!["Water"]);
+    let ledger = api.get(&format!("{f}/ledger?shared_only=true")).await;
+    assert_eq!(names(&ledger, "description"), vec!["Bakery"]);
+    // Search covers the merchant as well as the description, ignoring case.
+    let found = api.get(&format!("{f}/ledger?search=breads")).await;
+    assert_eq!(names(&found, "description"), vec!["Bakery"]);
+    let found = api.get(&format!("{f}/ledger?search=MARK")).await;
+    assert_eq!(names(&found, "description"), vec!["Market"]);
 }

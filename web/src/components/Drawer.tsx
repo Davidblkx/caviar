@@ -1,0 +1,66 @@
+import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
+import { X } from "lucide-react";
+
+/**
+ * Side panel form: slides over the right edge, full width on narrow screens. Escape or a
+ * backdrop click closes it; the body is a form so Enter submits.
+ */
+export default function Drawer({
+  title,
+  onClose,
+  onSubmit,
+  children,
+  footer,
+  width = "max-w-md",
+}: {
+  title: ReactNode;
+  onClose: () => void;
+  onSubmit?: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  width?: string;
+}) {
+  const titleId = useId();
+  const panel = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    panel.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    onSubmit?.();
+  };
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/50"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <form
+        ref={panel}
+        onSubmit={submit}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        noValidate
+        className={`flex h-full w-full flex-col border-l border-strong bg-surface shadow-2xl ${width}`}
+      >
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-subtle px-4">
+          <h2 id={titleId} className="font-semibold text-bright">
+            {title}
+          </h2>
+          <button type="button" onClick={onClose} aria-label="Close" className="text-muted hover:text-bright">
+            <X className="size-4" />
+          </button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>
+        {footer && <footer className="flex shrink-0 justify-end gap-2 border-t border-subtle px-4 py-3">{footer}</footer>}
+      </form>
+    </div>
+  );
+}

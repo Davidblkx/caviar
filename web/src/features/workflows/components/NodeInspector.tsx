@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Trash2 } from "lucide-react";
 import type { NodeCatalogEntry, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
-import { Button, inputClass } from "../../../components/ui.tsx";
+import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { CATEGORY_META } from "../studioContext.ts";
 import { isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
 import { FieldEditor } from "./FieldEditors.tsx";
@@ -210,7 +210,7 @@ function RetrySection({
                   min={0}
                   step={step}
                   disabled={value === null}
-                  className={`${inputClass} h-7 font-mono`}
+                  className={inputCls("h-7 font-mono")}
                   value={policy[key]}
                   onChange={(e) => {
                     const n = Number(e.target.value);

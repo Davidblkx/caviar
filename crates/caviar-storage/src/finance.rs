@@ -635,7 +635,13 @@ const INVOICE_SELECT: &str = "SELECT i.*,
     COALESCE((SELECT SUM(l.allocated_cents) FROM invoice_ledger_links l WHERE l.invoice_id = i.id), 0)
         AS paid_cents,
     (SELECT json_group_array(f.file_id) FROM invoice_files f WHERE f.invoice_id = i.id)
-        AS file_ids_json
+        AS file_ids_json,
+    (SELECT json_group_array(json_object('ledger_row_id', a.id,
+                                         'allocated_cents', a.allocated_cents,
+                                         'date', a.date, 'description', a.description))
+     FROM (SELECT r.id, r.date, r.description, l.allocated_cents
+           FROM invoice_ledger_links l JOIN ledger_rows r ON r.id = l.ledger_row_id
+           WHERE l.invoice_id = i.id ORDER BY r.date, r.id) a) AS allocations_json
     FROM invoices i";
 
 /// Reads an invoice, reporting an unpaid one past its due date as `overdue`.
@@ -660,6 +666,8 @@ fn invoice(row: &SqliteRow, today: NaiveDate) -> Res<InvoiceDto> {
         category_id: opt_id(row, "category_id")?,
         user_id: opt_id(row, "user_id")?,
         file_ids: id_list(row, "file_ids_json")?,
+        allocations: serde_json::from_str(row.try_get("allocations_json")?)
+            .map_err(|e| StorageError::corrupt("invoices.allocations", e))?,
         created_at: ts(row, "created_at")?,
         updated_at: ts(row, "updated_at")?,
     })
@@ -695,6 +703,7 @@ pub async fn list_invoices(
            AND (?9 IS NULL OR instr(lower(i.provider), lower(?9)) > 0)
            AND (?10 IS NULL OR i.due_date >= ?10) AND (?11 IS NULL OR i.due_date <= ?11)
            AND (?12 IS NULL OR i.amount_cents >= ?12) AND (?13 IS NULL OR i.amount_cents <= ?13)
+           AND (?14 = 0 OR i.user_id IS NULL)
          ORDER BY i.invoice_date DESC, i.id DESC
          LIMIT ?7 OFFSET ?8"
     )))
@@ -716,6 +725,7 @@ pub async fn list_invoices(
     .bind(q.due_to.map(fmt_date))
     .bind(q.min_amount_cents)
     .bind(q.max_amount_cents)
+    .bind(q.shared_only)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|r| invoice(r, today)).collect()
@@ -929,6 +939,9 @@ pub async fn list_ledger(conn: &mut Conn, q: &LedgerQuery) -> Res<Vec<LedgerRowD
            AND (?3 IS NULL OR r.category_id = ?3) AND (?4 IS NULL OR r.user_id = ?4)
            AND (?5 IS NULL OR r.date >= ?5) AND (?6 IS NULL OR r.date <= ?6)
            AND (?9 IS NULL OR r.credit_card_id = ?9)
+           AND (?10 = 0 OR r.user_id IS NULL)
+           AND (?11 IS NULL OR instr(lower(r.description || ' ' || COALESCE(r.merchant, '')),
+                                     lower(?11)) > 0)
          ORDER BY r.date DESC, r.id DESC
          LIMIT ?7 OFFSET ?8"
     )))
@@ -941,6 +954,8 @@ pub async fn list_ledger(conn: &mut Conn, q: &LedgerQuery) -> Res<Vec<LedgerRowD
     .bind(page(q.limit))
     .bind(i64::from(q.offset))
     .bind(opt_str(q.credit_card_id))
+    .bind(q.shared_only)
+    .bind(q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(ledger).collect()
@@ -1054,31 +1069,61 @@ pub async fn delete_link(conn: &mut Conn, invoice_id: Uuid, ledger_row_id: Uuid)
 // ======================================================================= summary
 
 /// `(income, expense)` cents with `date` in `[start, end]`.
-pub async fn ledger_totals(conn: &mut Conn, start: NaiveDate, end: NaiveDate) -> Res<(i64, i64)> {
+/// Whose rows a summary covers: everyone, one user, or only shared (unassigned) rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Owner {
+    pub user_id: Option<Uuid>,
+    pub shared_only: bool,
+}
+
+impl Owner {
+    /// Whether a row assigned to `user_id` belongs to this owner filter.
+    pub fn includes(&self, user_id: Option<Uuid>) -> bool {
+        (self.user_id.is_none() || self.user_id == user_id)
+            && (!self.shared_only || user_id.is_none())
+    }
+}
+
+pub async fn ledger_totals(
+    conn: &mut Conn,
+    start: NaiveDate,
+    end: NaiveDate,
+    owner: Owner,
+) -> Res<(i64, i64)> {
     let row = sqlx::query(
         "SELECT COALESCE(SUM(CASE WHEN kind = 'income' THEN amount_cents END), 0) AS income,
                 COALESCE(SUM(CASE WHEN kind = 'expense' THEN amount_cents END), 0) AS expense
-         FROM ledger_rows WHERE date BETWEEN ? AND ?",
+         FROM ledger_rows WHERE date BETWEEN ?1 AND ?2
+           AND (?3 IS NULL OR user_id = ?3) AND (?4 = 0 OR user_id IS NULL)",
     )
     .bind(fmt_date(start))
     .bind(fmt_date(end))
+    .bind(opt_str(owner.user_id))
+    .bind(owner.shared_only)
     .fetch_one(&mut *conn)
     .await?;
     Ok((row.try_get("income")?, row.try_get("expense")?))
 }
 
 /// `(open count, outstanding cents, overdue count)` over unpaid and partially paid invoices.
-pub async fn open_invoice_stats(conn: &mut Conn, today: NaiveDate) -> Res<(i64, i64, i64)> {
+pub async fn open_invoice_stats(
+    conn: &mut Conn,
+    today: NaiveDate,
+    owner: Owner,
+) -> Res<(i64, i64, i64)> {
     let row = sqlx::query(
         "SELECT COUNT(*) AS open_count,
                 COALESCE(SUM(MAX(i.amount_cents - COALESCE(
                     (SELECT SUM(allocated_cents) FROM invoice_ledger_links l
                      WHERE l.invoice_id = i.id), 0), 0)), 0) AS outstanding,
-                COALESCE(SUM(CASE WHEN i.status IN ('unpaid', 'overdue') AND i.due_date < ?
+                COALESCE(SUM(CASE WHEN i.status IN ('unpaid', 'overdue') AND i.due_date < ?1
                              THEN 1 ELSE 0 END), 0) AS overdue_count
-         FROM invoices i WHERE i.status IN ('unpaid', 'partially_paid', 'overdue')",
+         FROM invoices i WHERE i.status IN ('unpaid', 'partially_paid', 'overdue')
+           AND (?2 IS NULL OR i.user_id = ?2) AND (?3 = 0 OR i.user_id IS NULL)",
     )
     .bind(fmt_date(today))
+    .bind(opt_str(owner.user_id))
+    .bind(owner.shared_only)
     .fetch_one(&mut *conn)
     .await?;
     Ok((

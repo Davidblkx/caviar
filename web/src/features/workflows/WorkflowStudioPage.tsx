@@ -36,7 +36,7 @@ import type {
   WorkflowInput,
   WorkflowStatus,
 } from "../../api/types.ts";
-import { Button, ErrorBanner, Spinner, inputClass } from "../../components/ui.tsx";
+import { Button, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { useDebounced, useMediaQuery } from "../../lib/hooks.ts";
@@ -329,7 +329,7 @@ function StudioEditor({
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-subtle bg-surface px-3">
           <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={leave} aria-label="Back to workflows" />
           <input
-            className={`${inputClass} h-8 w-64 min-w-24 shrink border-transparent bg-transparent font-semibold hover:border-strong focus:bg-canvas`}
+            className={inputCls("h-8 w-64 min-w-24 shrink border-transparent bg-transparent font-semibold hover:border-strong focus:bg-canvas")}
             value={meta.name}
             onChange={(e) => setMeta({ ...meta, name: e.target.value })}
             aria-label="Workflow name"

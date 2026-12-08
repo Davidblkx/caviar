@@ -244,8 +244,19 @@ pub struct InvoiceDto {
     pub category_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
     pub file_ids: Vec<Uuid>,
+    /// Ledger rows paying this invoice, oldest first.
+    pub allocations: Vec<InvoiceAllocationDto>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// One ledger row's share of an invoice payment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct InvoiceAllocationDto {
+    pub ledger_row_id: Uuid,
+    pub allocated_cents: i64,
+    pub date: NaiveDate,
+    pub description: String,
 }
 
 /// Body of `POST` and `PUT` (full replacement). Status is derived from payments, except
@@ -280,6 +291,9 @@ pub struct InvoiceInput {
 pub struct InvoiceQuery {
     pub status: Option<InvoiceStatus>,
     pub user_id: Option<Uuid>,
+    /// Only invoices not assigned to a user (shared by the household).
+    #[serde(default)]
+    pub shared_only: bool,
     pub category_id: Option<Uuid>,
     /// Case-insensitive substring of the provider.
     pub provider: Option<String>,
@@ -395,6 +409,11 @@ pub struct LedgerQuery {
     pub credit_card_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
+    /// Only rows not assigned to a user (shared by the household).
+    #[serde(default)]
+    pub shared_only: bool,
+    /// Case-insensitive substring of the description or merchant.
+    pub search: Option<String>,
     /// Inclusive bounds on `date`.
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
@@ -412,6 +431,11 @@ pub struct LedgerQuery {
 pub struct SummaryQuery {
     /// `YYYY-MM`; defaults to the current month in the configured timezone.
     pub month: Option<String>,
+    /// Only this user's ledger rows, invoices and budgets.
+    pub user_id: Option<Uuid>,
+    /// Only shared (unassigned) ledger rows, invoices and budgets.
+    #[serde(default)]
+    pub shared_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

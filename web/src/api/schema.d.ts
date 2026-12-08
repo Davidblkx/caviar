@@ -1291,7 +1291,19 @@ export interface components {
          * @enum {string}
          */
         HistoryStatus: "completed" | "failed" | "cancelled";
+        /** @description One ledger row's share of an invoice payment. */
+        InvoiceAllocationDto: {
+            /** Format: int64 */
+            allocated_cents: number;
+            /** Format: date */
+            date: string;
+            description: string;
+            /** Format: uuid */
+            ledger_row_id: string;
+        };
         InvoiceDto: {
+            /** @description Ledger rows paying this invoice, oldest first. */
+            allocations: components["schemas"]["InvoiceAllocationDto"][];
             /** Format: int64 */
             amount_cents: number;
             /** Format: uuid */
@@ -2692,6 +2704,8 @@ export interface operations {
             query?: {
                 status?: components["schemas"]["InvoiceStatus"];
                 user_id?: string;
+                /** @description Only invoices not assigned to a user (shared by the household). */
+                shared_only?: boolean;
                 category_id?: string;
                 /** @description Case-insensitive substring of the provider. */
                 provider?: string;
@@ -2939,6 +2953,10 @@ export interface operations {
                 credit_card_id?: string;
                 category_id?: string;
                 user_id?: string;
+                /** @description Only rows not assigned to a user (shared by the household). */
+                shared_only?: boolean;
+                /** @description Case-insensitive substring of the description or merchant. */
+                search?: string;
                 /** @description Inclusive bounds on `date`. */
                 from?: string;
                 to?: string;
@@ -3260,6 +3278,10 @@ export interface operations {
             query?: {
                 /** @description `YYYY-MM`; defaults to the current month in the configured timezone. */
                 month?: string;
+                /** @description Only this user's ledger rows, invoices and budgets. */
+                user_id?: string;
+                /** @description Only shared (unassigned) ledger rows, invoices and budgets. */
+                shared_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -3871,6 +3893,10 @@ export interface operations {
                 /** @description Only packages still on their way. */
                 active_only?: boolean;
                 user_id?: string;
+                /** @description Only packages not assigned to a user. */
+                shared_only?: boolean;
+                /** @description Case-insensitive substring of the description, provider or tracking id. */
+                search?: string;
                 invoice_id?: string;
                 /** @description Case-insensitive exact match. */
                 provider?: string;

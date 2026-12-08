@@ -3,7 +3,7 @@
 
 import { useRef, useState } from "react";
 import type { NodeField } from "../../../api/types.ts";
-import { inputClass, textareaClass } from "../../../components/ui.tsx";
+import { inputCls, textareaClass } from "../../../components/ui.tsx";
 import VariablePickerPopover, { type PickerScope } from "./VariablePickerPopover.tsx";
 
 type Mode = "text" | "number" | "bool" | "json" | "template";
@@ -146,7 +146,7 @@ function NumberEditor({ field, value, onChange }: { field: NodeField; value: unk
     <input
       type="number"
       step={field.value_type === "int" ? 1 : "any"}
-      className={`${inputClass} font-mono`}
+      className={inputCls("font-mono")}
       value={typeof value === "number" ? value : ""}
       placeholder={placeholderFor(field)}
       aria-label={field.name}
