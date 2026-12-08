@@ -1205,6 +1205,8 @@ export interface components {
         FinanceSummaryDto: {
             /** @description Current period of every budget. */
             budgets: components["schemas"]["BudgetStatusDto"][];
+            /** @description `general.default_currency`, for displaying the totals. */
+            currency: string;
             /** Format: int64 */
             expense_cents: number;
             /** Format: int64 */

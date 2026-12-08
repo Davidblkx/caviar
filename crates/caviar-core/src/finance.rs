@@ -904,6 +904,7 @@ impl FinanceService {
             unpaid_invoices_count,
             unpaid_invoices_total_cents,
             overdue_invoices_count,
+            currency: self.config.default_currency().await,
             budgets,
         })
     }

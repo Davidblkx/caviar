@@ -681,6 +681,10 @@ async fn budget_status_rules() {
     assert_eq!(summary["budgets"].as_array().unwrap().len(), 3);
     assert_eq!(summary["income_cents"], 4444);
     assert_eq!(
+        summary["currency"], "EUR",
+        "the default currency labels the totals"
+    );
+    assert_eq!(
         summary["expense_cents"],
         3000 + 2000 + 500 + 700 + 9999 + 7777
     );

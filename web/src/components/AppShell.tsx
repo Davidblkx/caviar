@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Bell,
   Briefcase,
@@ -17,6 +17,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTheme } from "../themes/ThemeContext.tsx";
+import { useAuth } from "../features/auth/AuthContext.tsx";
+import { useEventStream, type StreamStatus } from "../api/sse.ts";
+import { useWaitingJobs } from "../api/queries.ts";
 
 interface NavItem {
   to: string;
@@ -28,8 +31,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  // Badge count is wired to the waiting-user job count in M3.1.
-  { to: "/action-needed", label: "Action Needed", icon: Bell, badge: 0 },
+  { to: "/action-needed", label: "Action Needed", icon: Bell },
   { to: "/workflows", label: "Workflows", icon: Workflow },
   { to: "/jobs", label: "Jobs & History", icon: ListChecks },
   { to: "/finance", label: "Finance", icon: Wallet },
@@ -50,6 +52,10 @@ function readCollapsed(): boolean {
 export default function AppShell() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const { theme, cycleTheme } = useTheme();
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+  const stream = useEventStream();
+  const waiting = useWaitingJobs().data?.waiting_user_count ?? 0;
 
   useEffect(() => {
     try {
@@ -75,7 +81,9 @@ export default function AppShell() {
         </div>
 
         <nav className="flex flex-1 flex-col gap-0.5 p-2" aria-label="Main">
-          {NAV_ITEMS.map(({ to, label, icon: Icon, badge }) => (
+          {NAV_ITEMS.map(({ to, label, icon: Icon, badge: fixedBadge }) => {
+            const badge = to === "/action-needed" ? waiting : fixedBadge;
+            return (
             <NavLink
               key={to}
               to={to}
@@ -102,19 +110,27 @@ export default function AppShell() {
                 </span>
               )}
             </NavLink>
-          ))}
+            );
+          })}
         </nav>
 
         <div className="flex flex-col gap-0.5 border-t border-subtle p-2">
           <SidebarButton icon={ThemeIcon} label={themeLabel} collapsed={collapsed} onClick={cycleTheme} />
-          {/* Logout is wired to DELETE /api/v1/auth/session in M3.1. */}
-          <SidebarButton icon={LogOut} label="Log out" collapsed={collapsed} onClick={() => {}} />
+          <SidebarButton
+            icon={LogOut}
+            label="Log out"
+            collapsed={collapsed}
+            onClick={() => {
+              void logout().finally(() => navigate("/login", { replace: true }));
+            }}
+          />
           <SidebarButton
             icon={collapsed ? PanelLeftOpen : PanelLeftClose}
             label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             collapsed={collapsed}
             onClick={() => setCollapsed((c) => !c)}
           />
+          <ConnectionDot status={stream} collapsed={collapsed} />
         </div>
       </aside>
 
@@ -148,5 +164,26 @@ function SidebarButton({
       <Icon className="size-4 shrink-0" aria-hidden />
       {!collapsed && <span className="truncate">{label}</span>}
     </button>
+  );
+}
+
+const STREAM_LABELS: Record<StreamStatus, string> = {
+  connecting: "Connecting to live updates…",
+  connected: "Live updates connected",
+  reconnecting: "Live updates reconnecting…",
+};
+
+function ConnectionDot({ status, collapsed }: { status: StreamStatus; collapsed: boolean }) {
+  const color = status === "connected" ? "bg-accent-green" : "bg-accent-amber";
+  return (
+    <div
+      className="flex h-7 items-center gap-3 px-2.5 text-[11px] text-muted"
+      title={STREAM_LABELS[status]}
+      role="status"
+      aria-label={STREAM_LABELS[status]}
+    >
+      <span className={`ml-[5px] size-1.5 shrink-0 rounded-full ${color} ${status === "connected" ? "" : "animate-pulse"}`} />
+      {!collapsed && <span className="truncate">{status === "connected" ? "Live" : "Reconnecting…"}</span>}
+    </div>
   );
 }

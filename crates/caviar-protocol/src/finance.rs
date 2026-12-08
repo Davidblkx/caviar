@@ -426,6 +426,8 @@ pub struct FinanceSummaryDto {
     /// Outstanding amount (amount minus paid) of unpaid, partially paid and overdue invoices.
     pub unpaid_invoices_total_cents: i64,
     pub overdue_invoices_count: i64,
+    /// `general.default_currency`, for displaying the totals.
+    pub currency: String,
     /// Current period of every budget.
     pub budgets: Vec<BudgetStatusDto>,
 }

@@ -304,6 +304,15 @@ impl ConfigStore {
         self.inner.read().await.value.get_path(path)?.as_i64()
     }
 
+    /// `general.default_currency`, upper-cased; `EUR` when unset.
+    pub async fn default_currency(&self) -> String {
+        self.get_string("general.default_currency")
+            .await
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "EUR".into())
+    }
+
     /// `general.timezone` as an IANA zone; UTC when unset or unknown.
     pub async fn timezone(&self) -> chrono_tz::Tz {
         let name = self.get_string("general.timezone").await;

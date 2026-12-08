@@ -1,0 +1,108 @@
+// Query hooks and cache keys. Keys start with the domain the SSE stream invalidates:
+// "jobs", "history", "finance", "packages".
+
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { api, call } from "./client.ts";
+import type { HistoryStatus, JobStatus, PackageStatus } from "./types.ts";
+
+export interface JobFilter {
+  status?: JobStatus;
+  workflow_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function useJobs(filter: JobFilter = {}) {
+  return useQuery({
+    queryKey: ["jobs", "list", filter],
+    queryFn: () => call(api.GET("/api/v1/jobs", { params: { query: filter } })),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Every job waiting for the user (Action Needed queue and the sidebar badge). */
+export function useWaitingJobs() {
+  return useJobs({ status: "waiting_user", limit: 500 });
+}
+
+export function useJob(id: string | undefined) {
+  return useQuery({
+    queryKey: ["jobs", id],
+    queryFn: () => call(api.GET("/api/v1/jobs/{id}", { params: { path: { id: id! } } })),
+    enabled: !!id,
+  });
+}
+
+export interface HistoryFilter {
+  status?: HistoryStatus;
+  workflow_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function useHistory(filter: HistoryFilter = {}) {
+  return useQuery({
+    queryKey: ["history", "list", filter],
+    queryFn: () => call(api.GET("/api/v1/history", { params: { query: filter } })),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useHistoryEntry(id: string | undefined) {
+  return useQuery({
+    queryKey: ["history", id],
+    queryFn: () => call(api.GET("/api/v1/history/{id}", { params: { path: { id: id! } } })),
+    enabled: !!id,
+  });
+}
+
+export function useFinanceSummary(month?: string) {
+  return useQuery({
+    queryKey: ["finance", "summary", month ?? "current"],
+    queryFn: () => call(api.GET("/api/v1/finance/summary", { params: { query: { month } } })),
+  });
+}
+
+export interface PackageFilter {
+  status?: PackageStatus;
+  active_only?: boolean;
+  limit?: number;
+}
+
+export function usePackages(filter: PackageFilter = {}) {
+  return useQuery({
+    queryKey: ["packages", "list", filter],
+    queryFn: () => call(api.GET("/api/v1/packages", { params: { query: filter } })),
+  });
+}
+
+export function useWorkflows() {
+  return useQuery({
+    queryKey: ["workflows"],
+    queryFn: () => call(api.GET("/api/v1/workflows")),
+  });
+}
+
+export function useWorkflow(id: string | undefined) {
+  return useQuery({
+    queryKey: ["workflows", id],
+    queryFn: () => call(api.GET("/api/v1/workflows/{id}", { params: { path: { id: id! } } })),
+    enabled: !!id,
+  });
+}
+
+export function useNodeCatalog() {
+  return useQuery({
+    queryKey: ["catalog", "nodes"],
+    queryFn: () => call(api.GET("/api/v1/nodes/catalog")),
+    staleTime: Infinity,
+  });
+}
+
+export function useEventCatalog() {
+  return useQuery({
+    queryKey: ["catalog", "events"],
+    queryFn: () => call(api.GET("/api/v1/events/catalog")),
+    staleTime: Infinity,
+  });
+}

@@ -4359,6 +4359,7 @@
           "unpaid_invoices_count",
           "unpaid_invoices_total_cents",
           "overdue_invoices_count",
+          "currency",
           "budgets"
         ],
         "properties": {
@@ -4368,6 +4369,10 @@
               "$ref": "#/components/schemas/BudgetStatusDto"
             },
             "description": "Current period of every budget."
+          },
+          "currency": {
+            "type": "string",
+            "description": "`general.default_currency`, for displaying the totals."
           },
           "expense_cents": {
             "type": "integer",

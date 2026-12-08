@@ -275,10 +275,5 @@ pub fn emit_events_field() -> caviar_core::node::NodeField {
 
 /// Default currency from the live settings.
 pub async fn default_currency(ctx: &NodeContext) -> String {
-    ctx.config
-        .get_string("general.default_currency")
-        .await
-        .map(|c| c.trim().to_uppercase())
-        .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| "EUR".into())
+    ctx.config.default_currency().await
 }
