@@ -86,12 +86,20 @@ impl TestApp {
     }
 
     pub async fn with_static_dir(static_dir: Option<PathBuf>) -> Self {
+        Self::build(static_dir, test_registry()).await
+    }
+
+    /// An app with the given nodes (e.g. the built-in ones).
+    pub async fn with_registry(registry: NodeRegistry) -> Self {
+        Self::build(None, registry).await
+    }
+
+    async fn build(static_dir: Option<PathBuf>, registry: NodeRegistry) -> Self {
         let data = TempDir::new().unwrap();
         let config = ConfigStore::load_or_init(data.path(), core_config_schema()).unwrap();
         let db = caviar_storage::connect_in_memory().await.unwrap();
         let verifier = PasswordVerifier::from_plain(PASSWORD).unwrap();
-        let state =
-            AppState::new(data.path(), config, db, verifier, false, test_registry()).unwrap();
+        let state = AppState::new(data.path(), config, db, verifier, false, registry).unwrap();
         Self {
             router: build_router(state.clone(), static_dir),
             state,
@@ -122,6 +130,41 @@ impl TestApp {
             .router
             .clone()
             .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = to_bytes(response.into_body(), 32 << 20)
+            .await
+            .unwrap()
+            .to_vec();
+        TestResponse {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    /// Sends a raw body with an explicit content type.
+    pub async fn send_raw(
+        &self,
+        method: Method,
+        uri: &str,
+        auth: Option<(header::HeaderName, String)>,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> TestResponse {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, content_type);
+        if let Some((name, value)) = auth {
+            builder = builder.header(name, value);
+        }
+        let response = self
+            .router
+            .clone()
+            .oneshot(builder.body(Body::from(body)).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -177,4 +220,30 @@ impl TestApp {
         let token = res.json()["token"].as_str().unwrap().to_owned();
         (header::AUTHORIZATION, format!("Bearer {token}"))
     }
+}
+
+pub const BOUNDARY: &str = "caviar-test-boundary";
+
+/// A `multipart/form-data` body: `(field, Some(filename), bytes)` for files,
+/// `(field, None, bytes)` for text fields.
+pub fn multipart(parts: &[(&str, Option<&str>, &[u8])]) -> (String, Vec<u8>) {
+    let mut body = Vec::new();
+    for (field, filename, bytes) in parts {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+        match filename {
+            Some(name) => body.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                )
+                .as_bytes(),
+            ),
+            None => body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{field}\"\r\n\r\n").as_bytes(),
+            ),
+        }
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
 }

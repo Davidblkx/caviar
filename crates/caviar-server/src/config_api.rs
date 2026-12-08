@@ -1,20 +1,22 @@
 //! `GET`/`PUT /api/v1/config` (browser session only).
 
+use axum::Json;
 use axum::extract::State;
-use axum::routing::get;
-use axum::{Json, Router};
 use caviar_core::config::{ConfigError, ConfigFieldSchema, ConfigFieldType};
+use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::config::{
     ConfigFieldSchemaDto, ConfigFieldTypeDto, ConfigResponse, UpdateConfigRequest,
 };
 use rr_value::RRValue;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::auth::RequireSession;
 use crate::error::{ApiError, ApiJson};
 
-pub fn routes() -> Router<AppState> {
-    Router::new().route("/config", get(get_config).put(put_config))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new().routes(routes!(get_config, put_config))
 }
 
 fn to_json(value: &RRValue) -> Result<serde_json::Value, ApiError> {
@@ -50,6 +52,7 @@ async fn snapshot(state: &AppState) -> Result<ConfigResponse, ApiError> {
     })
 }
 
+#[utoipa::path(get, path = "/config", responses((status = 200, body = ConfigResponse)), tag = "config")]
 async fn get_config(
     State(state): State<AppState>,
     _session: RequireSession,
@@ -57,6 +60,7 @@ async fn get_config(
     Ok(Json(snapshot(&state).await?))
 }
 
+#[utoipa::path(put, path = "/config", request_body = UpdateConfigRequest, responses((status = 200, body = ConfigResponse), (status = 422, body = ApiErrorResponse)), tag = "config")]
 async fn put_config(
     State(state): State<AppState>,
     _session: RequireSession,

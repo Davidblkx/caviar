@@ -163,3 +163,21 @@ where
 pub fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| ApiError::not_found("Resource not found"))
 }
+
+impl From<caviar_core::event_bus::EngineError> for ApiError {
+    fn from(e: caviar_core::event_bus::EngineError) -> Self {
+        use caviar_core::event_bus::EngineError;
+        match e {
+            EngineError::JobNotFound(_) => ApiError::not_found("Job not found"),
+            EngineError::WorkflowNotFound(_) => ApiError::not_found("Workflow not found"),
+            EngineError::InvalidState(msg) => {
+                ApiError::new(StatusCode::CONFLICT, "invalid_state", msg)
+            }
+            EngineError::InvalidWorkflow(issues) => {
+                ApiError::unprocessable("validation_failed", "The workflow is not valid")
+                    .with_details(serde_json::json!({ "issues": issues }))
+            }
+            other => ApiError::internal(other),
+        }
+    }
+}

@@ -4,7 +4,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageStatus {
     #[default]
@@ -50,7 +52,7 @@ impl std::str::FromStr for PackageStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PackageDto {
     pub id: Uuid,
     pub description: String,
@@ -68,7 +70,7 @@ pub struct PackageDto {
 }
 
 /// Body of `POST /packages`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CreatePackageRequest {
     pub description: String,
     pub provider: String,
@@ -95,7 +97,7 @@ pub struct CreatePackageRequest {
 pub type UpdatePackageRequest = CreatePackageRequest;
 
 /// Body of `POST /packages/{id}/status`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UpdatePackageStatusRequest {
     pub status: PackageStatus,
     /// Defaults to now (or the existing value) when the status is `delivered`.
@@ -103,7 +105,10 @@ pub struct UpdatePackageStatusRequest {
     pub delivered_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
 pub struct PackageListQuery {
     pub status: Option<PackageStatus>,
     /// Only packages still on their way.

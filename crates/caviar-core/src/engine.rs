@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use caviar_protocol::jobs::{HistoryStatus, JobStatus, RetryMode, TriggerKind};
 use caviar_protocol::sse::SseEvent;
-use caviar_storage::jobs::{JobRecord, JobRepo};
+use caviar_storage::jobs::{JobRecord, JobRepo, NewJob};
 use caviar_storage::workflows::WorkflowRepo;
 use caviar_storage::{SqlitePool, time};
 use chrono::{DateTime, Timelike, Utc};
@@ -208,14 +208,14 @@ impl Engine {
         Ok(WorkflowRecord::from_row(row)?)
     }
 
-    /// Starts a root job (manual or cron) for a workflow that passes validation.
-    pub async fn start_job(
+    /// Validates `workflow` and builds a root job for it without queueing it.
+    fn prepare_root(
         &self,
         workflow: &WorkflowRecord,
         trigger_kind: TriggerKind,
         trigger_source: String,
         input: &RRValue,
-    ) -> Result<Uuid, EngineError> {
+    ) -> Result<NewJob, EngineError> {
         let entry = validate_workflow(
             &workflow.definition,
             workflow.cron.as_deref(),
@@ -224,22 +224,49 @@ impl Engine {
             &self.events,
         )
         .map_err(EngineError::InvalidWorkflow)?;
-        let job = new_job(
+        Ok(new_job(
             workflow,
             entry,
             trigger_kind,
             trigger_source,
             JobLineage::root(),
             input,
-        )?;
-        self.jobs.insert(&job).await?;
+        )?)
+    }
+
+    /// Queues a prepared job and wakes the worker.
+    pub async fn submit(&self, job: &NewJob) -> Result<Uuid, EngineError> {
+        self.jobs.insert(job).await?;
         self.sse.send(SseEvent::JobUpdated {
             job_id: job.id,
-            workflow_id: workflow.id,
+            workflow_id: job.workflow_id,
             status: JobStatus::Ready,
         });
         self.dispatcher.notify_worker();
         Ok(job.id)
+    }
+
+    /// Starts a root job (manual or cron) for a workflow that passes validation.
+    pub async fn start_job(
+        &self,
+        workflow: &WorkflowRecord,
+        trigger_kind: TriggerKind,
+        trigger_source: String,
+        input: &RRValue,
+    ) -> Result<Uuid, EngineError> {
+        let job = self.prepare_root(workflow, trigger_kind, trigger_source, input)?;
+        self.submit(&job).await
+    }
+
+    /// A manual job, validated but not queued: its id is known, so files can be put in
+    /// its workspace before [`submit`](Self::submit).
+    pub async fn prepare_manual(
+        &self,
+        workflow_id: Uuid,
+        input: &RRValue,
+    ) -> Result<NewJob, EngineError> {
+        let workflow = self.load_workflow(workflow_id).await?;
+        self.prepare_root(&workflow, TriggerKind::Manual, "manual".into(), input)
     }
 
     /// Runs a workflow now with `input` as `$input`.
@@ -248,9 +275,82 @@ impl Engine {
         workflow_id: Uuid,
         input: &RRValue,
     ) -> Result<Uuid, EngineError> {
-        let workflow = self.load_workflow(workflow_id).await?;
-        self.start_job(&workflow, TriggerKind::Manual, "manual".into(), input)
+        let job = self.prepare_manual(workflow_id, input).await?;
+        self.submit(&job).await
+    }
+
+    /// Dispatches an event from outside any job (e.g. `POST /events/emit`). Returns the
+    /// jobs it started.
+    pub async fn emit_event(&self, event: EmittedEvent) -> Result<Vec<Uuid>, EngineError> {
+        let mut tx = self.pool().begin().await?;
+        let spawned = self
+            .dispatcher
+            .dispatch_in_tx(&mut tx, &[event], None)
+            .await?;
+        tx.commit().await?;
+        self.announce_spawned(&spawned);
+        Ok(spawned.iter().map(|s| s.job_id).collect())
+    }
+
+    /// Stops a job in any state and archives it as `cancelled`. A step still running
+    /// finishes, but its result and events are discarded.
+    pub async fn cancel(&self, job_id: Uuid) -> Result<(), EngineError> {
+        let job = self
+            .jobs
+            .get(job_id)
+            .await?
+            .ok_or(EngineError::JobNotFound(job_id))?;
+        self.archive_by_user(&job, HistoryStatus::Cancelled, Some("cancelled by user"))
             .await
+    }
+
+    /// Removes a failed job from the dead-letter queue, archiving it as `failed`.
+    pub async fn dismiss(&self, job_id: Uuid) -> Result<(), EngineError> {
+        let job = self
+            .jobs
+            .get(job_id)
+            .await?
+            .ok_or(EngineError::JobNotFound(job_id))?;
+        if job.status != JobStatus::Failed {
+            return Err(EngineError::InvalidState(format!(
+                "only failed jobs can be dismissed (job is {})",
+                job.status
+            )));
+        }
+        self.archive_by_user(&job, HistoryStatus::Failed, job.last_error.as_deref())
+            .await
+    }
+
+    async fn archive_by_user(
+        &self,
+        job: &JobRecord,
+        status: HistoryStatus,
+        reason: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let archived = self
+            .jobs
+            .archive_to_history(job.id, job.status, status, "null", &job.trace_json, reason)
+            .await?;
+        if !archived {
+            return Err(EngineError::InvalidState(
+                "the job changed state meanwhile; try again".into(),
+            ));
+        }
+        if let Err(e) = self
+            .services
+            .workspaces
+            .open_job(job.id)
+            .delete_workspace()
+            .await
+        {
+            tracing::warn!(job_id = %job.id, error = %e, "could not delete the job workspace");
+        }
+        self.sse.send(SseEvent::JobArchived {
+            job_id: job.id,
+            workflow_id: job.workflow_id,
+            status,
+        });
+        Ok(())
     }
 
     /// Hands a person's response to a job waiting for one.

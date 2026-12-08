@@ -3,10 +3,14 @@
 use std::fmt;
 use std::str::FromStr;
 
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// Only `active` workflows run; drafts may be saved as `inactive` or `invalid`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowStatus {
     Active,
@@ -45,7 +49,7 @@ impl FromStr for WorkflowStatus {
 
 /// One problem found by static workflow validation, anchored to a node and field when
 /// possible so the studio can highlight it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ValidationIssue {
     pub node_id: Option<String>,
     pub field: Option<String>,
@@ -89,7 +93,7 @@ impl fmt::Display for ValidationIssue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeCategoryDto {
     Flow,
@@ -99,7 +103,7 @@ pub enum NodeCategoryDto {
     Packages,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeFieldTypeDto {
     Int,
@@ -111,7 +115,7 @@ pub enum NodeFieldTypeDto {
     Any,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct NodeFieldDto {
     pub name: String,
     pub value_type: NodeFieldTypeDto,
@@ -120,7 +124,7 @@ pub struct NodeFieldDto {
     pub default: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct NodeBranchDto {
     pub key: String,
     pub label: String,
@@ -128,7 +132,7 @@ pub struct NodeBranchDto {
     pub output: Vec<NodeFieldDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RetryPolicyDto {
     pub max_attempts: u32,
     pub base_delay_secs: u64,
@@ -137,7 +141,7 @@ pub struct RetryPolicyDto {
 }
 
 /// `GET /api/v1/nodes/catalog` entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct NodeCatalogEntryDto {
     pub key: String,
     pub name: String,
@@ -150,13 +154,139 @@ pub struct NodeCatalogEntryDto {
 }
 
 /// `GET /api/v1/events/catalog` entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct EventCatalogEntryDto {
     pub name: String,
     /// `system`, `finance`, `packages` or `custom`.
     pub category: String,
     pub description: String,
     pub payload_fields: Vec<NodeFieldDto>,
+}
+
+// ----------------------------------------------------------------- definitions
+
+/// Editor position of a node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct NodeUiPositionDto {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// One node of a workflow graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowNodeDto {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    /// Catalog key, e.g. `switch` or `openrouter`.
+    pub node_key: String,
+    /// Node configuration; string values may contain `{{ }}` templates.
+    #[serde(default = "empty_object")]
+    #[schema(value_type = Object)]
+    pub input: serde_json::Value,
+    /// Branch key → target node id.
+    #[serde(default)]
+    pub branches: BTreeMap<String, String>,
+    #[serde(default)]
+    pub retry_override: Option<RetryPolicyDto>,
+    #[serde(default)]
+    pub ui: NodeUiPositionDto,
+}
+
+fn empty_object() -> serde_json::Value {
+    serde_json::Value::Object(Default::default())
+}
+
+/// A workflow graph. Without `entry_node_id`, the single node nothing points to (or
+/// `start`) is the entry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowDefinitionDto {
+    #[serde(default)]
+    pub entry_node_id: Option<String>,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, WorkflowNodeDto>,
+}
+
+/// `GET /workflows` entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowSummaryDto {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub status: WorkflowStatus,
+    pub validation_errors: Vec<ValidationIssue>,
+    pub cron: Option<String>,
+    pub subscribed_events: Vec<String>,
+    pub node_count: u32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A workflow with its graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowDto {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub status: WorkflowStatus,
+    pub validation_errors: Vec<ValidationIssue>,
+    pub cron: Option<String>,
+    pub subscribed_events: Vec<String>,
+    pub definition: WorkflowDefinitionDto,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Body of `POST /workflows` and `PUT /workflows/{id}`. Only a valid workflow may be
+/// `active`; drafts are saved `inactive` (or `invalid`) with their issues.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "inactive")]
+    pub status: WorkflowStatus,
+    /// Five-field cron expression in `general.timezone`.
+    #[serde(default)]
+    pub cron: Option<String>,
+    #[serde(default)]
+    pub subscribed_events: Vec<String>,
+    #[serde(default)]
+    pub definition: WorkflowDefinitionDto,
+}
+
+fn inactive() -> WorkflowStatus {
+    WorkflowStatus::Inactive
+}
+
+/// Result of `POST /workflows/{id}/validate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ValidationResultDto {
+    pub valid: bool,
+    pub issues: Vec<ValidationIssue>,
+}
+
+/// JSON body of `POST /workflows/{id}/run`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RunWorkflowRequest {
+    /// Becomes `$input` (default `{}`).
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub input: Option<serde_json::Value>,
+}
+
+/// Body of `POST /events/emit`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EmitEventRequest {
+    /// A `custom.*` event name.
+    pub name: String,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EmitEventResponse {
+    pub spawned_job_ids: Vec<Uuid>,
 }
 
 #[cfg(test)]

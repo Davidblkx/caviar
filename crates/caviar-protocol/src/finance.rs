@@ -8,7 +8,7 @@ use uuid::Uuid;
 macro_rules! str_enum {
     ($(#[$doc:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
         #[serde(rename_all = "snake_case")]
         pub enum $name {
             $($variant),+
@@ -59,7 +59,7 @@ fn default_true() -> bool {
 
 // ----------------------------------------------------------------- users
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FinanceUserDto {
     pub id: Uuid,
     pub name: String,
@@ -67,14 +67,14 @@ pub struct FinanceUserDto {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FinanceUserInput {
     pub name: String,
 }
 
 // ----------------------------------------------------------------- categories
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CategoryDto {
     pub id: Uuid,
     pub name: String,
@@ -83,7 +83,7 @@ pub struct CategoryDto {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CategoryInput {
     pub name: String,
     #[serde(default)]
@@ -94,7 +94,7 @@ pub struct CategoryInput {
 
 // ----------------------------------------------------------------- provider mappings
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProviderMappingDto {
     pub id: Uuid,
     /// Normalized (trimmed, lowercase).
@@ -106,7 +106,7 @@ pub struct ProviderMappingDto {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProviderMappingInput {
     pub provider_pattern: String,
     pub match_mode: MatchMode,
@@ -115,7 +115,7 @@ pub struct ProviderMappingInput {
 
 // ----------------------------------------------------------------- accounts & cards
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AccountDto {
     pub id: Uuid,
     pub name: String,
@@ -131,7 +131,7 @@ pub struct AccountDto {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AccountInput {
     pub name: String,
     #[serde(default)]
@@ -152,7 +152,7 @@ pub struct AccountInput {
     pub last_sync: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CreditCardDto {
     pub id: Uuid,
     pub name: String,
@@ -167,7 +167,7 @@ pub struct CreditCardDto {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CreditCardInput {
     pub name: String,
     #[serde(default)]
@@ -186,7 +186,7 @@ pub struct CreditCardInput {
 
 // ----------------------------------------------------------------- budgets
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BudgetDto {
     pub id: Uuid,
     pub name: String,
@@ -201,7 +201,7 @@ pub struct BudgetDto {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BudgetInput {
     pub name: String,
     pub amount_cents: i64,
@@ -214,7 +214,7 @@ pub struct BudgetInput {
     pub category_ids: Vec<Uuid>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BudgetStatusDto {
     pub budget: BudgetDto,
     pub period_start: NaiveDate,
@@ -227,7 +227,7 @@ pub struct BudgetStatusDto {
 
 // ----------------------------------------------------------------- invoices
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct InvoiceDto {
     pub id: Uuid,
     pub provider: String,
@@ -250,7 +250,7 @@ pub struct InvoiceDto {
 
 /// Body of `POST` and `PUT` (full replacement). Status is derived from payments, except
 /// `cancelled`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct InvoiceInput {
     pub provider: String,
     #[serde(default)]
@@ -273,7 +273,10 @@ pub struct InvoiceInput {
     pub cancelled: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
 pub struct InvoiceQuery {
     pub status: Option<InvoiceStatus>,
     pub user_id: Option<Uuid>,
@@ -294,7 +297,7 @@ pub struct InvoiceQuery {
     pub offset: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PayInvoiceRequest {
     pub account_id: Uuid,
     #[serde(default)]
@@ -309,13 +312,13 @@ pub struct PayInvoiceRequest {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PayInvoiceResponse {
     pub invoice: InvoiceDto,
     pub ledger_row: LedgerRowDto,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ReconcileLink {
     pub invoice_id: Uuid,
     pub ledger_row_id: Uuid,
@@ -324,14 +327,14 @@ pub struct ReconcileLink {
 
 /// Links invoices to ledger rows: 1:1, N:1 (one debit paying several invoices) or 1:N
 /// (installments). Re-linking an existing pair replaces its allocation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ReconcileRequest {
     pub links: Vec<ReconcileLink>,
 }
 
 // ----------------------------------------------------------------- ledger
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LedgerRowDto {
     pub id: Uuid,
     pub kind: LedgerKind,
@@ -354,7 +357,7 @@ pub struct LedgerRowDto {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LedgerRowInput {
     pub kind: LedgerKind,
     pub amount_cents: i64,
@@ -382,7 +385,10 @@ pub struct LedgerRowInput {
     pub excluded_from_budget: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
 pub struct LedgerQuery {
     pub kind: Option<LedgerKind>,
     pub account_id: Option<Uuid>,
@@ -399,13 +405,16 @@ pub struct LedgerQuery {
 
 // ----------------------------------------------------------------- summary
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
 pub struct SummaryQuery {
     /// `YYYY-MM`; defaults to the current month in the configured timezone.
     pub month: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FinanceSummaryDto {
     /// `YYYY-MM`.
     pub month: String,

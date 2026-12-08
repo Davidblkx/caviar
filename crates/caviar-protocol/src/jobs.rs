@@ -3,12 +3,14 @@
 use std::fmt;
 use std::str::FromStr;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 macro_rules! string_enum {
     ($(#[$doc:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
         #[serde(rename_all = "snake_case")]
         pub enum $name {
             $($variant),+
@@ -82,6 +84,145 @@ string_enum!(
         Latest => "latest",
     }
 );
+
+// ----------------------------------------------------------------- DTOs
+
+/// A job still in the queue (`GET /jobs`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct JobSummaryDto {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub status: JobStatus,
+    pub trigger_kind: TriggerKind,
+    pub trigger_source: String,
+    pub correlation_id: Uuid,
+    pub event_depth: u32,
+    pub current_node_id: String,
+    pub attempt: u32,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    /// Title of the prompt while `waiting_user`.
+    pub waiting_title: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `GET /jobs` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct JobListResponse {
+    pub jobs: Vec<JobSummaryDto>,
+    /// Jobs waiting for a person, whatever the filters.
+    pub waiting_user_count: u64,
+}
+
+/// `GET /jobs/{id}`: the job with its data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct JobDetailDto {
+    pub job: JobSummaryDto,
+    pub input: serde_json::Value,
+    /// Node id → `{ branch, value }`.
+    pub results: serde_json::Value,
+    /// Executed steps, oldest first.
+    pub trace: serde_json::Value,
+    /// The workflow graph this job runs.
+    pub workflow_snapshot: serde_json::Value,
+    /// Prompt shown while `waiting_user`.
+    pub waiting_prompt: Option<serde_json::Value>,
+}
+
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
+pub struct JobListQuery {
+    pub status: Option<JobStatus>,
+    pub workflow_id: Option<Uuid>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: u32,
+}
+
+/// Body of `POST /jobs/{id}/retry`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RetryJobRequest {
+    pub mode: RetryMode,
+}
+
+/// A file in a job workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkspaceFileDto {
+    pub name: String,
+    /// Path relative to the workspace, `/`-separated.
+    pub rel_path: String,
+    pub size_bytes: u64,
+    pub modified_at: DateTime<Utc>,
+}
+
+/// A file uploaded with a run or a resume (also the `file_upload` resume payload).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct UploadedFileDto {
+    pub filename: String,
+    pub rel_path: String,
+    pub size_bytes: u64,
+}
+
+/// An archived job (`GET /history`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct HistoryEntryDto {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub trigger_kind: TriggerKind,
+    pub trigger_source: String,
+    pub correlation_id: Uuid,
+    pub status: HistoryStatus,
+    pub last_error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+}
+
+/// `GET /history/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct HistoryDetailDto {
+    pub entry: HistoryEntryDto,
+    pub input: serde_json::Value,
+    pub output: serde_json::Value,
+    pub trace: serde_json::Value,
+}
+
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
+pub struct HistoryQuery {
+    pub status: Option<HistoryStatus>,
+    pub workflow_id: Option<Uuid>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: u32,
+}
+
+/// A remembered `deduplicate` key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DedupEntryDto {
+    pub scope: String,
+    pub key: String,
+    pub metadata: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
+pub struct DedupQuery {
+    pub scope: Option<String>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: u32,
+}
 
 #[cfg(test)]
 mod tests {

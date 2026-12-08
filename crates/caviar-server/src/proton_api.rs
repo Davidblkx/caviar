@@ -1,12 +1,14 @@
 //! Session-only proxy to the Proton Mail Bridge sidecar. Credentials pass through in memory
 //! and are never stored or logged.
 
+use caviar_protocol::ApiErrorResponse;
 use std::time::Duration;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use caviar_protocol::proton::{ProtonAuthRequest, ProtonBridgeStatus};
 use serde::Deserialize;
 
@@ -19,11 +21,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bridge login can take a while (SRP + key unlock + vault sync).
 const AUTH_TIMEOUT: Duration = Duration::from_secs(90);
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/integrations/proton/status", get(status))
-        .route("/integrations/proton/auth", post(auth))
-        .route("/integrations/proton/logout", post(logout))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(status))
+        .routes(routes!(auth))
+        .routes(routes!(logout))
 }
 
 struct Sidecar {
@@ -105,6 +107,7 @@ async fn read_status(
 }
 
 /// Always `200`: an unreachable or misconfigured sidecar is reported in the body.
+#[utoipa::path(get, path = "/integrations/proton/status", responses((status = 200, description = "Always 200; problems are reported in the body", body = ProtonBridgeStatus)), tag = "proton")]
 async fn status(
     State(state): State<AppState>,
     _session: RequireSession,
@@ -177,6 +180,7 @@ async fn forward(
     read_status(response).await.map(Json).map_err(proxy_error)
 }
 
+#[utoipa::path(post, path = "/integrations/proton/auth", request_body = ProtonAuthRequest, responses((status = 200, body = ProtonBridgeStatus), (status = 502, body = ApiErrorResponse)), tag = "proton")]
 async fn auth(
     State(state): State<AppState>,
     _session: RequireSession,
@@ -186,6 +190,7 @@ async fn auth(
     forward(&state, "/auth", AUTH_TIMEOUT, Some(&body)).await
 }
 
+#[utoipa::path(post, path = "/integrations/proton/logout", responses((status = 200, body = ProtonBridgeStatus), (status = 502, body = ApiErrorResponse)), tag = "proton")]
 async fn logout(
     State(state): State<AppState>,
     _session: RequireSession,

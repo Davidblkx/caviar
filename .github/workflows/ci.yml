@@ -68,3 +68,41 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  api-schema:
+    name: API schema (OpenAPI → TypeScript freshness)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Export OpenAPI document
+        run: cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json
+
+      - name: Generate TypeScript types
+        working-directory: web
+        run: npm run gen:api
+
+      - name: Fail if generated files are stale
+        run: |
+          git diff --exit-code web/openapi.json web/src/api/schema.d.ts || {
+            echo "::error::API schema is stale. Run: cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json && (cd web && npm run gen:api)"
+            exit 1
+          }

@@ -1,0 +1,890 @@
+mod common;
+
+use axum::http::{Method, StatusCode, header};
+use common::{TestApp, multipart};
+use serde_json::{Value, json};
+
+type Auth = (header::HeaderName, String);
+
+async fn app() -> (TestApp, Auth) {
+    let registry =
+        caviar_nodes::build_default_registry(caviar_server::http_client().unwrap()).unwrap();
+    let app = TestApp::with_registry(registry).await;
+    let auth = app.login().await;
+    (app, auth)
+}
+
+async fn call(
+    app: &TestApp,
+    auth: &Auth,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    expected: StatusCode,
+) -> Value {
+    let res = app
+        .send(method.clone(), uri, Some(auth.clone()), body)
+        .await;
+    assert_eq!(
+        res.status,
+        expected,
+        "{method} {uri}: {}",
+        String::from_utf8_lossy(&res.body)
+    );
+    if res.body.is_empty() {
+        Value::Null
+    } else {
+        res.json()
+    }
+}
+
+async fn idle(app: &TestApp) {
+    app.state.engine.run_until_idle().await.unwrap();
+}
+
+fn node(key: &str, input: Value, branches: Value) -> Value {
+    json!({ "id": key, "node_key": key, "input": input, "branches": branches })
+}
+
+async fn create_active(app: &TestApp, auth: &Auth, name: &str, nodes: Vec<Value>) -> String {
+    let nodes: serde_json::Map<String, Value> = nodes
+        .into_iter()
+        .map(|n| (n["id"].as_str().unwrap().to_owned(), n))
+        .collect();
+    let wf = call(
+        app,
+        auth,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({ "name": name, "status": "active", "definition": { "nodes": nodes } })),
+        StatusCode::CREATED,
+    )
+    .await;
+    wf["id"].as_str().unwrap().to_owned()
+}
+
+// 1
+#[tokio::test]
+async fn drafts_validation_and_activation() {
+    let (app, auth) = app().await;
+    let broken = json!({ "nodes": {
+        "a": { "id": "a", "node_key": "transform", "input": { "fields": {} }, "branches": { "ok": "missing" } },
+        "b": { "id": "b", "node_key": "no_such_node" }
+    } });
+    let draft = call(
+        &app,
+        &auth,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({ "name": "Draft", "status": "inactive", "definition": broken })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = draft["id"].as_str().unwrap();
+    assert_eq!(draft["status"], "inactive");
+    assert!(!draft["validation_errors"].as_array().unwrap().is_empty());
+
+    let res = app
+        .send(
+            Method::PUT,
+            &format!("/api/v1/workflows/{id}"),
+            Some(auth.clone()),
+            Some(json!({ "name": "Draft", "status": "active", "definition": broken })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let body = res.json();
+    assert_eq!(body["code"], "validation_failed");
+    let issues = body["details"]["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|i| i["node_id"] == "b"), "{issues:?}");
+    assert!(issues.iter().any(|i| i["node_id"] == "a"), "{issues:?}");
+
+    let check = call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/workflows/{id}/validate"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(check["valid"], false);
+
+    let fixed = json!({ "nodes": {
+        "a": { "id": "a", "node_key": "transform", "input": { "fields": { "x": 1 } }, "branches": { "ok": "b" } },
+        "b": { "id": "b", "node_key": "end" }
+    } });
+    let active = call(
+        &app,
+        &auth,
+        Method::PUT,
+        &format!("/api/v1/workflows/{id}"),
+        Some(json!({ "name": "Draft", "status": "active", "definition": fixed, "cron": "0 8 * * 1" })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        (active["status"].as_str(), active["cron"].as_str()),
+        (Some("active"), Some("0 8 * * 1"))
+    );
+    assert_eq!(active["validation_errors"], json!([]));
+    assert_eq!(
+        active["definition"]["nodes"]["a"]["input"],
+        json!({ "fields": { "x": 1 } })
+    );
+    assert_eq!(active["created_at"], draft["created_at"]);
+    let check = call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/workflows/{id}/validate"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(check, json!({ "valid": true, "issues": [] }));
+
+    let list = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/workflows",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(list[0]["node_count"], 2);
+    let fetched = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/workflows/{id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(fetched, active);
+
+    // An inactive workflow cannot run; a bad cron is an issue.
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(
+            json!({ "name": "Bad cron", "status": "active", "cron": "nope", "definition": fixed }),
+        ),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({ "name": " " })),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    call(
+        &app,
+        &auth,
+        Method::DELETE,
+        &format!("/api/v1/workflows/{id}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/workflows/{id}"),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}
+
+// 2
+#[tokio::test]
+async fn multipart_run_feeds_csv_reader() {
+    let (app, auth) = app().await;
+    let id = create_active(
+        &app,
+        &auth,
+        "Import CSV",
+        vec![
+            node(
+                "csv_reader",
+                json!({ "file": "{{$input.files.0.rel_path}}", "delimiter": ";" }),
+                json!({ "ok": "end" }),
+            ),
+            node(
+                "end",
+                json!({ "output": { "rows": "{{csv_reader.rows}}", "note": "{{$input.note}}" } }),
+                json!({}),
+            ),
+        ],
+    )
+    .await;
+    let csv = "\u{feff}Data;Descricao;Valor\n2026-01-02;\"Mercado; Lisboa\";12,50\n";
+    let (content_type, body) = multipart(&[
+        ("input", None, br#"{ "note": "january" }"#),
+        ("files", Some("Extrato Jan.csv"), csv.as_bytes()),
+    ]);
+    let res = app
+        .send_raw(
+            Method::POST,
+            &format!("/api/v1/workflows/{id}/run"),
+            Some(auth.clone()),
+            &content_type,
+            body,
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::ACCEPTED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let job = res.json();
+    assert_eq!(job["status"], "ready");
+    let job_id = job["id"].as_str().unwrap();
+
+    let detail = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        detail["input"]["files"],
+        json!([{ "filename": "Extrato Jan.csv", "rel_path": "uploads/Extrato_Jan.csv", "size_bytes": csv.len() }])
+    );
+
+    idle(&app).await;
+    let done = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(done["entry"]["status"], "completed");
+    assert_eq!(
+        done["output"],
+        json!({ "rows": [{ "Data": "2026-01-02", "Descricao": "Mercado; Lisboa", "Valor": "12,50" }], "note": "january" })
+    );
+    call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}"),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    // JSON runs, scopes and bad uploads.
+    let reader = app.api_token("read_only").await;
+    let trigger = app.api_token("trigger").await;
+    let res = app
+        .send(
+            Method::POST,
+            &format!("/api/v1/workflows/{id}/run"),
+            Some(reader),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = app
+        .send(
+            Method::POST,
+            &format!("/api/v1/workflows/{id}/run"),
+            Some(trigger.clone()),
+            Some(json!({ "input": { "note": "x" } })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED);
+    let (content_type, body) = multipart(&[("files", Some("../../etc/passwd"), b"x")]);
+    let res = app
+        .send_raw(
+            Method::POST,
+            &format!("/api/v1/workflows/{id}/run"),
+            Some(trigger),
+            &content_type,
+            body,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let jobs = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/jobs",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        jobs["jobs"].as_array().unwrap().len(),
+        1,
+        "the rejected upload created no job"
+    );
+    let ws_root = app.data.path().join("workspace");
+    let dirs = std::fs::read_dir(&ws_root).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(dirs, 0, "no workspace left behind");
+}
+
+// 3
+#[tokio::test]
+async fn file_upload_resume_with_multipart() {
+    let (app, auth) = app().await;
+    let id = create_active(
+        &app,
+        &auth,
+        "Upload invoice",
+        vec![
+            node("file_upload", json!({ "title": "Upload the invoice", "message": "PDF please", "accepted_extensions": [".pdf"] }), json!({ "uploaded": "end" })),
+            node("end", json!({}), json!({})),
+        ],
+    )
+    .await;
+    let job = call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/workflows/{id}/run"),
+        Some(json!({})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job_id = job["id"].as_str().unwrap();
+    idle(&app).await;
+
+    let jobs = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/jobs?status=waiting_user",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(jobs["waiting_user_count"], 1);
+    assert_eq!(jobs["jobs"][0]["waiting_title"], "Upload the invoice");
+    let detail = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["waiting_prompt"]["kind"], "file_upload");
+
+    // A trigger token may run but not answer prompts.
+    let trigger = app.api_token("trigger").await;
+    let pdf = b"%PDF-1.4 synthetic";
+    let (content_type, body) = multipart(&[("files", Some("invoice.pdf"), pdf)]);
+    let res = app
+        .send_raw(
+            Method::POST,
+            &format!("/api/v1/jobs/{job_id}/resume"),
+            Some(trigger),
+            &content_type,
+            body.clone(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let res = app
+        .send_raw(
+            Method::POST,
+            &format!("/api/v1/jobs/{job_id}/resume"),
+            Some(auth.clone()),
+            &content_type,
+            body.clone(),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::ACCEPTED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert_eq!(res.json()["status"], "ready");
+    let again = app
+        .send_raw(
+            Method::POST,
+            &format!("/api/v1/jobs/{job_id}/resume"),
+            Some(auth.clone()),
+            &content_type,
+            body,
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "no longer waiting");
+
+    idle(&app).await;
+    let done = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(done["entry"]["status"], "completed");
+    assert_eq!(
+        done["output"],
+        json!({ "files": [{ "filename": "invoice.pdf", "rel_path": "uploads/invoice.pdf", "size_bytes": pdf.len() }] })
+    );
+    let history = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history?workflow_id={id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(history.as_array().unwrap().len(), 1);
+
+    // Cancelling a waiting job archives it as cancelled.
+    let job = call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/workflows/{id}/run"),
+        None,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let waiting = job["id"].as_str().unwrap();
+    idle(&app).await;
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/jobs/{waiting}/cancel"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let cancelled = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{waiting}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled["entry"]["status"], "cancelled");
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/jobs/{waiting}/cancel"),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}
+
+// 4
+#[tokio::test]
+async fn failed_jobs_workspace_retry_and_dismiss() {
+    let (app, auth) = app().await;
+    let failing = |expr: &str| {
+        vec![
+            node(
+                "transform",
+                json!({ "eval_expressions": true, "fields": { "cents": expr } }),
+                json!({ "ok": "end" }),
+            ),
+            node("end", json!({}), json!({})),
+        ]
+    };
+    let id = create_active(
+        &app,
+        &auth,
+        "Parse amount",
+        failing("to_cents($input.amount)"),
+    )
+    .await;
+    let id = id.as_str();
+    let run = |input: &'static str| {
+        let (content_type, body) = multipart(&[
+            ("input", None, input.as_bytes()),
+            ("files", Some("notes.txt"), b"synthetic notes"),
+        ]);
+        let app = &app;
+        let auth = auth.clone();
+        async move {
+            let res = app
+                .send_raw(
+                    Method::POST,
+                    &format!("/api/v1/workflows/{id}/run"),
+                    Some(auth),
+                    &content_type,
+                    body,
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::ACCEPTED);
+            res.json()["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let job_id = run(r#"{ "amount": "abc" }"#).await;
+    idle(&app).await;
+
+    let failed = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/jobs?status=failed",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(failed["jobs"][0]["id"], job_id.as_str());
+    assert!(
+        failed["jobs"][0]["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("cents")
+    );
+
+    let files = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}/workspace"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(files[0]["rel_path"], "uploads/notes.txt");
+    let res = app
+        .get(
+            &format!("/api/v1/jobs/{job_id}/workspace/uploads/notes.txt"),
+            Some(auth.clone()),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, b"synthetic notes");
+    assert_eq!(res.header(header::X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
+    let res = app
+        .get(
+            &format!("/api/v1/jobs/{job_id}/workspace/..%2F..%2Fconfig.json"),
+            Some(auth.clone()),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = app
+        .get(
+            &format!("/api/v1/jobs/{job_id}/workspace/missing.txt"),
+            Some(auth.clone()),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // Step retry re-runs the same snapshot: it fails again.
+    let retried = call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/jobs/{job_id}/retry"),
+        Some(json!({ "mode": "step" })),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(retried["status"], "ready");
+    idle(&app).await;
+    let job = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(job["job"]["status"], "failed");
+
+    // Fix the workflow, then restart on the latest version.
+    let nodes: serde_json::Map<String, Value> = failing("to_cents(\"0\")")
+        .into_iter()
+        .map(|n| (n["id"].as_str().unwrap().to_owned(), n))
+        .collect();
+    call(
+        &app,
+        &auth,
+        Method::PUT,
+        &format!("/api/v1/workflows/{id}"),
+        Some(
+            json!({ "name": "Parse amount", "status": "active", "definition": { "nodes": nodes } }),
+        ),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/jobs/{job_id}/retry"),
+        Some(json!({ "mode": "latest" })),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    idle(&app).await;
+    let done = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(done["entry"]["status"], "completed");
+    assert_eq!(
+        done["output"],
+        json!({ "cents": 0 }),
+        "end without output passes the previous output on"
+    );
+
+    // Only failed jobs can be retried or dismissed.
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/jobs/{job_id}/retry"),
+        Some(json!({ "mode": "step" })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    call(&app, &auth, Method::PUT, &format!("/api/v1/workflows/{id}"),
+         Some(json!({ "name": "Parse amount", "status": "active", "definition": { "nodes": failing("to_cents($input.amount)")
+             .into_iter().map(|n| (n["id"].as_str().unwrap().to_owned(), n)).collect::<serde_json::Map<_, _>>() } })),
+         StatusCode::OK).await;
+    let second = run(r#"{ "amount": "nope" }"#).await;
+    idle(&app).await;
+    call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/jobs/{second}/dismiss"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let dismissed = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{second}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(dismissed["entry"]["status"], "failed");
+    assert!(
+        dismissed["entry"]["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("cents")
+    );
+    call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{second}/workspace"),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert!(
+        !app.data.path().join("workspace").join(&second).exists(),
+        "workspace deleted"
+    );
+}
+
+#[tokio::test]
+async fn events_and_dedup_routes() {
+    let (app, auth) = app().await;
+    let listener = create_active(
+        &app,
+        &auth,
+        "Listener",
+        vec![node("start", json!({}), json!({}))],
+    )
+    .await;
+    let res = call(&app, &auth, Method::PUT, &format!("/api/v1/workflows/{listener}"),
+        Some(json!({ "name": "Listener", "status": "active", "subscribed_events": ["custom.ping"],
+                     "definition": { "nodes": { "start": { "id": "start", "node_key": "start" } } } })), StatusCode::OK).await;
+    assert_eq!(res["subscribed_events"], json!(["custom.ping"]));
+
+    let trigger = app.api_token("trigger").await;
+    let res = app
+        .send(
+            Method::POST,
+            "/api/v1/events/emit",
+            Some(trigger.clone()),
+            Some(json!({ "name": "custom.ping", "data": { "n": 1 } })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let spawned = res.json()["spawned_job_ids"].as_array().unwrap().clone();
+    assert_eq!(spawned.len(), 1);
+    let res = app
+        .send(
+            Method::POST,
+            "/api/v1/events/emit",
+            Some(trigger),
+            Some(json!({ "name": "finance.invoice.paid" })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    idle(&app).await;
+    let done = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{}", spawned[0].as_str().unwrap()),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        (
+            done["entry"]["trigger_kind"].as_str(),
+            done["output"].clone()
+        ),
+        (Some("event"), json!({ "n": 1 }))
+    );
+
+    let dedup = caviar_storage::dedup::DedupRepo::new(app.state.db.clone());
+    let now = caviar_storage::time::now();
+    dedup
+        .check_and_insert(
+            "mail",
+            "<m1@example.test>",
+            Some(r#"{"job":"x"}"#),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    dedup
+        .check_and_insert("bank", "TX-1", None, None, now)
+        .await
+        .unwrap();
+    let keys = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/dedup?scope=mail",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(keys.as_array().unwrap().len(), 1);
+    assert_eq!(keys[0]["metadata"], json!({ "job": "x" }));
+    call(
+        &app,
+        &auth,
+        Method::DELETE,
+        "/api/v1/dedup/mail/%3Cm1@example.test%3E",
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        &auth,
+        Method::DELETE,
+        "/api/v1/dedup/mail/%3Cm1@example.test%3E",
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let keys = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/dedup",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(keys.as_array().unwrap().len(), 1);
+}
+
+// 5
+#[tokio::test]
+async fn openapi_document_covers_the_api() {
+    let (app, auth) = app().await;
+    let res = app.get("/api/v1/openapi.json", None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let doc = call(
+        &app,
+        &auth,
+        Method::GET,
+        "/api/v1/openapi.json",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(doc["openapi"].as_str().unwrap().starts_with("3.1"));
+    let paths = doc["paths"].as_object().unwrap();
+    for expected in [
+        "/api/v1/auth/login",
+        "/api/v1/workflows",
+        "/api/v1/workflows/{id}/run",
+        "/api/v1/events/emit",
+        "/api/v1/jobs",
+        "/api/v1/jobs/{id}/resume",
+        "/api/v1/jobs/{id}/workspace/{path}",
+        "/api/v1/history/{id}",
+        "/api/v1/dedup/{scope}/{key}",
+        "/api/v1/finance/invoices",
+        "/api/v1/finance/summary",
+        "/api/v1/packages/{id}/status",
+        "/api/v1/config",
+        "/api/v1/integrations/proton/status",
+        "/api/v1/nodes/catalog",
+        "/api/v1/stream",
+        "/api/v1/openapi.json",
+    ] {
+        assert!(paths.contains_key(expected), "missing {expected}");
+    }
+    assert!(paths.keys().all(|p| p.starts_with("/api/v1/")));
+    let schemas = doc["components"]["schemas"].as_object().unwrap();
+    for name in [
+        "WorkflowDto",
+        "JobDetailDto",
+        "InvoiceDto",
+        "PackageDto",
+        "SseEvent",
+        "ApiErrorResponse",
+    ] {
+        assert!(schemas.contains_key(name), "missing schema {name}");
+    }
+    // The committed copy for the web client must match the server.
+    let committed: Value = serde_json::from_str(include_str!("../../../web/openapi.json")).unwrap();
+    assert_eq!(
+        committed, doc,
+        "web/openapi.json is stale: run `cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json`"
+    );
+}

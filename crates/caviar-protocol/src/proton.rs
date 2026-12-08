@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// Bridge connection and authentication status, as reported by the sidecar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProtonBridgeStatus {
     pub configured: bool,
     pub mode: String,
@@ -18,7 +18,7 @@ pub struct ProtonBridgeStatus {
 }
 
 /// Credentials forwarded once to the sidecar; never stored or logged by Caviar.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProtonAuthRequest {
     pub email: String,
     pub password: String,

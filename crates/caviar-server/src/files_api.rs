@@ -1,14 +1,16 @@
 //! `/api/v1/files`: upload, download and delete persistent files by id.
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use caviar_core::files::{FileError, sanitize_filename};
+use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::files::StoredFileDto;
 use caviar_storage::files::StoredFile;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::auth::{RequireFull, RequireRead};
@@ -30,13 +32,14 @@ const INLINE_TYPES: &[&str] = &[
     "application/json",
 ];
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/files",
-            post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(upload))
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
-        .route("/files/{id}", get(download).delete(remove))
+        .routes(routes!(download, remove))
 }
 
 pub fn stored_file_dto(file: StoredFile) -> StoredFileDto {
@@ -62,7 +65,16 @@ impl From<FileError> for ApiError {
     }
 }
 
+/// `POST /files` form: any number of file parts.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+struct UploadFilesForm {
+    #[schema(value_type = Vec<String>, format = Binary)]
+    files: Vec<Vec<u8>>,
+}
+
 /// Saves every file part of a `multipart/form-data` body; returns them in order.
+#[utoipa::path(post, path = "/files", request_body(content_type = "multipart/form-data", content = UploadFilesForm), responses((status = 201, body = Vec<StoredFileDto>), (status = 422, body = ApiErrorResponse)), tag = "files")]
 async fn upload(
     State(state): State<AppState>,
     _auth: RequireFull,
@@ -109,6 +121,7 @@ pub fn content_disposition(kind: &str, filename: &str) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
+#[utoipa::path(get, path = "/files/{id}", params(("id" = Uuid, Path)), responses((status = 200, description = "File content", content_type = "application/octet-stream", body = String), (status = 404, body = ApiErrorResponse)), tag = "files")]
 async fn download(
     State(state): State<AppState>,
     _auth: RequireRead,
@@ -121,7 +134,17 @@ async fn download(
         .await?
         .ok_or_else(|| ApiError::not_found("File not found"))?;
 
-    let mime = meta.mime_type.to_ascii_lowercase();
+    Ok(file_response(
+        bytes,
+        &meta.mime_type,
+        &meta.original_filename,
+    ))
+}
+
+/// A download response: safe types inline, everything else as an attachment, never
+/// sniffed.
+pub fn file_response(bytes: Vec<u8>, mime: &str, filename: &str) -> Response {
+    let mime = mime.to_ascii_lowercase();
     let inline = INLINE_TYPES.contains(&mime.as_str());
     let content_type = HeaderValue::from_str(&mime)
         .ok()
@@ -133,10 +156,7 @@ async fn download(
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(
         header::CONTENT_DISPOSITION,
-        content_disposition(
-            if inline { "inline" } else { "attachment" },
-            &meta.original_filename,
-        ),
+        content_disposition(if inline { "inline" } else { "attachment" }, filename),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -146,9 +166,10 @@ async fn download(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
     );
-    Ok(response)
+    response
 }
 
+#[utoipa::path(delete, path = "/files/{id}", params(("id" = Uuid, Path)), responses((status = 204), (status = 404, body = ApiErrorResponse)), tag = "files")]
 async fn remove(
     State(state): State<AppState>,
     _auth: RequireFull,

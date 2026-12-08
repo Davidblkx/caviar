@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::jobs::{HistoryStatus, JobStatus};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "type")]
 pub enum SseEvent {
     /// A job was created or changed state.

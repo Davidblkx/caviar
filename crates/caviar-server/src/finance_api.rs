@@ -1,13 +1,16 @@
 //! `/api/v1/finance/*`: users, categories, provider mappings, accounts, credit cards,
 //! budgets, invoices (with payment and reconciliation), ledger and summary.
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, post};
-use axum::{Json, Router};
 use caviar_core::finance::{CreateLedgerOutcome, MutationCtx};
 use caviar_protocol::finance::*;
+
+use caviar_protocol::ApiErrorResponse;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::auth::{RequireFull, RequireRead};
@@ -21,8 +24,9 @@ fn created<T: serde::Serialize>(dto: T) -> (StatusCode, Json<T>) {
 
 /// List / create / update / delete handlers for an entity without domain events.
 macro_rules! simple_crud {
-    ($list:ident, $create:ident, $update:ident, $delete:ident, $dto:ty, $input:ty,
+    ($base:tt, $item:tt, $list:ident, $create:ident, $update:ident, $delete:ident, $dto:ty, $input:ty,
      $svc_list:ident, $svc_create:ident, $svc_update:ident, $svc_delete:ident) => {
+        #[utoipa::path(get, path = $base, tag = "finance", responses((status = 200, body = Vec<$dto>)))]
         async fn $list(
             State(state): State<AppState>,
             _: RequireRead,
@@ -30,6 +34,8 @@ macro_rules! simple_crud {
             Ok(Json(state.finance.$svc_list().await?))
         }
 
+        #[utoipa::path(post, path = $base, tag = "finance", request_body = $input,
+            responses((status = 201, body = $dto), (status = 422, body = ApiErrorResponse)))]
         async fn $create(
             State(state): State<AppState>,
             _: RequireFull,
@@ -38,6 +44,10 @@ macro_rules! simple_crud {
             Ok(created(state.finance.$svc_create(input).await?))
         }
 
+        #[utoipa::path(put, path = $item, tag = "finance", request_body = $input,
+            params(("id" = Uuid, Path)),
+            responses((status = 200, body = $dto), (status = 404, body = ApiErrorResponse),
+                (status = 422, body = ApiErrorResponse)))]
         async fn $update(
             State(state): State<AppState>,
             _: RequireFull,
@@ -49,6 +59,9 @@ macro_rules! simple_crud {
             ))
         }
 
+        #[utoipa::path(delete, path = $item, tag = "finance", params(("id" = Uuid, Path)),
+            responses((status = 204), (status = 404, body = ApiErrorResponse),
+                (status = 409, description = "Still referenced", body = ApiErrorResponse)))]
         async fn $delete(
             State(state): State<AppState>,
             _: RequireFull,
@@ -61,6 +74,8 @@ macro_rules! simple_crud {
 }
 
 simple_crud!(
+    "/finance/users",
+    "/finance/users/{id}",
     list_users,
     create_user,
     update_user,
@@ -73,6 +88,8 @@ simple_crud!(
     delete_user
 );
 simple_crud!(
+    "/finance/categories",
+    "/finance/categories/{id}",
     list_categories,
     create_category,
     update_category,
@@ -85,6 +102,8 @@ simple_crud!(
     delete_category
 );
 simple_crud!(
+    "/finance/provider-mappings",
+    "/finance/provider-mappings/{id}",
     list_mappings,
     create_mapping,
     update_mapping,
@@ -97,6 +116,8 @@ simple_crud!(
     delete_mapping
 );
 simple_crud!(
+    "/finance/accounts",
+    "/finance/accounts/{id}",
     list_accounts,
     create_account,
     update_account,
@@ -109,6 +130,8 @@ simple_crud!(
     delete_account
 );
 simple_crud!(
+    "/finance/credit-cards",
+    "/finance/credit-cards/{id}",
     list_cards,
     create_card,
     update_card,
@@ -121,68 +144,38 @@ simple_crud!(
     delete_card
 );
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/finance/users", get(list_users).post(create_user))
-        .route(
-            "/finance/users/{id}",
-            axum::routing::put(update_user).delete(delete_user),
-        )
-        .route(
-            "/finance/categories",
-            get(list_categories).post(create_category),
-        )
-        .route(
-            "/finance/categories/{id}",
-            axum::routing::put(update_category).delete(delete_category),
-        )
-        .route(
-            "/finance/provider-mappings",
-            get(list_mappings).post(create_mapping),
-        )
-        .route(
-            "/finance/provider-mappings/{id}",
-            axum::routing::put(update_mapping).delete(delete_mapping),
-        )
-        .route("/finance/accounts", get(list_accounts).post(create_account))
-        .route(
-            "/finance/accounts/{id}",
-            axum::routing::put(update_account).delete(delete_account),
-        )
-        .route("/finance/credit-cards", get(list_cards).post(create_card))
-        .route(
-            "/finance/credit-cards/{id}",
-            axum::routing::put(update_card).delete(delete_card),
-        )
-        .route("/finance/budgets", get(list_budgets).post(create_budget))
-        .route("/finance/budgets/status", get(budget_statuses))
-        .route(
-            "/finance/budgets/{id}",
-            axum::routing::put(update_budget).delete(delete_budget),
-        )
-        .route("/finance/invoices", get(list_invoices).post(create_invoice))
-        .route("/finance/invoices/reconcile", post(reconcile))
-        .route(
-            "/finance/invoices/{id}",
-            get(get_invoice).put(update_invoice).delete(delete_invoice),
-        )
-        .route("/finance/invoices/{id}/pay", post(pay_invoice))
-        .route(
-            "/finance/reconciliations/{invoice_id}/{ledger_row_id}",
-            delete(unlink_reconciliation),
-        )
-        .route("/finance/ledger", get(list_ledger).post(create_ledger_row))
-        .route(
-            "/finance/ledger/{id}",
-            get(get_ledger_row)
-                .put(update_ledger_row)
-                .delete(delete_ledger_row),
-        )
-        .route("/finance/summary", get(summary))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_users, create_user))
+        .routes(routes!(update_user, delete_user))
+        .routes(routes!(list_categories, create_category))
+        .routes(routes!(update_category, delete_category))
+        .routes(routes!(list_mappings, create_mapping))
+        .routes(routes!(update_mapping, delete_mapping))
+        .routes(routes!(list_accounts, create_account))
+        .routes(routes!(update_account, delete_account))
+        .routes(routes!(list_cards, create_card))
+        .routes(routes!(update_card, delete_card))
+        .routes(routes!(list_budgets, create_budget))
+        .routes(routes!(budget_statuses))
+        .routes(routes!(update_budget, delete_budget))
+        .routes(routes!(list_invoices, create_invoice))
+        .routes(routes!(reconcile))
+        .routes(routes!(get_invoice, update_invoice, delete_invoice))
+        .routes(routes!(pay_invoice))
+        .routes(routes!(unlink_reconciliation))
+        .routes(routes!(list_ledger, create_ledger_row))
+        .routes(routes!(
+            get_ledger_row,
+            update_ledger_row,
+            delete_ledger_row
+        ))
+        .routes(routes!(summary))
 }
 
 // ----------------------------------------------------------------- budgets
 
+#[utoipa::path(get, path = "/finance/budgets", responses((status = 200, body = Vec<BudgetDto>)), tag = "finance")]
 async fn list_budgets(
     State(state): State<AppState>,
     _: RequireRead,
@@ -190,6 +183,7 @@ async fn list_budgets(
     Ok(Json(state.finance.list_budgets().await?))
 }
 
+#[utoipa::path(get, path = "/finance/budgets/status", responses((status = 200, body = Vec<BudgetStatusDto>)), tag = "finance")]
 async fn budget_statuses(
     State(state): State<AppState>,
     _: RequireRead,
@@ -197,6 +191,7 @@ async fn budget_statuses(
     Ok(Json(state.finance.budget_statuses().await?))
 }
 
+#[utoipa::path(post, path = "/finance/budgets", request_body = BudgetInput, responses((status = 201, body = BudgetDto), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn create_budget(
     State(state): State<AppState>,
     _: RequireFull,
@@ -210,6 +205,7 @@ async fn create_budget(
     ))
 }
 
+#[utoipa::path(put, path = "/finance/budgets/{id}", params(("id" = Uuid, Path)), request_body = BudgetInput, responses((status = 200, body = BudgetDto), (status = 404, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn update_budget(
     State(state): State<AppState>,
     _: RequireFull,
@@ -224,6 +220,7 @@ async fn update_budget(
     ))
 }
 
+#[utoipa::path(delete, path = "/finance/budgets/{id}", params(("id" = Uuid, Path)), responses((status = 204), (status = 404, body = ApiErrorResponse)), tag = "finance")]
 async fn delete_budget(
     State(state): State<AppState>,
     _: RequireFull,
@@ -235,6 +232,7 @@ async fn delete_budget(
 
 // ----------------------------------------------------------------- invoices
 
+#[utoipa::path(get, path = "/finance/invoices", params(InvoiceQuery), responses((status = 200, body = Vec<InvoiceDto>)), tag = "finance")]
 async fn list_invoices(
     State(state): State<AppState>,
     _: RequireRead,
@@ -243,6 +241,7 @@ async fn list_invoices(
     Ok(Json(state.finance.list_invoices(&q).await?))
 }
 
+#[utoipa::path(get, path = "/finance/invoices/{id}", params(("id" = Uuid, Path)), responses((status = 200, body = InvoiceDto), (status = 404, body = ApiErrorResponse)), tag = "finance")]
 async fn get_invoice(
     State(state): State<AppState>,
     _: RequireRead,
@@ -251,6 +250,7 @@ async fn get_invoice(
     Ok(Json(state.finance.get_invoice(parse_id(&id)?).await?))
 }
 
+#[utoipa::path(post, path = "/finance/invoices", request_body = InvoiceInput, responses((status = 201, body = InvoiceDto), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn create_invoice(
     State(state): State<AppState>,
     _: RequireFull,
@@ -264,6 +264,7 @@ async fn create_invoice(
     ))
 }
 
+#[utoipa::path(put, path = "/finance/invoices/{id}", params(("id" = Uuid, Path)), request_body = InvoiceInput, responses((status = 200, body = InvoiceDto), (status = 404, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn update_invoice(
     State(state): State<AppState>,
     _: RequireFull,
@@ -278,6 +279,7 @@ async fn update_invoice(
     ))
 }
 
+#[utoipa::path(delete, path = "/finance/invoices/{id}", params(("id" = Uuid, Path)), responses((status = 204), (status = 404, body = ApiErrorResponse)), tag = "finance")]
 async fn delete_invoice(
     State(state): State<AppState>,
     _: RequireFull,
@@ -290,6 +292,7 @@ async fn delete_invoice(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/finance/invoices/{id}/pay", params(("id" = Uuid, Path)), request_body = PayInvoiceRequest, responses((status = 201, body = PayInvoiceResponse), (status = 404, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn pay_invoice(
     State(state): State<AppState>,
     _: RequireFull,
@@ -304,6 +307,7 @@ async fn pay_invoice(
     ))
 }
 
+#[utoipa::path(post, path = "/finance/invoices/reconcile", request_body = ReconcileRequest, responses((status = 200, body = Vec<InvoiceDto>), (status = 409, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn reconcile(
     State(state): State<AppState>,
     _: RequireFull,
@@ -314,6 +318,7 @@ async fn reconcile(
     ))
 }
 
+#[utoipa::path(delete, path = "/finance/reconciliations/{invoice_id}/{ledger_row_id}", params(("invoice_id" = Uuid, Path), ("ledger_row_id" = Uuid, Path)), responses((status = 200, body = InvoiceDto), (status = 404, body = ApiErrorResponse)), tag = "finance")]
 async fn unlink_reconciliation(
     State(state): State<AppState>,
     _: RequireFull,
@@ -333,6 +338,7 @@ async fn unlink_reconciliation(
 
 // ----------------------------------------------------------------- ledger
 
+#[utoipa::path(get, path = "/finance/ledger", params(LedgerQuery), responses((status = 200, body = Vec<LedgerRowDto>)), tag = "finance")]
 async fn list_ledger(
     State(state): State<AppState>,
     _: RequireRead,
@@ -341,6 +347,7 @@ async fn list_ledger(
     Ok(Json(state.finance.list_ledger(&q).await?))
 }
 
+#[utoipa::path(get, path = "/finance/ledger/{id}", params(("id" = Uuid, Path)), responses((status = 200, body = LedgerRowDto), (status = 404, body = ApiErrorResponse)), tag = "finance")]
 async fn get_ledger_row(
     State(state): State<AppState>,
     _: RequireRead,
@@ -351,6 +358,7 @@ async fn get_ledger_row(
 
 /// `409 duplicate_ledger_row` (with the existing row in `details.existing`) when the
 /// account already has a row with the same fingerprint.
+#[utoipa::path(post, path = "/finance/ledger", request_body = LedgerRowInput, responses((status = 201, body = LedgerRowDto), (status = 409, description = "duplicate_ledger_row: `details.existing` is the row already imported", body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn create_ledger_row(
     State(state): State<AppState>,
     _: RequireFull,
@@ -371,6 +379,7 @@ async fn create_ledger_row(
     }
 }
 
+#[utoipa::path(put, path = "/finance/ledger/{id}", params(("id" = Uuid, Path)), request_body = LedgerRowInput, responses((status = 200, body = LedgerRowDto), (status = 404, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn update_ledger_row(
     State(state): State<AppState>,
     _: RequireFull,
@@ -385,6 +394,7 @@ async fn update_ledger_row(
     ))
 }
 
+#[utoipa::path(delete, path = "/finance/ledger/{id}", params(("id" = Uuid, Path)), responses((status = 204), (status = 404, body = ApiErrorResponse)), tag = "finance")]
 async fn delete_ledger_row(
     State(state): State<AppState>,
     _: RequireFull,
@@ -399,6 +409,7 @@ async fn delete_ledger_row(
 
 // ----------------------------------------------------------------- summary
 
+#[utoipa::path(get, path = "/finance/summary", params(SummaryQuery), responses((status = 200, body = FinanceSummaryDto), (status = 422, body = ApiErrorResponse)), tag = "finance")]
 async fn summary(
     State(state): State<AppState>,
     _: RequireRead,

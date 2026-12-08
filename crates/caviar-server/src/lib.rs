@@ -6,9 +6,13 @@ pub mod config_api;
 pub mod error;
 pub mod files_api;
 pub mod finance_api;
+pub mod jobs_api;
+pub mod openapi;
 pub mod packages_api;
 pub mod proton_api;
 pub mod sse_api;
+pub mod uploads;
+pub mod workflows_api;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -136,15 +140,7 @@ pub fn install_crypto_provider() {
 /// other path is served from `static_dir` when it exists, falling back to its `index.html`
 /// so client-side routes work on reload.
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
-    let v1 = Router::new()
-        .merge(auth::routes())
-        .merge(config_api::routes())
-        .merge(proton_api::routes())
-        .merge(files_api::routes())
-        .merge(catalog_api::routes())
-        .merge(sse_api::routes())
-        .merge(finance_api::routes())
-        .merge(packages_api::routes());
+    let (v1, _) = openapi::v1_routes().split_for_parts();
     let api = Router::new().nest("/v1", v1).fallback(api_not_found);
 
     let router = Router::new()

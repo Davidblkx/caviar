@@ -1,15 +1,17 @@
 //! Authentication extractors plus the `/auth/*` and `/tokens` routes.
 
+use caviar_protocol::ApiErrorResponse;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
+use axum::Json;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
-use axum::{Json, Router};
 use caviar_core::auth::{
     LoginRateLimiter, PasswordVerifier, generate_api_token, generate_session_token, hash_token,
 };
@@ -202,13 +204,13 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     }
 }
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/auth/login", post(login))
-        .route("/auth/logout", post(logout))
-        .route("/auth/me", get(me))
-        .route("/tokens", get(list_tokens).post(create_token))
-        .route("/tokens/{id}", delete(revoke_token))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(login))
+        .routes(routes!(logout))
+        .routes(routes!(me))
+        .routes(routes!(list_tokens, create_token))
+        .routes(routes!(revoke_token))
 }
 
 fn session_cookie_header(value: &str, max_age: i64, secure: bool) -> HeaderValue {
@@ -219,6 +221,7 @@ fn session_cookie_header(value: &str, max_age: i64, secure: bool) -> HeaderValue
     HeaderValue::from_str(&cookie).expect("session cookie is ASCII")
 }
 
+#[utoipa::path(post, path = "/auth/login", request_body = LoginRequest, responses((status = 200, description = "Logged in; sets the session cookie", body = AuthMeResponse), (status = 401, body = ApiErrorResponse), (status = 429, body = ApiErrorResponse)), tag = "auth")]
 async fn login(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -271,6 +274,7 @@ async fn login(
     Ok(response)
 }
 
+#[utoipa::path(post, path = "/auth/logout", responses((status = 204, description = "Session ended")), tag = "auth")]
 async fn logout(
     State(state): State<AppState>,
     _session: RequireSession,
@@ -291,6 +295,7 @@ async fn logout(
     Ok(response)
 }
 
+#[utoipa::path(get, path = "/auth/me", responses((status = 200, body = AuthMeResponse), (status = 401, body = ApiErrorResponse)), tag = "auth")]
 async fn me(RequireRead(principal): RequireRead) -> Json<AuthMeResponse> {
     Json(AuthMeResponse {
         authenticated: true,
@@ -312,6 +317,7 @@ fn token_dto(record: ApiTokenRecord) -> ApiTokenDto {
     }
 }
 
+#[utoipa::path(get, path = "/tokens", responses((status = 200, body = Vec<ApiTokenDto>)), tag = "auth")]
 async fn list_tokens(
     State(state): State<AppState>,
     _session: RequireSession,
@@ -320,6 +326,7 @@ async fn list_tokens(
     Ok(Json(tokens.into_iter().map(token_dto).collect()))
 }
 
+#[utoipa::path(post, path = "/tokens", request_body = CreateApiTokenRequest, responses((status = 201, description = "The secret is shown only here", body = CreatedApiTokenResponse)), tag = "auth")]
 async fn create_token(
     State(state): State<AppState>,
     _session: RequireSession,
@@ -369,6 +376,7 @@ async fn create_token(
     ))
 }
 
+#[utoipa::path(delete, path = "/tokens/{id}", params(("id" = Uuid, Path)), responses((status = 204), (status = 404, body = ApiErrorResponse)), tag = "auth")]
 async fn revoke_token(
     State(state): State<AppState>,
     _session: RequireSession,

@@ -9,7 +9,19 @@ use uuid::Uuid;
 
 /// Permission level of a Bearer API token. Scopes are cumulative:
 /// `full` ⊃ `trigger` ⊃ `read_only`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenScope {
     /// `GET` access to data, catalogs and the live stream.
@@ -55,7 +67,7 @@ impl FromStr for TokenScope {
 }
 
 /// `POST /api/v1/auth/login` body.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     pub password: String,
 }
@@ -69,7 +81,7 @@ impl fmt::Debug for LoginRequest {
 }
 
 /// How the current request is authenticated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthKind {
     Session,
@@ -77,7 +89,7 @@ pub enum AuthKind {
 }
 
 /// `GET /api/v1/auth/me` and `POST /api/v1/auth/login` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AuthMeResponse {
     pub authenticated: bool,
     pub kind: AuthKind,
@@ -87,7 +99,7 @@ pub struct AuthMeResponse {
 }
 
 /// API token metadata. The secret itself is never returned after creation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ApiTokenDto {
     pub id: Uuid,
     pub name: String,
@@ -101,7 +113,7 @@ pub struct ApiTokenDto {
 }
 
 /// `POST /api/v1/tokens` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CreateApiTokenRequest {
     pub name: String,
     pub scope: TokenScope,
@@ -111,7 +123,7 @@ pub struct CreateApiTokenRequest {
 }
 
 /// `POST /api/v1/tokens` response: metadata plus the secret, shown exactly once.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CreatedApiTokenResponse {
     #[serde(flatten)]
     pub token_info: ApiTokenDto,

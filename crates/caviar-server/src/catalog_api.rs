@@ -1,8 +1,7 @@
 //! `GET /api/v1/nodes/catalog` and `GET /api/v1/events/catalog`.
 
+use axum::Json;
 use axum::extract::State;
-use axum::routing::get;
-use axum::{Json, Router};
 use caviar_core::events::EventCatalogEntry;
 use caviar_core::node::{
     NodeBranch, NodeCatalogEntry, NodeCategory, NodeField, NodeFieldType, RetryPolicy,
@@ -13,15 +12,17 @@ use caviar_protocol::workflows::{
     NodeFieldTypeDto, RetryPolicyDto,
 };
 use caviar_storage::workflows::WorkflowRepo;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::auth::RequireRead;
 use crate::error::ApiError;
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/nodes/catalog", get(nodes_catalog))
-        .route("/events/catalog", get(events_catalog))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(nodes_catalog))
+        .routes(routes!(events_catalog))
 }
 
 pub fn field_dto(field: NodeField) -> NodeFieldDto {
@@ -87,6 +88,7 @@ fn event_dto(entry: EventCatalogEntry) -> EventCatalogEntryDto {
     }
 }
 
+#[utoipa::path(get, path = "/nodes/catalog", responses((status = 200, body = Vec<NodeCatalogEntryDto>)), tag = "catalog")]
 async fn nodes_catalog(
     State(state): State<AppState>,
     _auth: RequireRead,
@@ -101,6 +103,7 @@ async fn nodes_catalog(
     )
 }
 
+#[utoipa::path(get, path = "/events/catalog", responses((status = 200, body = Vec<EventCatalogEntryDto>)), tag = "catalog")]
 async fn events_catalog(
     State(state): State<AppState>,
     _auth: RequireRead,
