@@ -144,6 +144,35 @@ async fn drafts_validation_and_activation() {
     .await;
     assert_eq!(check, json!({ "valid": true, "issues": [] }));
 
+    // Unsaved drafts validate without being stored.
+    let draft_check = call(
+        &app,
+        &auth,
+        Method::POST,
+        "/api/v1/workflows/validate",
+        Some(json!({ "name": "", "definition": broken })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(draft_check["valid"], false);
+    assert!(
+        draft_check["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["node_id"] == "b")
+    );
+    let draft_check = call(
+        &app,
+        &auth,
+        Method::POST,
+        "/api/v1/workflows/validate",
+        Some(json!({ "name": "x", "status": "active", "definition": fixed })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(draft_check, json!({ "valid": true, "issues": [] }));
+
     let list = call(
         &app,
         &auth,

@@ -182,7 +182,7 @@ pub struct WorkflowNodeDto {
     pub node_key: String,
     /// Node configuration; string values may contain `{{ }}` templates.
     #[serde(default = "empty_object")]
-    #[schema(value_type = Object)]
+    #[schema(value_type = BTreeMap<String, serde_json::Value>)]
     pub input: serde_json::Value,
     /// Branch key → target node id.
     #[serde(default)]
@@ -271,7 +271,7 @@ pub struct ValidationResultDto {
 pub struct RunWorkflowRequest {
     /// Becomes `$input` (default `{}`).
     #[serde(default)]
-    #[schema(value_type = Option<Object>)]
+    #[schema(value_type = Option<BTreeMap<String, serde_json::Value>>)]
     pub input: Option<serde_json::Value>,
 }
 

@@ -29,6 +29,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_workflows, create_workflow))
         .routes(routes!(get_workflow, update_workflow, delete_workflow))
         .routes(routes!(validate))
+        .routes(routes!(validate_draft))
         .routes(routes!(run_workflow))
         .routes(routes!(emit_event))
         // Runs may carry file uploads.
@@ -253,6 +254,26 @@ async fn validate(
     Ok(Json(ValidationResultDto {
         valid: issues.is_empty(),
         issues,
+    }))
+}
+
+/// Validates an unsaved workflow (the studio's live diagnostics); nothing is stored.
+#[utoipa::path(post, path = "/workflows/validate", tag = TAG, request_body = WorkflowInput,
+    responses((status = 200, body = ValidationResultDto), (status = 422, body = ApiErrorResponse)))]
+async fn validate_draft(
+    State(state): State<AppState>,
+    _: RequireRead,
+    ApiJson(mut input): ApiJson<WorkflowInput>,
+) -> Result<Json<ValidationResultDto>, ApiError> {
+    // Only the graph and triggers matter here; an inactive draft is never refused.
+    input.status = WorkflowStatus::Inactive;
+    if input.name.trim().is_empty() {
+        input.name = "draft".into();
+    }
+    let record = build_record(&state, Uuid::nil(), input, caviar_storage::time::now())?;
+    Ok(Json(ValidationResultDto {
+        valid: record.validation_errors.is_empty(),
+        issues: record.validation_errors,
     }))
 }
 

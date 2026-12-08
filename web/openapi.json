@@ -2525,7 +2525,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                }
               }
             },
             "multipart/form-data": {
@@ -2766,7 +2770,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "additionalProperties": {},
+                  "propertyNames": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -3230,6 +3238,45 @@
           },
           "422": {
             "description": "Invalid input, or `active` with validation issues",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workflows/validate": {
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Validates an unsaved workflow (the studio's live diagnostics); nothing is stored.",
+        "operationId": "validate_draft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationResultDto"
+                }
+              }
+            }
+          },
+          "422": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5610,7 +5657,11 @@
               "object",
               "null"
             ],
-            "description": "Becomes `$input` (default `{}`)."
+            "description": "Becomes `$input` (default `{}`).",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -6071,7 +6122,11 @@
           },
           "input": {
             "type": "object",
-            "description": "Node configuration; string values may contain `{{ }}` templates."
+            "description": "Node configuration; string values may contain `{{ }}` templates.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "label": {
             "type": "string"

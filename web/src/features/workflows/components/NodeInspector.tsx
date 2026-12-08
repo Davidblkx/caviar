@@ -1,0 +1,227 @@
+import { useState } from "react";
+import { AlertTriangle, ChevronDown, ChevronRight, Trash2 } from "lucide-react";
+import type { NodeCatalogEntry, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
+import { Button, inputClass } from "../../../components/ui.tsx";
+import { CATEGORY_META } from "../studioContext.ts";
+import { isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
+import { FieldEditor } from "./FieldEditors.tsx";
+import SwitchCaseEditor, { readCases } from "./SwitchCaseEditor.tsx";
+import type { PickerScope } from "./VariablePickerPopover.tsx";
+
+/** Right-hand panel: everything about the selected node. */
+export default function NodeInspector({
+  node,
+  entry,
+  issues,
+  scope,
+  takenIds,
+  onChange,
+  onRename,
+  onRenameBranch,
+  onDelete,
+}: {
+  node: StudioNode;
+  entry: NodeCatalogEntry | undefined;
+  issues: ValidationIssue[];
+  scope: PickerScope;
+  takenIds: Set<string>;
+  onChange: (patch: Partial<StudioNodeData>) => void;
+  onRename: (newId: string) => void;
+  onRenameBranch: (from: string, to: string) => void;
+  onDelete: () => void;
+}) {
+  const meta = entry ? CATEGORY_META[entry.category] : null;
+  const Icon = meta?.icon;
+  const setInput = (name: string, value: unknown) => {
+    const input = { ...node.data.input };
+    if (value === undefined) delete input[name];
+    else input[name] = value;
+    onChange({ input });
+  };
+
+  return (
+    <div className="flex flex-col gap-4 p-4">
+      <header className="flex items-start gap-2">
+        {Icon && <Icon className="mt-0.5 size-4 shrink-0" style={{ color: meta.color }} aria-hidden />}
+        <div className="min-w-0">
+          <h2 className="font-semibold text-bright">{entry?.name ?? node.data.node_key}</h2>
+          <p className="text-[12px] leading-snug text-muted">
+            {entry?.description ?? `Unknown node \`${node.data.node_key}\`: it is not in this server's catalog.`}
+          </p>
+        </div>
+      </header>
+
+      {issues.length > 0 && (
+        <ul className="flex flex-col gap-1 rounded border border-accent-red/40 bg-accent-red/10 p-2 text-[12px] text-accent-red">
+          {issues.map((issue, i) => (
+            <li key={i} className="flex gap-1.5">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>
+                {issue.field && <code className="font-mono">{issue.field}: </code>}
+                {issue.message}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="grid grid-cols-2 gap-3">
+        <NodeIdField key={node.id} id={node.id} taken={takenIds} onRename={onRename} />
+        <label className="flex flex-col gap-1 text-[12px]">
+          <span className="text-muted">Label</span>
+          <input
+            className={inputClass}
+            value={node.data.label ?? ""}
+            placeholder={entry?.name}
+            onChange={(e) => onChange({ label: e.target.value || undefined })}
+          />
+        </label>
+      </div>
+
+      {entry && entry.inputs.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Inputs</h3>
+          {entry.inputs.map((field) =>
+            entry.key === "switch" && field.name === "cases" ? (
+              <SwitchCaseEditor
+                key={`${node.id}:cases`}
+                cases={readCases(node.data.input.cases)}
+                onChange={(cases) => setInput("cases", cases)}
+                onRenameBranch={onRenameBranch}
+                scope={scope}
+              />
+            ) : (
+              <FieldEditor
+                key={`${node.id}:${field.name}`}
+                field={field}
+                value={node.data.input[field.name]}
+                onChange={(v) => setInput(field.name, v)}
+                scope={scope}
+              />
+            ),
+          )}
+        </section>
+      )}
+
+      {entry && (
+        <RetrySection
+          key={node.id}
+          defaults={entry.default_retry_policy}
+          value={node.data.retry_override ?? null}
+          onChange={(retry_override) => onChange({ retry_override })}
+        />
+      )}
+
+      <Button variant="ghost" icon={Trash2} onClick={onDelete} className="self-start text-accent-red">
+        Delete node
+      </Button>
+    </div>
+  );
+}
+
+function NodeIdField({ id, taken, onRename }: { id: string; taken: Set<string>; onRename: (id: string) => void }) {
+  const [draft, setDraft] = useState(id);
+  const error =
+    draft === id
+      ? null
+      : !isValidNodeId(draft)
+        ? "Letters, digits, _ or -; must not start with a digit."
+        : taken.has(draft)
+          ? "Another node already has this id."
+          : null;
+  const commit = () => {
+    if (draft !== id && !error) onRename(draft);
+    else if (error) setDraft(id);
+  };
+  return (
+    <label className="flex flex-col gap-1 text-[12px]">
+      <span className="text-muted">Node id</span>
+      <input
+        className={`${inputClass} font-mono ${error ? "border-accent-red" : ""}`}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") setDraft(id);
+        }}
+        aria-invalid={!!error}
+        title="Referenced by templates as {{node_id.field}}: renaming does not update them."
+      />
+      {error && <span className="text-[11px] text-accent-red">{error}</span>}
+    </label>
+  );
+}
+
+const RETRY_FIELDS: { key: keyof RetryPolicy; label: string; step: number }[] = [
+  { key: "max_attempts", label: "Retries", step: 1 },
+  { key: "base_delay_secs", label: "Base delay (s)", step: 1 },
+  { key: "backoff_multiplier", label: "Backoff ×", step: 0.1 },
+  { key: "max_delay_secs", label: "Max delay (s)", step: 1 },
+];
+
+/** `max_attempts` counts retries after the first attempt. */
+function retries(n: number): string {
+  return n === 0 ? "no retries" : `${n} ${n === 1 ? "retry" : "retries"}`;
+}
+
+function RetrySection({
+  defaults,
+  value,
+  onChange,
+}: {
+  defaults: RetryPolicy;
+  value: RetryPolicy | null;
+  onChange: (value: RetryPolicy | null) => void;
+}) {
+  const [open, setOpen] = useState(value !== null);
+  const policy = value ?? defaults;
+  return (
+    <section className="rounded border border-subtle">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex h-8 w-full items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wide text-muted uppercase hover:text-bright"
+        aria-expanded={open}
+      >
+        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        Retry policy
+        <span className="ml-auto font-mono font-normal normal-case">
+          {value ? "override" : `default · ${retries(defaults.max_attempts)}`}
+        </span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2 border-t border-subtle p-2">
+          <label className="flex items-center gap-2 text-[12px]">
+            <input
+              type="checkbox"
+              checked={value !== null}
+              onChange={(e) => onChange(e.target.checked ? { ...defaults } : null)}
+              className="accent-[var(--accent-blue)]"
+            />
+            Override the node's default
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            {RETRY_FIELDS.map(({ key, label, step }) => (
+              <label key={key} className="flex flex-col gap-1 text-[11px] text-muted">
+                {label}
+                <input
+                  type="number"
+                  min={0}
+                  step={step}
+                  disabled={value === null}
+                  className={`${inputClass} h-7 font-mono`}
+                  value={policy[key]}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (value && !Number.isNaN(n)) onChange({ ...value, [key]: n });
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

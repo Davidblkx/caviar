@@ -880,6 +880,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validates an unsaved workflow (the studio's live diagnostics); nothing is stored. */
+        post: operations["validate_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/{id}": {
         parameters: {
             query?: never;
@@ -1620,7 +1637,9 @@ export interface components {
         /** @description JSON body of `POST /workflows/{id}/run`. */
         RunWorkflowRequest: {
             /** @description Becomes `$input` (default `{}`). */
-            input?: Record<string, never> | null;
+            input?: {
+                [key: string]: unknown;
+            } | null;
         };
         SseEvent: {
             /** Format: uuid */
@@ -1772,7 +1791,9 @@ export interface components {
             };
             id: string;
             /** @description Node configuration; string values may contain `{{ }}` templates. */
-            input?: Record<string, never>;
+            input?: {
+                [key: string]: unknown;
+            };
             label?: string;
             /** @description Catalog key, e.g. `switch` or `openrouter`. */
             node_key: string;
@@ -3652,7 +3673,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    [key: string]: unknown;
+                };
                 "multipart/form-data": components["schemas"]["ResumeForm"];
             };
         };
@@ -3830,7 +3853,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
@@ -4157,6 +4182,37 @@ export interface operations {
                 };
             };
             /** @description Invalid input, or `active` with validation issues */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    validate_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResultDto"];
+                };
+            };
             422: {
                 headers: {
                     [name: string]: unknown;

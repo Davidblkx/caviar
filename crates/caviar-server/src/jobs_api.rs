@@ -206,7 +206,7 @@ struct ResumeForm {
 /// files for `file_upload` (they are saved in the workspace and passed as `files`).
 #[utoipa::path(post, path = "/jobs/{id}/resume", tag = TAG, params(("id" = Uuid, Path)),
     request_body(content(
-        (Object = "application/json"),
+        (std::collections::BTreeMap<String, serde_json::Value> = "application/json"),
         (ResumeForm = "multipart/form-data"),
     )),
     responses(

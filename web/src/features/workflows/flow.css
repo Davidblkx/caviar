@@ -1,0 +1,66 @@
+@import "@xyflow/react/dist/style.css";
+
+/* React Flow in the app's theme: every color comes from the theme tokens. */
+.react-flow {
+  --xy-background-color: var(--bg-canvas);
+  --xy-background-pattern-color: var(--border-subtle);
+  --xy-edge-stroke: var(--border-strong);
+  --xy-edge-stroke-selected: var(--accent-blue);
+  --xy-edge-stroke-width: 1.5;
+  --xy-connectionline-stroke: var(--accent-blue);
+  --xy-handle-background-color: var(--bg-elevated);
+  --xy-handle-border-color: var(--text-muted);
+  --xy-selection-background-color: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  --xy-selection-border: 1px dashed var(--accent-blue);
+  --xy-minimap-background-color: var(--bg-chrome);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--bg-canvas) 70%, transparent);
+  --xy-minimap-node-background-color: var(--border-strong);
+  --xy-controls-button-background-color: var(--bg-elevated);
+  --xy-controls-button-background-color-hover: var(--bg-hover);
+  --xy-controls-button-color: var(--text-primary);
+  --xy-controls-button-color-hover: var(--text-bright);
+  --xy-controls-button-border-color: var(--border-subtle);
+  --xy-controls-box-shadow: none;
+  --xy-node-background-color: transparent;
+  --xy-node-border: none;
+  --xy-node-boxshadow-selected: none;
+  --xy-attribution-background-color: transparent;
+}
+
+.react-flow .react-flow__node-caviar {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.react-flow .caviar-handle {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+
+.react-flow .caviar-handle.connectingto,
+.react-flow .caviar-handle:hover {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.react-flow .caviar-handle-error {
+  border-color: color-mix(in srgb, var(--accent-red) 70%, transparent);
+}
+
+.react-flow .caviar-edge-error .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--accent-red) 60%, transparent);
+  stroke-dasharray: 5 4;
+}
+
+.react-flow .react-flow__controls {
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.react-flow .react-flow__minimap {
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+}

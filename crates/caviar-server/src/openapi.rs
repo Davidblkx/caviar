@@ -91,7 +91,7 @@ static DOC_JSON: LazyLock<String> = LazyLock::new(|| {
 
 /// This API's OpenAPI 3.1 document.
 #[utoipa::path(get, path = "/openapi.json", tag = "meta",
-    responses((status = 200, description = "OpenAPI 3.1 document", body = Object)))]
+    responses((status = 200, description = "OpenAPI 3.1 document", body = std::collections::BTreeMap<String, serde_json::Value>)))]
 async fn openapi_json(_: RequireRead) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
