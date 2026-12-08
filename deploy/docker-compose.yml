@@ -1,0 +1,69 @@
+services:
+  protonmail-bridge:
+    image: ghcr.io/davidblkx/caviar/protonmail-bridge:latest
+    container_name: caviar-protonmail-bridge
+    restart: unless-stopped
+    environment:
+      CAVIAR_SIDECAR_TOKEN: ${CAVIAR_SIDECAR_TOKEN:-}
+      GOMEMLIMIT: 768MiB
+    volumes:
+      - bridge_data:/data
+    networks:
+      - caviar_internal
+    mem_limit: 1g
+
+  caviar:
+    image: ghcr.io/davidblkx/caviar:latest
+    container_name: caviar
+    restart: unless-stopped
+    depends_on:
+      - protonmail-bridge
+    env_file:
+      - .env
+    environment:
+      CAVIAR_DATA_FOLDER: /data
+      CAVIAR_BIND_ADDR: 0.0.0.0:8080
+      CAVIAR_SECURE_COOKIES: ${CAVIAR_SECURE_COOKIES:-true}
+    ports:
+      # Bound to loopback only; expose publicly through Caddy or your reverse proxy
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # Owned by uid:gid 10001:10001 (the non-root `caviar` user inside the image)
+      - ./data:/data
+    networks:
+      - caviar_internal
+      - caviar_proxy
+    mem_limit: 512m
+
+  # Optional built-in HTTPS reverse proxy: start with `docker compose --profile caddy up -d`
+  caddy:
+    image: caddy:2-alpine
+    container_name: caviar-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      - caviar
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CAVIAR_DOMAIN: ${CAVIAR_DOMAIN:-caviar.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - caviar_proxy
+    mem_limit: 128m
+
+networks:
+  # Private internal network: protonmail-bridge publishes no host ports while still
+  # reaching ProtonMail servers outbound.
+  caviar_internal:
+  caviar_proxy:
+
+volumes:
+  bridge_data:
+  caddy_data:
+  caddy_config:

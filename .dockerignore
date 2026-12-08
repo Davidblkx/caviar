@@ -1,11 +1,16 @@
 /target
 /dist
 /data
+/.caviar
+/work
+/web/node_modules
+/web/dist
 .git
 .github
 .env
 .env.*
 config.toml
+config.json
 docs
 *.db
 *.db-shm
