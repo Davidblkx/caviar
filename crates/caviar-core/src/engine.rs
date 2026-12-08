@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use caviar_protocol::debug::{DebugAdvanceAction, DebugPreviewResponse};
 use caviar_protocol::jobs::{HistoryStatus, JobStatus, RetryMode, TriggerKind};
 use caviar_protocol::sse::SseEvent;
 use caviar_storage::jobs::{JobRecord, JobRepo, NewJob};
@@ -23,20 +24,25 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::config::ConfigStore;
+use crate::debug::DebugState;
 use crate::domain::DomainServices;
 use crate::event_bus::{
     EngineError, EventDispatcher, EventOrigin, JobLineage, SpawnedJob, new_job,
 };
 use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
+use crate::expr::{ExprError, eval_bool, eval_expr, parse_expr};
 use crate::finance::FinanceService;
-use crate::interpolate::{StoredNodeResult, resolve_value};
+use crate::interpolate::{
+    InterpolationScope, JobMetaRef, StoredNodeResult, resolve_str, resolve_value,
+};
 use crate::node::{
-    EmittedEvent, NodeContext, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH,
-    RetryPolicy,
+    DebugContext, EmittedEvent, Node, NodeContext, NodeOutcome, NodeRegistry, NodeServices,
+    ON_ERROR_BRANCH, RetryPolicy,
 };
 use crate::packages::PackageService;
 use crate::workflow::{
-    WorkflowDefinition, WorkflowNode, WorkflowRecord, parse_cron, validate_workflow,
+    SWITCH_DEFAULT_BRANCH, WorkflowDefinition, WorkflowNode, WorkflowRecord, parse_cron,
+    switch_case_expression, validate_workflow,
 };
 
 /// Longest idle wait before the worker looks for due retries/timers again.
@@ -275,6 +281,314 @@ impl Engine {
         self.submit(&job).await
     }
 
+    // ------------------------------------------------------------------ debugging
+
+    /// Validates a saved workflow (or unsaved Studio draft) and builds a debug job without
+    /// queueing it yet, so callers can drop files into its workspace before [`submit`](Self::submit).
+    pub async fn prepare_debug(
+        &self,
+        workflow_id: Uuid,
+        definition_override: Option<WorkflowDefinition>,
+        input: &RRValue,
+        debug: &DebugState,
+    ) -> Result<NewJob, EngineError> {
+        let mut workflow = self.load_workflow(workflow_id).await?;
+        if let Some(def) = definition_override {
+            workflow.definition = def;
+        }
+        let entry = validate_workflow(
+            &workflow.definition,
+            None,
+            &[],
+            &self.registry,
+            &self.events,
+        )
+        .map_err(EngineError::InvalidWorkflow)?;
+        let mut job = new_job(
+            &workflow,
+            entry,
+            TriggerKind::Manual,
+            "debug".into(),
+            JobLineage::root(),
+            input,
+        )?;
+        job.debug_state_json = Some(serde_json::to_string(debug)?);
+        Ok(job)
+    }
+
+    /// Starts an interactive Studio debug job. Returns the job as queued.
+    pub async fn start_debug(
+        &self,
+        workflow_id: Uuid,
+        definition_override: Option<WorkflowDefinition>,
+        input: &RRValue,
+        debug: &DebugState,
+    ) -> Result<JobRecord, EngineError> {
+        let job = self
+            .prepare_debug(workflow_id, definition_override, input, debug)
+            .await?;
+        self.submit(&job).await
+    }
+
+    /// Advances a paused (or failed) debug job with optional hot-swapped workflow edits.
+    pub async fn debug_advance(
+        &self,
+        job_id: Uuid,
+        action: DebugAdvanceAction,
+        definition_override: Option<WorkflowDefinition>,
+        breakpoints: Option<Vec<String>>,
+        bypass_dedup: Option<bool>,
+        suppress_events: Option<bool>,
+    ) -> Result<JobRecord, EngineError> {
+        let job = self
+            .jobs
+            .get(job_id)
+            .await?
+            .ok_or(EngineError::JobNotFound(job_id))?;
+        let Some(debug_json) = job.debug_state_json.as_deref() else {
+            return Err(EngineError::InvalidState(
+                "job is not a debug session".into(),
+            ));
+        };
+        if !matches!(job.status, JobStatus::DebugPaused | JobStatus::Failed) {
+            return Err(EngineError::InvalidState(format!(
+                "debug job is {} and cannot be advanced right now",
+                job.status
+            )));
+        }
+
+        let mut debug: DebugState = serde_json::from_str(debug_json)?;
+        let mut results: Results = serde_json::from_str(&job.results_json)?;
+        let definition: WorkflowDefinition = match definition_override {
+            Some(def) => {
+                validate_workflow(&def, None, &[], &self.registry, &self.events)
+                    .map_err(EngineError::InvalidWorkflow)?;
+                def
+            }
+            None => serde_json::from_str(&job.workflow_snapshot_json)?,
+        };
+
+        if let Some(bps) = breakpoints {
+            debug.breakpoints = bps.into_iter().collect();
+        }
+        if let Some(bypass) = bypass_dedup {
+            debug.bypass_dedup = bypass;
+        }
+        if let Some(suppress) = suppress_events {
+            debug.suppress_events = suppress;
+        }
+
+        let next_node_id = match action {
+            DebugAdvanceAction::RerunCurrent => {
+                let target = debug
+                    .paused_node_id
+                    .clone()
+                    .unwrap_or_else(|| job.current_node_id.clone());
+                if !definition.nodes.contains_key(&target) {
+                    return Err(EngineError::InvalidState(format!(
+                        "node `{target}` was removed from the workflow"
+                    )));
+                }
+                results.remove(&target);
+                debug.step_mode = true;
+                debug.paused_node_id = None;
+                target
+            }
+            DebugAdvanceAction::Step | DebugAdvanceAction::Continue => {
+                if job.status == JobStatus::Failed {
+                    return Err(EngineError::InvalidState(
+                        "failed node must be re-run before continuing".into(),
+                    ));
+                }
+                let paused_id = debug
+                    .paused_node_id
+                    .clone()
+                    .unwrap_or_else(|| job.current_node_id.clone());
+                let Some(stored) = results.get(&paused_id) else {
+                    return Err(EngineError::InvalidState(format!(
+                        "no stored output found for paused node `{paused_id}`"
+                    )));
+                };
+                let Some(paused_node) = definition.nodes.get(&paused_id) else {
+                    return Err(EngineError::InvalidState(format!(
+                        "paused node `{paused_id}` was removed from the workflow"
+                    )));
+                };
+                let Some(target) = paused_node.branches.get(&stored.branch).cloned() else {
+                    return Err(EngineError::InvalidState(format!(
+                        "no node is wired to branch `{}` of `{paused_id}`",
+                        stored.branch
+                    )));
+                };
+                if !definition.nodes.contains_key(&target) {
+                    return Err(EngineError::InvalidState(format!(
+                        "target node `{target}` is not in the workflow"
+                    )));
+                }
+                // If the user re-wired to a node that previously ran in this session, clear its old output.
+                results.remove(&target);
+                debug.step_mode = action == DebugAdvanceAction::Step;
+                debug.paused_node_id = None;
+                target
+            }
+        };
+
+        let snapshot_json = serde_json::to_string(&definition)?;
+        let results_json = serde_json::to_string(&results)?;
+        let debug_state_json = serde_json::to_string(&debug)?;
+        let updated = self
+            .jobs
+            .advance_debug_job(
+                job_id,
+                &next_node_id,
+                &snapshot_json,
+                &results_json,
+                &debug_state_json,
+            )
+            .await?
+            .ok_or_else(|| {
+                EngineError::InvalidState("debug job changed state meanwhile; try again".into())
+            })?;
+        self.announce_ready(&updated);
+        Ok(updated)
+    }
+
+    /// Resolves `{{ ... }}` templates for the next wired node (or an explicit node) against
+    /// the debug job's live results without running anything.
+    pub async fn debug_preview(
+        &self,
+        job_id: Uuid,
+        definition_override: Option<WorkflowDefinition>,
+        explicit_node_id: Option<String>,
+    ) -> Result<DebugPreviewResponse, EngineError> {
+        let job = self
+            .jobs
+            .get(job_id)
+            .await?
+            .ok_or(EngineError::JobNotFound(job_id))?;
+        let Some(debug_json) = job.debug_state_json.as_deref() else {
+            return Err(EngineError::InvalidState(
+                "job is not a debug session".into(),
+            ));
+        };
+        let debug: DebugState = serde_json::from_str(debug_json)?;
+        let results: Results = serde_json::from_str(&job.results_json)?;
+        let trace: Vec<NodeTraceEntry> = serde_json::from_str(&job.trace_json)?;
+        let job_input: RRValue = serde_json::from_str(&job.input_json)?;
+        let definition: WorkflowDefinition = match definition_override {
+            Some(def) => def,
+            None => serde_json::from_str(&job.workflow_snapshot_json)?,
+        };
+
+        let (target_id, branch) = if let Some(id) = explicit_node_id {
+            (Some(id), None)
+        } else if let Some(paused_id) = debug.paused_node_id.as_deref() {
+            let branch = results.get(paused_id).map(|r| r.branch.clone());
+            let next = branch.as_deref().and_then(|b| {
+                definition
+                    .nodes
+                    .get(paused_id)
+                    .and_then(|n| n.branches.get(b))
+                    .cloned()
+            });
+            (next, branch)
+        } else {
+            (Some(job.current_node_id.clone()), None)
+        };
+
+        let Some(node_id) = target_id else {
+            return Ok(DebugPreviewResponse {
+                node_id: None,
+                node_label: None,
+                branch,
+                resolved_input: None,
+                error: None,
+            });
+        };
+
+        let Some(step) = definition.nodes.get(&node_id) else {
+            return Ok(DebugPreviewResponse {
+                node_id: Some(node_id.clone()),
+                node_label: None,
+                branch,
+                resolved_input: None,
+                error: Some(format!("node `{node_id}` is not in the workflow")),
+            });
+        };
+
+        let node_label = if step.label.trim().is_empty() {
+            Some(step.node_key.clone())
+        } else {
+            Some(step.label.clone())
+        };
+        let prev_output = debug
+            .paused_node_id
+            .as_deref()
+            .filter(|paused| *paused != step.id)
+            .and_then(|paused| results.get(paused))
+            .map(|r| r.value.clone())
+            .or_else(|| {
+                trace
+                    .iter()
+                    .rev()
+                    .filter(|t| t.node_id != step.id)
+                    .find_map(|t| results.get(&t.node_id))
+                    .map(|r| r.value.clone())
+            });
+        let scope = InterpolationScope {
+            prev_output: prev_output.as_ref(),
+            job_input: &job_input,
+            job_meta: JobMetaRef {
+                id: job.id,
+                workflow_id: job.workflow_id,
+                correlation_id: job.correlation_id,
+            },
+            node_results: &results,
+        };
+
+        let preview =
+            resolve_preview_input(step, self.registry.get(&step.node_key).as_deref(), &scope);
+        match preview {
+            Ok(resolved) => Ok(DebugPreviewResponse {
+                node_id: Some(node_id),
+                node_label,
+                branch,
+                resolved_input: Some(resolved),
+                error: None,
+            }),
+            Err(error) => Ok(DebugPreviewResponse {
+                node_id: Some(node_id),
+                node_label,
+                branch,
+                resolved_input: None,
+                error: Some(error),
+            }),
+        }
+    }
+
+    /// Stops and deletes a debug job and its workspace without writing to `job_history`.
+    pub async fn stop_debug(&self, job_id: Uuid) -> Result<(), EngineError> {
+        let deleted = self.jobs.delete_debug_job(job_id).await?;
+        if !deleted {
+            return match self.jobs.get(job_id).await? {
+                None => Err(EngineError::JobNotFound(job_id)),
+                Some(_) => Err(EngineError::InvalidState(
+                    "job is not a debug session".into(),
+                )),
+            };
+        }
+        if let Err(e) = self
+            .services
+            .workspaces
+            .open_job(job_id)
+            .delete_workspace()
+            .await
+        {
+            tracing::warn!(%job_id, error = %e, "could not delete debug job workspace");
+        }
+        Ok(())
+    }
+
     /// Dispatches an event from outside any job (e.g. `POST /events/emit`). Returns the
     /// jobs it started.
     pub async fn emit_event(&self, event: EmittedEvent) -> Result<Vec<Uuid>, EngineError> {
@@ -289,13 +603,17 @@ impl Engine {
     }
 
     /// Stops a job in any state and archives it as `cancelled`. A step still running
-    /// finishes, but its result and events are discarded.
+    /// finishes, but its result and events are discarded. Debug jobs are deleted directly
+    /// without creating a `job_history` row.
     pub async fn cancel(&self, job_id: Uuid) -> Result<(), EngineError> {
         let job = self
             .jobs
             .get(job_id)
             .await?
             .ok_or(EngineError::JobNotFound(job_id))?;
+        if job.is_debug() {
+            return self.stop_debug(job_id).await;
+        }
         self.archive_by_user(&job, HistoryStatus::Cancelled, Some("cancelled by user"))
             .await
     }
@@ -307,6 +625,9 @@ impl Engine {
             .get(job_id)
             .await?
             .ok_or(EngineError::JobNotFound(job_id))?;
+        if job.is_debug() {
+            return self.stop_debug(job_id).await;
+        }
         if job.status != JobStatus::Failed {
             return Err(EngineError::InvalidState(format!(
                 "only failed jobs can be dismissed (job is {})",
@@ -413,6 +734,7 @@ impl Engine {
             job_id: job.id,
             workflow_id: job.workflow_id,
             status: job.status,
+            is_debug: job.is_debug(),
         });
         self.dispatcher.notify_worker();
     }
@@ -464,31 +786,43 @@ impl Engine {
     async fn execute_single_step(&self, job: JobRecord) -> Result<(), EngineError> {
         let mut trace: Vec<NodeTraceEntry> = serde_json::from_str(&job.trace_json)?;
         let mut results: Results = serde_json::from_str(&job.results_json)?;
+        let mut debug_state: Option<DebugState> = job
+            .debug_state_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
         let definition: WorkflowDefinition = match serde_json::from_str(&job.workflow_snapshot_json)
         {
             Ok(d) => d,
             Err(e) => {
                 let error = format!("workflow snapshot cannot be read: {e}");
-                return self.fail_job(&job, &trace, &error, &[]).await;
+                return self.fail_job(&job, &trace, &error, &[], debug_state).await;
             }
         };
         let Some(step) = definition.nodes.get(&job.current_node_id) else {
             let error = format!("node `{}` is not in the workflow", job.current_node_id);
-            return self.fail_job(&job, &trace, &error, &[]).await;
+            return self.fail_job(&job, &trace, &error, &[], debug_state).await;
         };
 
         // A timer on an unconnected branch parks the job on the node that already ran:
-        // waking up just finishes the job.
+        // waking up just finishes the job (or pauses it in debug mode).
         if let Some(done) = results.get(&step.id) {
+            if let Some(mut debug) = debug_state {
+                debug.paused_node_id = Some(step.id.clone());
+                return self
+                    .pause_debug(&job, &step.id, &results, &trace, &debug, &[])
+                    .await;
+            }
             let value = done.value.clone();
             return self.complete(&job, value, Vec::new(), &trace).await;
         }
 
+        let debug_ctx = debug_state.as_ref().map(DebugState::to_context);
         let started_at = time::now();
         let node = self.registry.get(&step.node_key);
         let outcome = match &node {
             None => NodeOutcome::fail(format!("unknown node type `{}`", step.node_key)),
-            Some(node) => match self.node_context(&job, step, &trace, &results) {
+            Some(node) => match self.node_context(&job, step, &trace, &results, debug_ctx) {
                 Err(e) => NodeOutcome::fail(format!("job data cannot be read: {e}")),
                 Ok(ctx) => {
                     let input = if node.skips_auto_interpolation() {
@@ -539,6 +873,7 @@ impl Engine {
             node_id: step.id.clone(),
             outcome: outcome_kind(&outcome).into(),
             branch: trace.last().and_then(|t| t.branch.clone()),
+            is_debug: job.is_debug(),
         });
 
         match outcome {
@@ -555,26 +890,56 @@ impl Engine {
                         value: value.clone(),
                     },
                 );
-                match target {
-                    Some(next) => self.advance(&job, &next, &results, &trace, &events).await,
-                    None => self.complete(&job, value, events, &trace).await,
+                if let Some(mut debug) = debug_state {
+                    let to_dispatch: &[EmittedEvent] = if debug.suppress_events {
+                        debug.record_suppressed_events(&step.id, &events);
+                        &[]
+                    } else {
+                        &events
+                    };
+                    let should_pause =
+                        debug.step_mode || debug.breakpoints.contains(&step.id) || target.is_none();
+                    if should_pause {
+                        debug.paused_node_id = Some(step.id.clone());
+                        self.pause_debug(&job, &step.id, &results, &trace, &debug, to_dispatch)
+                            .await
+                    } else if let Some(next) = target {
+                        debug.paused_node_id = None;
+                        self.advance_debug(&job, &next, &results, &trace, &debug, to_dispatch)
+                            .await
+                    } else {
+                        unreachable!("target.is_none() is handled by should_pause")
+                    }
+                } else {
+                    match target {
+                        Some(next) => self.advance(&job, &next, &results, &trace, &events).await,
+                        None => self.complete(&job, value, events, &trace).await,
+                    }
                 }
             }
             NodeOutcome::Complete { value, events } => {
-                self.complete(&job, value, events, &trace).await
+                if let Some(mut debug) = debug_state {
+                    results.insert(
+                        step.id.clone(),
+                        StoredNodeResult {
+                            branch: "complete".into(),
+                            value,
+                        },
+                    );
+                    let to_dispatch: &[EmittedEvent] = if debug.suppress_events {
+                        debug.record_suppressed_events(&step.id, &events);
+                        &[]
+                    } else {
+                        &events
+                    };
+                    debug.paused_node_id = Some(step.id.clone());
+                    self.pause_debug(&job, &step.id, &results, &trace, &debug, to_dispatch)
+                        .await
+                } else {
+                    self.complete(&job, value, events, &trace).await
+                }
             }
             NodeOutcome::WaitUser { prompt } => {
-                let event = EmittedEvent::new(
-                    EVENT_JOB_WAITING_USER,
-                    self.job_event_data(
-                        &job,
-                        &step.id,
-                        [
-                            ("title", RRValue::from(prompt.title.as_str())),
-                            ("message", RRValue::from(prompt.message.as_str())),
-                        ],
-                    ),
-                );
                 let mut tx = caviar_storage::begin_write(self.pool()).await?;
                 if !JobRepo::set_waiting_user_in_tx(
                     &mut tx,
@@ -587,6 +952,23 @@ impl Engine {
                     self.discard_stale_step(&job);
                     return Ok(());
                 }
+                if job.is_debug() {
+                    tx.commit().await?;
+                    // Debug prompts are handled inline in the Studio, never in Action Needed or alerts.
+                    self.sse_status(&job, JobStatus::WaitingUser);
+                    return Ok(());
+                }
+                let event = EmittedEvent::new(
+                    EVENT_JOB_WAITING_USER,
+                    self.job_event_data(
+                        &job,
+                        &step.id,
+                        [
+                            ("title", RRValue::from(prompt.title.as_str())),
+                            ("message", RRValue::from(prompt.message.as_str())),
+                        ],
+                    ),
+                );
                 let spawned = self
                     .dispatcher
                     .dispatch_in_tx(&mut tx, &[event], Some(&origin(&job)))
@@ -606,13 +988,18 @@ impl Engine {
                 branch,
                 value,
             } => {
-                // Unconnected: stay on this node, whose stored result completes the job.
-                let next = step
-                    .branches
-                    .get(&branch)
-                    .cloned()
-                    .unwrap_or_else(|| step.id.clone());
+                let target = step.branches.get(&branch).cloned();
                 results.insert(step.id.clone(), StoredNodeResult { branch, value });
+                if let Some(mut debug) = debug_state.take()
+                    && (debug.step_mode || debug.breakpoints.contains(&step.id) || target.is_none())
+                {
+                    debug.paused_node_id = Some(step.id.clone());
+                    return self
+                        .pause_debug(&job, &step.id, &results, &trace, &debug, &[])
+                        .await;
+                }
+                // Unconnected: stay on this node, whose stored result completes the job.
+                let next = target.unwrap_or_else(|| step.id.clone());
                 if !self
                     .jobs
                     .set_waiting_time(
@@ -668,12 +1055,12 @@ impl Engine {
                     } else {
                         format!("{reason} (gave up after {} retries)", policy.max_attempts)
                     };
-                    self.fail_step(&job, step, results, &trace, &reason, &[])
+                    self.fail_step(&job, step, results, &trace, &reason, &[], debug_state)
                         .await
                 }
             }
             NodeOutcome::Fail { reason, events } => {
-                self.fail_step(&job, step, results, &trace, &reason, &events)
+                self.fail_step(&job, step, results, &trace, &reason, &events, debug_state)
                     .await
             }
         }
@@ -685,6 +1072,7 @@ impl Engine {
         step: &WorkflowNode,
         trace: &[NodeTraceEntry],
         results: &Results,
+        debug: Option<DebugContext>,
     ) -> Result<NodeContext, serde_json::Error> {
         // `$` is the output of the most recent other node that produced a result.
         let prev_output = trace
@@ -713,6 +1101,7 @@ impl Engine {
             job_input: serde_json::from_str(&job.input_json)?,
             prev_output,
             node_results: results.clone(),
+            debug,
         })
     }
 
@@ -753,6 +1142,7 @@ impl Engine {
                 job_id: job.job_id,
                 workflow_id: job.workflow_id,
                 status: JobStatus::Ready,
+                is_debug: false,
             });
         }
         self.dispatcher.notify_worker();
@@ -763,7 +1153,78 @@ impl Engine {
             job_id: job.id,
             workflow_id: job.workflow_id,
             status,
+            is_debug: job.is_debug(),
         });
+    }
+
+    /// Moves a debug job to `next` while persisting its updated `DebugState`.
+    async fn advance_debug(
+        &self,
+        job: &JobRecord,
+        next: &str,
+        results: &Results,
+        trace: &[NodeTraceEntry],
+        debug: &DebugState,
+        events: &[EmittedEvent],
+    ) -> Result<(), EngineError> {
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
+        if !JobRepo::update_debug_step_in_tx(
+            &mut tx,
+            job.id,
+            next,
+            &serde_json::to_string(results)?,
+            &serde_json::to_string(trace)?,
+            &serde_json::to_string(debug)?,
+        )
+        .await?
+        {
+            self.discard_stale_step(job);
+            return Ok(());
+        }
+        let spawned = self
+            .dispatcher
+            .dispatch_in_tx(&mut tx, events, Some(&origin(job)))
+            .await?;
+        tx.commit().await?;
+        self.sse_status(job, JobStatus::Ready);
+        self.announce_spawned(&spawned);
+        Ok(())
+    }
+
+    /// Pauses a debug job after `paused_node_id` completes, preserving results and workspace.
+    async fn pause_debug(
+        &self,
+        job: &JobRecord,
+        paused_node_id: &str,
+        results: &Results,
+        trace: &[NodeTraceEntry],
+        debug: &DebugState,
+        events: &[EmittedEvent],
+    ) -> Result<(), EngineError> {
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
+        if !JobRepo::set_debug_paused_in_tx(
+            &mut tx,
+            job.id,
+            paused_node_id,
+            &serde_json::to_string(results)?,
+            &serde_json::to_string(trace)?,
+            &serde_json::to_string(debug)?,
+        )
+        .await?
+        {
+            self.discard_stale_step(job);
+            return Ok(());
+        }
+        let spawned = self
+            .dispatcher
+            .dispatch_in_tx(&mut tx, events, Some(&origin(job)))
+            .await?;
+        tx.commit().await?;
+        self.sse_status(job, JobStatus::DebugPaused);
+        if !spawned.is_empty() {
+            self.announce_spawned(&spawned);
+        }
+        Ok(())
     }
 
     /// Moves to `next` and dispatches the step's events, atomically.
@@ -838,6 +1299,7 @@ impl Engine {
     }
 
     /// A step failed for good: follow `on_error` if wired, otherwise fail the job.
+    #[allow(clippy::too_many_arguments)]
     async fn fail_step(
         &self,
         job: &JobRecord,
@@ -846,6 +1308,7 @@ impl Engine {
         trace: &[NodeTraceEntry],
         reason: &str,
         events: &[EmittedEvent],
+        debug_state: Option<DebugState>,
     ) -> Result<(), EngineError> {
         if let Some(target) = step.branches.get(ON_ERROR_BRANCH) {
             let mut value = RRValue::empty_map();
@@ -860,21 +1323,73 @@ impl Engine {
                 },
             );
             tracing::info!(job_id = %job.id, node = %step.id, %reason, "step failed; following on_error");
+            if let Some(mut debug) = debug_state {
+                let to_dispatch: &[EmittedEvent] = if debug.suppress_events {
+                    debug.record_suppressed_events(&step.id, events);
+                    &[]
+                } else {
+                    events
+                };
+                if debug.step_mode || debug.breakpoints.contains(&step.id) {
+                    debug.paused_node_id = Some(step.id.clone());
+                    return self
+                        .pause_debug(job, &step.id, &results, trace, &debug, to_dispatch)
+                        .await;
+                }
+                debug.paused_node_id = None;
+                return self
+                    .advance_debug(job, target, &results, trace, &debug, to_dispatch)
+                    .await;
+            }
             return self.advance(job, target, &results, trace, events).await;
         }
-        self.fail_job(job, trace, reason, events).await
+        self.fail_job(job, trace, reason, events, debug_state).await
     }
 
     /// Moves the job to the dead-letter queue (workspace kept for inspection) and emits
-    /// `system.job.failed`, atomically.
+    /// `system.job.failed`, atomically. Debug jobs never emit `system.job.failed`.
     async fn fail_job(
         &self,
         job: &JobRecord,
         trace: &[NodeTraceEntry],
         reason: &str,
         node_events: &[EmittedEvent],
+        debug_state: Option<DebugState>,
     ) -> Result<(), EngineError> {
         tracing::warn!(job_id = %job.id, workflow = %job.workflow_name, node = %job.current_node_id, %reason, "job failed");
+        if let Some(mut debug) = debug_state {
+            let to_dispatch: &[EmittedEvent] = if debug.suppress_events {
+                debug.record_suppressed_events(&job.current_node_id, node_events);
+                &[]
+            } else {
+                node_events
+            };
+            debug.paused_node_id = Some(job.current_node_id.clone());
+            let mut tx = caviar_storage::begin_write(self.pool()).await?;
+            if !JobRepo::set_debug_failed_in_tx(
+                &mut tx,
+                job.id,
+                reason,
+                &serde_json::to_string(trace)?,
+                &serde_json::to_string(&debug)?,
+            )
+            .await?
+            {
+                self.discard_stale_step(job);
+                return Ok(());
+            }
+            let spawned = self
+                .dispatcher
+                .dispatch_in_tx(&mut tx, to_dispatch, Some(&origin(job)))
+                .await?;
+            tx.commit().await?;
+            self.sse_status(job, JobStatus::Failed);
+            if !spawned.is_empty() {
+                self.announce_spawned(&spawned);
+            }
+            return Ok(());
+        }
+
         let mut events = node_events.to_vec();
         events.push(EmittedEvent::new(
             EVENT_JOB_FAILED,
@@ -1066,8 +1581,31 @@ impl Engine {
         }
     }
 
+    /// Deletes abandoned Studio debug jobs older than 24 h together with their workspaces.
+    pub async fn sweep_stale_debug_jobs(&self) -> Result<usize, EngineError> {
+        let cutoff = time::now() - chrono::TimeDelta::hours(KEEP_24H_HOURS as i64);
+        let stale = self.jobs.delete_stale_debug_jobs(cutoff).await?;
+        for job_id in &stale {
+            if let Err(e) = self
+                .services
+                .workspaces
+                .open_job(*job_id)
+                .delete_workspace()
+                .await
+            {
+                tracing::warn!(%job_id, error = %e, "could not delete stale debug workspace");
+            }
+        }
+        Ok(stale.len())
+    }
+
     async fn sweep_loop(self: Arc<Self>, cancel: CancellationToken) {
         loop {
+            match self.sweep_stale_debug_jobs().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "removed stale debug sessions"),
+                Err(e) => tracing::warn!(error = %e, "stale debug sweep failed"),
+            }
             match self.sweep_workspaces().await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(removed = n, "removed expired job workspaces"),
@@ -1079,6 +1617,112 @@ impl Engine {
             }
         }
     }
+}
+
+fn resolve_preview_input(
+    step: &WorkflowNode,
+    node: Option<&dyn Node>,
+    scope: &InterpolationScope<'_>,
+) -> Result<serde_json::Value, String> {
+    let skips_auto = node.is_some_and(Node::skips_auto_interpolation);
+    if !skips_auto {
+        let resolved = resolve_value(&step.input, scope).map_err(|e| e.to_string())?;
+        return serde_json::to_value(resolved).map_err(|e| e.to_string());
+    }
+
+    match step.node_key.as_str() {
+        "switch" => preview_switch_input(&step.input, scope),
+        "transform" => preview_transform_input(&step.input, scope),
+        _ => serde_json::to_value(&step.input).map_err(|e| e.to_string()),
+    }
+}
+
+fn preview_switch_input(
+    input: &RRValue,
+    scope: &InterpolationScope<'_>,
+) -> Result<serde_json::Value, String> {
+    #[derive(Deserialize)]
+    struct SwitchCasePreview {
+        key: String,
+        #[serde(default)]
+        label: Option<String>,
+        expr: String,
+    }
+    let Some(raw_cases) = input.get_path("cases") else {
+        return Err("`cases` is required".into());
+    };
+    let cases_json = serde_json::to_value(raw_cases).map_err(|e| e.to_string())?;
+    let cases: Vec<SwitchCasePreview> =
+        serde_json::from_value(cases_json).map_err(|e| format!("invalid `cases`: {e}"))?;
+
+    let mut matched_branch: Option<String> = None;
+    let mut evaluated = Vec::with_capacity(cases.len());
+    for case in cases {
+        let parsed = parse_expr(switch_case_expression(&case.expr));
+        let (matched, err) = match parsed {
+            Err(e) => (false, Some(e.to_string())),
+            Ok(expr) => match eval_bool(&expr, scope) {
+                Ok(b) => (b, None),
+                Err(ExprError::MissingReference { .. }) => (false, None),
+                Err(e) => (false, Some(e.to_string())),
+            },
+        };
+        if matched && matched_branch.is_none() {
+            matched_branch = Some(case.key.clone());
+        }
+        evaluated.push(serde_json::json!({
+            "key": case.key,
+            "label": case.label,
+            "expr": case.expr,
+            "matched": matched,
+            "error": err,
+        }));
+    }
+    Ok(serde_json::json!({
+        "matched_branch": matched_branch.unwrap_or_else(|| SWITCH_DEFAULT_BRANCH.to_owned()),
+        "cases": evaluated,
+    }))
+}
+
+fn preview_transform_input(
+    input: &RRValue,
+    scope: &InterpolationScope<'_>,
+) -> Result<serde_json::Value, String> {
+    let eval = match input.get_path("eval_expressions") {
+        Some(v) => match resolve_value(v, scope).map_err(|e| e.to_string())? {
+            RRValue::Bool(b) => b,
+            other => {
+                return Err(format!(
+                    "`eval_expressions` must be a boolean, got {}",
+                    other.type_name()
+                ));
+            }
+        },
+        None => false,
+    };
+    let Some(fields) = input.get_path("fields").and_then(RRValue::as_map) else {
+        return Err("`fields` must be a map".into());
+    };
+    let mut resolved = serde_json::Map::with_capacity(fields.len());
+    for (key, raw) in fields {
+        let value = match raw {
+            RRValue::String(s) if eval && !s.contains("{{") => parse_expr(s)
+                .and_then(|expr| eval_expr(&expr, scope))
+                .map_err(|e| format!("field `{key}`: {e}"))?,
+            RRValue::String(s) => {
+                resolve_str(s, scope).map_err(|e| format!("field `{key}`: {e}"))?
+            }
+            other => resolve_value(other, scope).map_err(|e| format!("field `{key}`: {e}"))?,
+        };
+        resolved.insert(
+            key.clone(),
+            serde_json::to_value(value).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(serde_json::json!({
+        "eval_expressions": eval,
+        "fields": resolved,
+    }))
 }
 
 fn origin(job: &JobRecord) -> EventOrigin {

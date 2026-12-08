@@ -389,17 +389,22 @@ impl Node for Deduplicate {
         let expires_at = ttl.map(|t| now + chrono::TimeDelta::seconds(t));
         let metadata =
             serde_json::json!({ "job_id": ctx.job_id, "workflow_id": ctx.workflow_id }).to_string();
+        let bypass = ctx.bypass_dedup();
         let repo = DedupRepo::new(ctx.services.db.clone());
 
         if let Some(key) = opt(&input, "key") {
             let Some(key) = key_text(key) else {
                 return NodeOutcome::fail("`key` must be a non-empty string or number");
             };
-            let is_new = try_node!(
-                repo.check_and_insert(&scope, &key, Some(&metadata), expires_at, now)
-                    .await
-                    .map_err(|e| e.to_string())
-            );
+            let is_new = if bypass {
+                true
+            } else {
+                try_node!(
+                    repo.check_and_insert(&scope, &key, Some(&metadata), expires_at, now)
+                        .await
+                        .map_err(|e| e.to_string())
+                )
+            };
             let branch = if is_new { "new" } else { "duplicate" };
             return NodeOutcome::next(branch, map([("key", RRValue::from(key))]));
         }
@@ -418,11 +423,15 @@ impl Node for Deduplicate {
                     "item {index} has no usable key at `{key_path}`"
                 ));
             };
-            let is_new = try_node!(
-                repo.check_and_insert(&scope, &key, Some(&metadata), expires_at, now)
-                    .await
-                    .map_err(|e| e.to_string())
-            );
+            let is_new = if bypass {
+                true
+            } else {
+                try_node!(
+                    repo.check_and_insert(&scope, &key, Some(&metadata), expires_at, now)
+                        .await
+                        .map_err(|e| e.to_string())
+                )
+            };
             if is_new {
                 fresh.push(item.clone());
             }

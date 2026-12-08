@@ -15,6 +15,8 @@ pub enum SseEvent {
         job_id: Uuid,
         workflow_id: Uuid,
         status: JobStatus,
+        #[serde(default)]
+        is_debug: bool,
     },
     /// A node finished one execution.
     #[serde(rename = "job.step")]
@@ -25,6 +27,8 @@ pub enum SseEvent {
         /// Outcome kind: `next`, `complete`, `wait_user`, `wait_until`, `retry` or `fail`.
         outcome: String,
         branch: Option<String>,
+        #[serde(default)]
+        is_debug: bool,
     },
     /// A job paused for a person.
     #[serde(rename = "job.waiting_user")]
@@ -77,6 +81,7 @@ mod tests {
             job_id: Uuid::nil(),
             workflow_id: Uuid::nil(),
             status: JobStatus::WaitingUser,
+            is_debug: false,
         };
         let json = serde_json::to_value(&job).unwrap();
         assert_eq!(json["type"], job.name());

@@ -8,6 +8,7 @@ const OVERLAY_RING: Record<NodeOverlay["state"], string> = {
   completed: "ring-2 ring-accent-green",
   running: "ring-2 ring-accent-blue animate-pulse",
   waiting: "ring-2 ring-accent-amber",
+  paused: "ring-2 ring-accent-amber shadow-[0_0_0_4px_rgba(245,158,11,0.2)]",
   failed: "ring-2 ring-accent-red",
   unreached: "opacity-45",
 };
@@ -16,13 +17,14 @@ const OVERLAY_TEXT: Record<NodeOverlay["state"], string> = {
   completed: "text-accent-green",
   running: "text-accent-blue",
   waiting: "text-accent-amber",
+  paused: "text-accent-amber font-semibold",
   failed: "text-accent-red",
   unreached: "text-muted",
 };
 
 /** A workflow node: one input on the left, one labeled output per branch on the right. */
 function CaviarNodeCard({ id, data, selected }: NodeProps<StudioNode>) {
-  const { catalog, issuesByNode, readOnly, overlay } = useStudio();
+  const { catalog, issuesByNode, readOnly, overlay, breakpoints, onToggleBreakpoint } = useStudio();
   const entry = catalog.get(data.node_key);
   const meta = entry ? CATEGORY_META[entry.category] : null;
   const Icon = meta?.icon ?? HelpCircle;
@@ -31,10 +33,11 @@ function CaviarNodeCard({ id, data, selected }: NodeProps<StudioNode>) {
   const issues = issuesByNode.get(id) ?? [];
   const state = overlay?.get(id);
   const isEntry = data.node_key === "start";
+  const hasBreakpoint = breakpoints?.has(id) ?? false;
 
   return (
     <div
-      className={`w-[230px] rounded-md border bg-surface text-[12px] shadow-md transition-shadow ${
+      className={`group w-[230px] rounded-md border bg-surface text-[12px] shadow-md transition-shadow ${
         selected ? "border-accent-blue shadow-lg" : issues.length ? "border-accent-red/70" : "border-strong"
       } ${state ? OVERLAY_RING[state.state] : ""}`}
       style={{ borderTopColor: color, borderTopWidth: 3 }}
@@ -49,7 +52,29 @@ function CaviarNodeCard({ id, data, selected }: NodeProps<StudioNode>) {
           style={{ top: 22 }}
         />
       )}
-      <div className="flex items-center gap-2 px-3 pt-2 pb-1.5">
+      <div className="flex items-center gap-1.5 px-2.5 pt-2 pb-1.5">
+        {!readOnly && onToggleBreakpoint && (
+          <button
+            type="button"
+            className="nodrag nopan flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-hover"
+            title={hasBreakpoint ? "Remove breakpoint (pauses after this node in Debug runs)" : "Set breakpoint (pause after this node in Debug runs)"}
+            aria-label={hasBreakpoint ? `Remove breakpoint on ${id}` : `Set breakpoint on ${id}`}
+            aria-pressed={hasBreakpoint}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleBreakpoint(id);
+            }}
+          >
+            <span
+              className={`size-2.5 rounded-full transition-all ${
+                hasBreakpoint
+                  ? "bg-accent-red ring-2 ring-accent-red/30"
+                  : "border border-muted/50 opacity-30 group-hover:opacity-100 hover:border-accent-red hover:bg-accent-red/40"
+              }`}
+            />
+          </button>
+        )}
         <Icon className="size-3.5 shrink-0" style={{ color }} aria-hidden />
         <span className="min-w-0 flex-1 truncate font-semibold text-bright">
           {data.label || entry?.name || data.node_key}

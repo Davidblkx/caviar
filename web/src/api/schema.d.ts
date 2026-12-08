@@ -68,6 +68,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/debug/jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspects an active Studio debug session (results, trace, workspace files, suppressed events). */
+        get: operations["get_debug_job"];
+        put?: never;
+        post?: never;
+        /** Stops and deletes a debug session and its workspace without writing to `job_history`. */
+        delete: operations["stop_debug_job"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/debug/jobs/{id}/advance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Steps, continues, or re-runs the current node of a paused (or failed) debug session,
+         *     optionally hot-swapping an updated canvas definition.
+         */
+        post: operations["advance_debug_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/debug/jobs/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluates the next (or requested) node's `{{ ... }}` templates against the debug session's
+         *     live results without executing the node.
+         */
+        post: operations["preview_debug_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dedup": {
         parameters: {
             query?: never;
@@ -933,6 +991,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/{id}/debug": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts an interactive Studio debug run. Debug runs never appear in the normal job queue
+         *     or job history, and respect client-supplied breakpoints, `bypass_dedup`, and `suppress_events`.
+         */
+        post: operations["start_debug"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/{id}/run": {
         parameters: {
             query?: never;
@@ -1209,6 +1287,76 @@ export interface components {
             user_id?: string | null;
             valid_until?: string | null;
         };
+        /**
+         * @description How to advance a paused (or failed) debug job.
+         * @enum {string}
+         */
+        DebugAdvanceAction: "step" | "continue" | "rerun_current";
+        /** @description Body of `POST /debug/jobs/{id}/advance`. */
+        DebugAdvanceRequest: {
+            action: components["schemas"]["DebugAdvanceAction"];
+            /** @description Optional updated breakpoint set from the Studio. */
+            breakpoints?: string[] | null;
+            /** @description Optional toggle update for bypassing deduplicate. */
+            bypass_dedup?: boolean | null;
+            definition?: components["schemas"]["WorkflowDefinitionDto"] | null;
+            /** @description Optional toggle update for suppressing events. */
+            suppress_events?: boolean | null;
+        };
+        /** @description Full state of an active Studio debug job (`GET /debug/jobs/{id}`). */
+        DebugJobDto: {
+            breakpoints: string[];
+            bypass_dedup: boolean;
+            /** Format: date-time */
+            created_at: string;
+            current_node_id: string;
+            /** @description True when paused at a terminal branch (no next node wired yet). */
+            finished: boolean;
+            /** Format: uuid */
+            id: string;
+            input: unknown;
+            last_error?: string | null;
+            /** @description Next node wired to `paused_branch` in the current snapshot, if any. */
+            next_node_id?: string | null;
+            /** @description Branch taken by `paused_node_id`, if any. */
+            paused_branch?: string | null;
+            /** @description Node that just ran when `status == debug_paused` (or the failed node on `failed`). */
+            paused_node_id?: string | null;
+            /** @description Node id → `{ branch, value }`. */
+            results: unknown;
+            status: components["schemas"]["JobStatus"];
+            step_mode: boolean;
+            suppress_events: boolean;
+            /** @description Events captured while `suppress_events` was active. */
+            suppressed_events: components["schemas"]["SuppressedEventDto"][];
+            /** @description Executed steps, oldest first. */
+            trace: unknown;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description Prompt shown when paused on a Human node (`status == waiting_user`). */
+            waiting_prompt?: unknown;
+            /** Format: uuid */
+            workflow_id: string;
+            workflow_name: string;
+            /** @description The workflow graph currently attached to this debug job. */
+            workflow_snapshot: unknown;
+            /** @description Current files inside `workspace/<job_id>/`. */
+            workspace_files: components["schemas"]["WorkspaceFileDto"][];
+        };
+        /** @description Body of `POST /debug/jobs/{id}/preview`. */
+        DebugPreviewRequest: {
+            definition?: components["schemas"]["WorkflowDefinitionDto"] | null;
+            /** @description Explicit node ID to preview; defaults to the next node wired to the paused node's branch. */
+            node_id?: string | null;
+        };
+        /** @description Result of resolving a downstream node's `{{ ... }}` templates against the debug job's live state. */
+        DebugPreviewResponse: {
+            branch?: string | null;
+            error?: string | null;
+            node_id?: string | null;
+            node_label?: string | null;
+            resolved_input?: unknown;
+        };
         /** @description A remembered `deduplicate` key. */
         DedupEntryDto: {
             /** Format: date-time */
@@ -1407,7 +1555,7 @@ export interface components {
          * @description State of a job still in the `jobs` table.
          * @enum {string}
          */
-        JobStatus: "ready" | "running" | "waiting_user" | "waiting_retry" | "waiting_time" | "failed";
+        JobStatus: "ready" | "running" | "waiting_user" | "waiting_retry" | "waiting_time" | "debug_paused" | "failed";
         /** @description A job still in the queue (`GET /jobs`). */
         JobSummaryDto: {
             /** Format: int32 */
@@ -1675,6 +1823,7 @@ export interface components {
             } | null;
         };
         SseEvent: {
+            is_debug?: boolean;
             /** Format: uuid */
             job_id: string;
             status: components["schemas"]["JobStatus"];
@@ -1684,6 +1833,7 @@ export interface components {
             workflow_id: string;
         } | {
             branch?: string | null;
+            is_debug?: boolean;
             /** Format: uuid */
             job_id: string;
             node_id: string;
@@ -1715,6 +1865,29 @@ export interface components {
             /** @enum {string} */
             type: "domain.changed";
         };
+        /** @description Multipart form of a debug run: an optional `options` JSON field (`StartDebugRequest`) plus files. */
+        StartDebugForm: {
+            /** @description Saved under `uploads/` in the debug job workspace and listed in `$input.files`. */
+            files: string[];
+            /** @description JSON encoding of `StartDebugRequest`. */
+            options?: string | null;
+        };
+        /** @description Body of `POST /workflows/{id}/debug` (JSON mode, or the `options` JSON field in multipart mode). */
+        StartDebugRequest: {
+            /** @description Node IDs to pause AFTER they finish executing. */
+            breakpoints?: string[];
+            /** @description When true, `deduplicate` treats all items as new and does not write to `dedup_keys`. */
+            bypass_dedup?: boolean;
+            definition?: components["schemas"]["WorkflowDefinitionDto"] | null;
+            /** @description Initial `$input` payload (default `{}`). */
+            input?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description When true, pause after every single node. */
+            step_mode?: boolean;
+            /** @description When true, events are captured in `suppressed_events` instead of starting other workflows. */
+            suppress_events?: boolean;
+        };
         /** @description Metadata of a persistent file. Download it with `GET /api/v1/files/{id}`. */
         StoredFileDto: {
             /** Format: date-time */
@@ -1727,6 +1900,12 @@ export interface components {
             sha256: string;
             /** Format: int64 */
             size_bytes: number;
+        };
+        /** @description An event a node would have emitted while `suppress_events` was enabled during debugging. */
+        SuppressedEventDto: {
+            data: unknown;
+            name: string;
+            node_id: string;
         };
         /**
          * @description Permission level of a Bearer API token. Scopes are cumulative:
@@ -1997,6 +2176,152 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_debug_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugJobDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    stop_debug_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    advance_debug_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugAdvanceRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugJobDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    preview_debug_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DebugPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugPreviewResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
             422: {
@@ -4387,6 +4712,49 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    start_debug: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartDebugRequest"];
+                "multipart/form-data": components["schemas"]["StartDebugForm"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DebugJobDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Invalid input, or the workflow does not validate */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

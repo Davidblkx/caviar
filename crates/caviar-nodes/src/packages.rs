@@ -19,7 +19,7 @@ fn field(name: &str, value_type: T, description: &str) -> NodeField {
 
 fn mutation(ctx: &NodeContext, input: &RRValue) -> Result<MutationCtx, String> {
     Ok(MutationCtx::node(
-        opt_bool(input, "emit_events", true)?,
+        opt_bool(input, "emit_events", true)? && !ctx.suppress_events(),
         &ctx.origin,
     ))
 }

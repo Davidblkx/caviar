@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { NodeCatalogEntry, NodeCategory, ValidationIssue } from "../../api/types.ts";
+import type { NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
 import { GitBranch, Package, Plug, UserCheck, Wallet, type LucideIcon } from "lucide-react";
 
 export interface StudioContextValue {
@@ -7,12 +7,18 @@ export interface StudioContextValue {
   issuesByNode: Map<string, ValidationIssue[]>;
   /** Read-only canvas (job traces): no handles to drag, no editing. */
   readOnly?: boolean;
-  /** Per-node overlay for job traces (status color, duration…). */
+  /** Per-node overlay for job traces or active Studio debug sessions. */
   overlay?: Map<string, NodeOverlay>;
+  /** Client-only breakpoint node IDs for Studio debugging. */
+  breakpoints?: Set<string>;
+  /** Toggle a breakpoint on a node card. */
+  onToggleBreakpoint?: (nodeId: string) => void;
+  /** Observed runtime node outputs from an active Studio debug session. */
+  debugResults?: NodeResults;
 }
 
 export interface NodeOverlay {
-  state: "completed" | "running" | "waiting" | "failed" | "unreached";
+  state: "completed" | "running" | "waiting" | "paused" | "failed" | "unreached";
   label?: string;
 }
 

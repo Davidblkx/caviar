@@ -274,7 +274,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "caviar-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-nodes"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "caviar-core",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-protocol"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-proton-sidecar"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-imap",
  "async-trait",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-server"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "caviar-storage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "caviar-protocol",
  "chrono",

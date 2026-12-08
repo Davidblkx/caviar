@@ -47,6 +47,14 @@ export type ProtonStatus = S["ProtonBridgeStatus"];
 export type UploadedFile = S["UploadedFileDto"];
 export type SseEvent = S["SseEvent"];
 
+export type DebugJob = S["DebugJobDto"];
+export type DebugAdvanceAction = S["DebugAdvanceAction"];
+export type DebugAdvanceRequest = S["DebugAdvanceRequest"];
+export type DebugPreviewRequest = S["DebugPreviewRequest"];
+export type DebugPreviewResponse = S["DebugPreviewResponse"];
+export type StartDebugRequest = S["StartDebugRequest"];
+export type SuppressedEvent = S["SuppressedEventDto"];
+
 /** `job.waiting_prompt`: what a paused job asks of the user. */
 export interface WaitingPrompt {
   kind: "validation" | "input" | "file_upload";

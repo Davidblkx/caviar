@@ -858,6 +858,7 @@ async fn crash_recovery_requeues_running_job() {
             entry_node_id: "only".into(),
             input_json: "{}".into(),
             ancestor_workflow_ids: Vec::new(),
+            debug_state_json: None,
         })
         .await
         .unwrap();

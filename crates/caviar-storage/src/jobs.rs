@@ -26,6 +26,8 @@ pub struct NewJob {
     pub input_json: String,
     /// Workflows of the event chain that led here (root first, excluding this one).
     pub ancestor_workflow_ids: Vec<Uuid>,
+    /// Present only for interactive Studio debug jobs (`None` for production jobs).
+    pub debug_state_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,8 +51,16 @@ pub struct JobRecord {
     pub waiting_prompt_json: Option<String>,
     pub resume_payload_json: Option<String>,
     pub last_error: Option<String>,
+    pub debug_state_json: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl JobRecord {
+    /// True when this job is an interactive Studio debug session (never archived to history).
+    pub fn is_debug(&self) -> bool {
+        self.debug_state_json.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +107,7 @@ const JOB_COLUMNS: &str = "id, workflow_id, workflow_name, workflow_snapshot_jso
     trigger_source, correlation_id, event_depth, ancestor_workflows_json, status, current_node_id, \
     attempt, next_run_at, \
     input_json, results_json, trace_json, waiting_prompt_json, resume_payload_json, last_error, \
-    created_at, updated_at";
+    debug_state_json, created_at, updated_at";
 
 const HISTORY_COLUMNS: &str = "id, workflow_id, workflow_name, trigger_kind, trigger_source, \
     correlation_id, status, input_json, output_json, trace_json, workflow_snapshot_json, results_json, \
@@ -136,6 +146,7 @@ fn job_from_row(row: &SqliteRow) -> Result<JobRecord, StorageError> {
         waiting_prompt_json: row.try_get("waiting_prompt_json")?,
         resume_payload_json: row.try_get("resume_payload_json")?,
         last_error: row.try_get("last_error")?,
+        debug_state_json: row.try_get("debug_state_json")?,
         created_at: parse_ts("jobs.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("jobs.updated_at", row.try_get("updated_at")?)?,
     })
@@ -190,8 +201,9 @@ impl JobRepo {
         sqlx::query(
             "INSERT INTO jobs (id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind,
                                trigger_source, correlation_id, event_depth, ancestor_workflows_json,
-                               status, current_node_id, attempt, input_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?)",
+                               status, current_node_id, attempt, input_json, debug_state_json,
+                               created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?, ?)",
         )
         .bind(job.id.to_string())
         .bind(job.workflow_id.to_string())
@@ -207,6 +219,7 @@ impl JobRepo {
         )
         .bind(&job.entry_node_id)
         .bind(&job.input_json)
+        .bind(&job.debug_state_json)
         .bind(&ts)
         .bind(&ts)
         .execute(&mut *conn)
@@ -233,6 +246,61 @@ impl JobRepo {
         .bind(next_node_id)
         .bind(results_json)
         .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Advances a running debug job while also persisting its updated `debug_state_json`.
+    pub async fn update_debug_step_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        next_node_id: &str,
+        results_json: &str,
+        trace_json: &str,
+        debug_state_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', current_node_id = ?, attempt = 0, next_run_at = NULL,
+                    results_json = ?, trace_json = ?, debug_state_json = ?,
+                    waiting_prompt_json = NULL, resume_payload_json = NULL, last_error = NULL,
+                    updated_at = ?
+             WHERE id = ? AND status = 'running'",
+        )
+        .bind(next_node_id)
+        .bind(results_json)
+        .bind(trace_json)
+        .bind(debug_state_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Pauses a running debug job at `paused_node_id` so the Studio can inspect its output
+    /// before continuing.
+    pub async fn set_debug_paused_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        paused_node_id: &str,
+        results_json: &str,
+        trace_json: &str,
+        debug_state_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'debug_paused', current_node_id = ?, attempt = 0,
+                    next_run_at = NULL, results_json = ?, trace_json = ?, debug_state_json = ?,
+                    waiting_prompt_json = NULL, resume_payload_json = NULL, last_error = NULL,
+                    updated_at = ?
+             WHERE id = ? AND status = 'running'",
+        )
+        .bind(paused_node_id)
+        .bind(results_json)
+        .bind(trace_json)
+        .bind(debug_state_json)
         .bind(fmt_ts(now()))
         .bind(id.to_string())
         .execute(&mut *conn)
@@ -276,6 +344,30 @@ impl JobRepo {
         )
         .bind(last_error)
         .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Marks a running debug job as `failed` while persisting its updated `debug_state_json`.
+    pub async fn set_debug_failed_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        last_error: &str,
+        trace_json: &str,
+        debug_state_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'failed', last_error = ?, trace_json = ?,
+                    debug_state_json = ?, next_run_at = NULL, resume_payload_json = NULL,
+                    updated_at = ?
+             WHERE id = ? AND status = 'running'",
+        )
+        .bind(last_error)
+        .bind(trace_json)
+        .bind(debug_state_json)
         .bind(fmt_ts(now()))
         .bind(id.to_string())
         .execute(&mut *conn)
@@ -395,11 +487,12 @@ impl JobRepo {
         row.map(|r| job_from_row(&r)).transpose()
     }
 
-    /// Newest first.
+    /// Operational jobs, newest first. Debug sessions are excluded.
     pub async fn list(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StorageError> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {JOB_COLUMNS} FROM jobs
-             WHERE (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR workflow_id = ?2)
+             WHERE debug_state_json IS NULL
+               AND (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR workflow_id = ?2)
              ORDER BY created_at DESC, id DESC
              LIMIT ?3 OFFSET ?4"
         )))
@@ -422,12 +515,70 @@ impl JobRepo {
             .collect()
     }
 
+    /// Operational jobs waiting for a person (excludes Studio debug sessions).
     pub async fn count_waiting_user(&self) -> Result<i64, StorageError> {
-        Ok(
-            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'waiting_user'")
-                .fetch_one(&self.pool)
-                .await?,
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'waiting_user' AND debug_state_json IS NULL",
         )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Resumes a paused (or failed) debug job with optional hot-swapped workflow snapshot,
+    /// updated results (e.g. cleared for rerun), and updated debug state.
+    pub async fn advance_debug_job(
+        &self,
+        id: Uuid,
+        next_node_id: &str,
+        snapshot_json: &str,
+        results_json: &str,
+        debug_state_json: &str,
+    ) -> Result<Option<JobRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE jobs SET status = 'ready', current_node_id = ?, workflow_snapshot_json = ?,
+                    results_json = ?, debug_state_json = ?, attempt = 0, next_run_at = NULL,
+                    waiting_prompt_json = NULL, resume_payload_json = NULL, last_error = NULL,
+                    updated_at = ?
+             WHERE id = ? AND debug_state_json IS NOT NULL
+               AND status IN ('debug_paused', 'failed')
+             RETURNING {JOB_COLUMNS}"
+        )))
+        .bind(next_node_id)
+        .bind(snapshot_json)
+        .bind(results_json)
+        .bind(debug_state_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| job_from_row(&r)).transpose()
+    }
+
+    /// Removes a debug job directly without writing to `job_history`.
+    pub async fn delete_debug_job(&self, id: Uuid) -> Result<bool, StorageError> {
+        let res = sqlx::query("DELETE FROM jobs WHERE id = ? AND debug_state_json IS NOT NULL")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Deletes abandoned debug jobs older than `before` and returns their ids for workspace cleanup.
+    pub async fn delete_stale_debug_jobs(
+        &self,
+        before: DateTime<Utc>,
+    ) -> Result<Vec<Uuid>, StorageError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "DELETE FROM jobs
+             WHERE debug_state_json IS NOT NULL AND updated_at < ?
+             RETURNING id",
+        )
+        .bind(fmt_ts(before))
+        .fetch_all(&self.pool)
+        .await?;
+        ids.into_iter()
+            .map(|id| parse_uuid("jobs.id", &id))
+            .collect()
     }
 
     /// Schedules another attempt of the current step.
@@ -617,6 +768,7 @@ mod tests {
             entry_node_id: "a".into(),
             input_json: r#"{"x":1}"#.into(),
             ancestor_workflow_ids: Vec::new(),
+            debug_state_json: None,
         }
     }
 

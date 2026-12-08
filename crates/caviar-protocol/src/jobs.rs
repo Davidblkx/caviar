@@ -53,6 +53,7 @@ string_enum!(
         WaitingUser => "waiting_user",
         WaitingRetry => "waiting_retry",
         WaitingTime => "waiting_time",
+        DebugPaused => "debug_paused",
         Failed => "failed",
     }
 );

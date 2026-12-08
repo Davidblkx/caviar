@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod catalog_api;
 pub mod config_api;
+pub mod debug_api;
 pub mod error;
 pub mod files_api;
 pub mod finance_api;

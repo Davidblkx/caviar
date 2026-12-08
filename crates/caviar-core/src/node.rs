@@ -298,6 +298,15 @@ pub struct NodeServices {
     pub workspaces: Arc<WorkspaceManager>,
 }
 
+/// Per-step flags present only while running inside a Studio debug session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugContext {
+    /// `deduplicate` passes items through as unseen and does not write to `dedup_keys`.
+    pub bypass_dedup: bool,
+    /// Domain mutations and event-emitting nodes must not trigger downstream workflows.
+    pub suppress_events: bool,
+}
+
 /// Everything a node can see while it runs.
 #[derive(Debug, Clone)]
 pub struct NodeContext {
@@ -325,9 +334,21 @@ pub struct NodeContext {
     pub prev_output: Option<RRValue>,
     /// Results of the nodes that already ran, by node id.
     pub node_results: HashMap<String, StoredNodeResult>,
+    /// Present only for interactive Studio debug runs (`None` for operational jobs).
+    pub debug: Option<DebugContext>,
 }
 
 impl NodeContext {
+    /// True when running in a Studio debug session with `bypass_dedup` enabled.
+    pub fn bypass_dedup(&self) -> bool {
+        self.debug.is_some_and(|d| d.bypass_dedup)
+    }
+
+    /// True when running in a Studio debug session with `suppress_events` enabled.
+    pub fn suppress_events(&self) -> bool {
+        self.debug.is_some_and(|d| d.suppress_events)
+    }
+
     /// What templates and expressions evaluated by the node can reference: the same scope
     /// the engine uses to interpolate the node's input.
     pub fn scope(&self) -> InterpolationScope<'_> {

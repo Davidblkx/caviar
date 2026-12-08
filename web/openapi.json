@@ -11,7 +11,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -142,6 +142,203 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/debug/jobs/{id}": {
+      "get": {
+        "tags": [
+          "debug"
+        ],
+        "summary": "Inspects an active Studio debug session (results, trace, workspace files, suppressed events).",
+        "operationId": "get_debug_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugJobDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "debug"
+        ],
+        "summary": "Stops and deletes a debug session and its workspace without writing to `job_history`.",
+        "operationId": "stop_debug_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/debug/jobs/{id}/advance": {
+      "post": {
+        "tags": [
+          "debug"
+        ],
+        "summary": "Steps, continues, or re-runs the current node of a paused (or failed) debug session,\noptionally hot-swapping an updated canvas definition.",
+        "operationId": "advance_debug_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugAdvanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugJobDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/debug/jobs/{id}/preview": {
+      "post": {
+        "tags": [
+          "debug"
+        ],
+        "summary": "Evaluates the next (or requested) node's `{{ ... }}` templates against the debug session's\nlive results without executing the node.",
+        "operationId": "preview_debug_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebugPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugPreviewResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -3519,6 +3716,71 @@
         }
       }
     },
+    "/api/v1/workflows/{id}/debug": {
+      "post": {
+        "tags": [
+          "debug"
+        ],
+        "summary": "Starts an interactive Studio debug run. Debug runs never appear in the normal job queue\nor job history, and respect client-supplied breakpoints, `bypass_dedup`, and `suppress_events`.",
+        "operationId": "start_debug",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDebugRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDebugForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugJobDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, or the workflow does not validate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workflows/{id}/run": {
       "post": {
         "tags": [
@@ -4414,6 +4676,241 @@
           }
         }
       },
+      "DebugAdvanceAction": {
+        "type": "string",
+        "description": "How to advance a paused (or failed) debug job.",
+        "enum": [
+          "step",
+          "continue",
+          "rerun_current"
+        ]
+      },
+      "DebugAdvanceRequest": {
+        "type": "object",
+        "description": "Body of `POST /debug/jobs/{id}/advance`.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/DebugAdvanceAction"
+          },
+          "breakpoints": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional updated breakpoint set from the Studio."
+          },
+          "bypass_dedup": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Optional toggle update for bypassing deduplicate."
+          },
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowDefinitionDto",
+                "description": "Optional updated canvas draft to hot-swap into the paused job before resuming."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suppress_events": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Optional toggle update for suppressing events."
+          }
+        }
+      },
+      "DebugJobDto": {
+        "type": "object",
+        "description": "Full state of an active Studio debug job (`GET /debug/jobs/{id}`).",
+        "required": [
+          "id",
+          "workflow_id",
+          "workflow_name",
+          "status",
+          "current_node_id",
+          "finished",
+          "breakpoints",
+          "step_mode",
+          "bypass_dedup",
+          "suppress_events",
+          "input",
+          "results",
+          "trace",
+          "workflow_snapshot",
+          "suppressed_events",
+          "workspace_files",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "breakpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bypass_dedup": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "current_node_id": {
+            "type": "string"
+          },
+          "finished": {
+            "type": "boolean",
+            "description": "True when paused at a terminal branch (no next node wired yet)."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "input": {},
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Next node wired to `paused_branch` in the current snapshot, if any."
+          },
+          "paused_branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Branch taken by `paused_node_id`, if any."
+          },
+          "paused_node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Node that just ran when `status == debug_paused` (or the failed node on `failed`)."
+          },
+          "results": {
+            "description": "Node id → `{ branch, value }`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "step_mode": {
+            "type": "boolean"
+          },
+          "suppress_events": {
+            "type": "boolean"
+          },
+          "suppressed_events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuppressedEventDto"
+            },
+            "description": "Events captured while `suppress_events` was active."
+          },
+          "trace": {
+            "description": "Executed steps, oldest first."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "waiting_prompt": {
+            "description": "Prompt shown when paused on a Human node (`status == waiting_user`)."
+          },
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workflow_name": {
+            "type": "string"
+          },
+          "workflow_snapshot": {
+            "description": "The workflow graph currently attached to this debug job."
+          },
+          "workspace_files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceFileDto"
+            },
+            "description": "Current files inside `workspace/<job_id>/`."
+          }
+        }
+      },
+      "DebugPreviewRequest": {
+        "type": "object",
+        "description": "Body of `POST /debug/jobs/{id}/preview`.",
+        "properties": {
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowDefinitionDto",
+                "description": "Optional unsaved canvas draft to preview against."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Explicit node ID to preview; defaults to the next node wired to the paused node's branch."
+          }
+        }
+      },
+      "DebugPreviewResponse": {
+        "type": "object",
+        "description": "Result of resolving a downstream node's `{{ ... }}` templates against the debug job's live state.",
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_input": {}
+        }
+      },
       "DedupEntryDto": {
         "type": "object",
         "description": "A remembered `deduplicate` key.",
@@ -4953,6 +5450,7 @@
           "waiting_user",
           "waiting_retry",
           "waiting_time",
+          "debug_paused",
           "failed"
         ]
       },
@@ -5824,6 +6322,9 @@
               "type"
             ],
             "properties": {
+              "is_debug": {
+                "type": "boolean"
+              },
               "job_id": {
                 "type": "string",
                 "format": "uuid"
@@ -5859,6 +6360,9 @@
                   "string",
                   "null"
                 ]
+              },
+              "is_debug": {
+                "type": "boolean"
               },
               "job_id": {
                 "type": "string",
@@ -5966,6 +6470,77 @@
           }
         ]
       },
+      "StartDebugForm": {
+        "type": "object",
+        "description": "Multipart form of a debug run: an optional `options` JSON field (`StartDebugRequest`) plus files.",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "binary"
+            },
+            "description": "Saved under `uploads/` in the debug job workspace and listed in `$input.files`."
+          },
+          "options": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "JSON encoding of `StartDebugRequest`."
+          }
+        }
+      },
+      "StartDebugRequest": {
+        "type": "object",
+        "description": "Body of `POST /workflows/{id}/debug` (JSON mode, or the `options` JSON field in multipart mode).",
+        "properties": {
+          "breakpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Node IDs to pause AFTER they finish executing."
+          },
+          "bypass_dedup": {
+            "type": "boolean",
+            "description": "When true, `deduplicate` treats all items as new and does not write to `dedup_keys`."
+          },
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowDefinitionDto",
+                "description": "Optional unsaved workflow graph draft to debug instead of the saved graph."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "input": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Initial `$input` payload (default `{}`).",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "step_mode": {
+            "type": "boolean",
+            "description": "When true, pause after every single node."
+          },
+          "suppress_events": {
+            "type": "boolean",
+            "description": "When true, events are captured in `suppressed_events` instead of starting other workflows."
+          }
+        }
+      },
       "StoredFileDto": {
         "type": "object",
         "description": "Metadata of a persistent file. Download it with `GET /api/v1/files/{id}`.",
@@ -6000,6 +6575,24 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "SuppressedEventDto": {
+        "type": "object",
+        "description": "An event a node would have emitted while `suppress_events` was enabled during debugging.",
+        "required": [
+          "node_id",
+          "name",
+          "data"
+        ],
+        "properties": {
+          "data": {},
+          "name": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
           }
         }
       },
@@ -6440,6 +7033,9 @@
     },
     {
       "name": "jobs"
+    },
+    {
+      "name": "debug"
     },
     {
       "name": "finance"

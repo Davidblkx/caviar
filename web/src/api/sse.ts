@@ -10,6 +10,7 @@ export type StreamStatus = "connecting" | "connected" | "reconnecting";
 interface JobEvent {
   job_id: string;
   workflow_id: string;
+  is_debug?: boolean;
 }
 
 const MAX_RETRY_MS = 30_000;
@@ -78,8 +79,15 @@ export function useEventStream(): StreamStatus {
         });
       };
 
-      on<JobEvent>("job.updated", invalidateJob);
-      on<JobEvent>("job.step", invalidateJob);
+      const handleJobEvent = (e: JobEvent) => {
+        if (e.is_debug) {
+          invalidate("debug");
+        } else {
+          invalidateJob();
+        }
+      };
+      on<JobEvent>("job.updated", handleJobEvent);
+      on<JobEvent>("job.step", handleJobEvent);
       on<JobEvent>("job.archived", invalidateJob);
       on<JobEvent & { title: string }>("job.waiting_user", (e) => {
         invalidateJob();

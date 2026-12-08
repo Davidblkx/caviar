@@ -17,6 +17,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  Bug,
   CheckCircle2,
   PanelLeft,
   PanelRight,
@@ -28,13 +29,15 @@ import {
 import "./flow.css";
 import { api, call, ApiError, errorMessage } from "../../api/client.ts";
 import { useEventCatalog, useNodeCatalog, useWorkflow } from "../../api/queries.ts";
-import type {
-  EventCatalogEntry,
-  NodeCatalogEntry,
-  ValidationIssue,
-  Workflow,
-  WorkflowInput,
-  WorkflowStatus,
+import {
+  asResults,
+  type DebugJob,
+  type EventCatalogEntry,
+  type NodeCatalogEntry,
+  type ValidationIssue,
+  type Workflow,
+  type WorkflowInput,
+  type WorkflowStatus,
 } from "../../api/types.ts";
 import { Button, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
@@ -44,8 +47,11 @@ import CaviarNodeCard from "./components/CaviarNodeCard.tsx";
 import NodePalette, { NODE_DRAG_TYPE } from "./components/NodePalette.tsx";
 import NodeInspector from "./components/NodeInspector.tsx";
 import ManualRunModal from "./components/ManualRunModal.tsx";
+import DebugRunModal from "./components/DebugRunModal.tsx";
+import DebugPanel from "./components/DebugPanel.tsx";
 import WorkflowSettingsModal, { type WorkflowMeta } from "./components/WorkflowSettingsModal.tsx";
 import { StudioContext } from "./studioContext.ts";
+import { buildDebugOverlay, loadBreakpoints, saveBreakpoints } from "./debugUtils.ts";
 import {
   ON_ERROR,
   branchesFor,
@@ -125,10 +131,40 @@ function StudioEditor({
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [debugJobId, setDebugJobId] = useState<string | null>(null);
+  const [breakpoints, setBreakpoints] = useState<Set<string>>(() => loadBreakpoints(workflow.id));
   const [saving, setSaving] = useState(false);
+
+  const toggleBreakpoint = useCallback(
+    (nodeId: string) => {
+      setBreakpoints((prev) => {
+        const next = new Set(prev);
+        if (next.has(nodeId)) next.delete(nodeId);
+        else next.add(nodeId);
+        saveBreakpoints(workflow.id, next);
+        return next;
+      });
+    },
+    [workflow.id],
+  );
+
+  const debugQuery = useQuery<DebugJob>({
+    queryKey: ["debug", "job", debugJobId],
+    queryFn: () => call(api.GET("/api/v1/debug/jobs/{id}", { params: { path: { id: debugJobId! } } })),
+    enabled: !!debugJobId,
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+    refetchInterval: (q) => {
+      const st = q.state.data?.status;
+      return st === "ready" || st === "running" ? 750 : false;
+    },
+  });
+  const debugGone = debugQuery.error instanceof ApiError && debugQuery.error.status === 404;
+  const debugJob = debugJobId && !debugGone ? (debugQuery.data ?? null) : null;
 
   const catalogMap = useMemo(() => new Map(catalog.map((c) => [c.key, c])), [catalog]);
 
+  const currentDefinition = useMemo(() => toDefinition(nodes, edges, entryNodeId), [nodes, edges, entryNodeId]);
   const draft: WorkflowInput = useMemo(
     () => ({
       name: meta.name,
@@ -136,9 +172,9 @@ function StudioEditor({
       status: status === "invalid" ? "inactive" : status,
       cron: meta.cron.trim() || null,
       subscribed_events: meta.subscribed_events,
-      definition: toDefinition(nodes, edges, entryNodeId),
+      definition: currentDefinition,
     }),
-    [meta, status, nodes, edges, entryNodeId],
+    [meta, status, currentDefinition],
   );
   const draftJson = useMemo(() => JSON.stringify(draft), [draft]);
   const [savedJson, setSavedJson] = useState(draftJson);
@@ -163,7 +199,19 @@ function StudioEditor({
 
   const selected = nodes.find((n) => n.selected) ?? null;
   const takenIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
-  const studio = useMemo(() => ({ catalog: catalogMap, issuesByNode }), [catalogMap, issuesByNode]);
+  const debugOverlay = useMemo(() => buildDebugOverlay(debugJob, nodes), [debugJob, nodes]);
+  const debugResults = useMemo(() => (debugJob ? asResults(debugJob.results) : undefined), [debugJob]);
+  const studio = useMemo(
+    () => ({
+      catalog: catalogMap,
+      issuesByNode,
+      overlay: debugOverlay,
+      breakpoints,
+      onToggleBreakpoint: toggleBreakpoint,
+      debugResults,
+    }),
+    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults],
+  );
 
   // ---------------------------------------------------------------- graph edits
 
@@ -233,6 +281,14 @@ function StudioEditor({
       }),
     );
     if (entryNodeId === from) setEntryNodeId(to);
+    setBreakpoints((prev) => {
+      if (!prev.has(from)) return prev;
+      const next = new Set(prev);
+      next.delete(from);
+      next.add(to);
+      saveBreakpoints(workflow.id, next);
+      return next;
+    });
   };
 
   const renameBranch = (nodeId: string, from: string, to: string) => {
@@ -245,6 +301,13 @@ function StudioEditor({
     setNodes((ns) => ns.filter((n) => n.id !== id));
     setEdges((es) => es.filter((e) => e.source !== id && e.target !== id));
     if (entryNodeId === id) setEntryNodeId(null);
+    setBreakpoints((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      saveBreakpoints(workflow.id, next);
+      return next;
+    });
   };
 
   const focusNode = (id: string) => {
@@ -319,6 +382,7 @@ function StudioEditor({
   const active = status === "active";
   const canActivate = issues.length === 0;
   const runBlocked = dirty ? "Save your changes first" : !active ? "Activate the workflow to run it" : null;
+  const debugBlocked = issues.length > 0 ? "Fix validation issues to debug" : null;
 
   const overlayPane = "max-[1279px]:absolute max-[1279px]:inset-y-0 max-[1279px]:z-20 max-[1279px]:shadow-2xl";
 
@@ -360,6 +424,22 @@ function StudioEditor({
             <Button size="sm" variant={dirty ? "primary" : "secondary"} icon={Save} busy={saving} onClick={() => void save()} title="Save (Ctrl/Cmd+S)">
               <span className={LABEL}>Save</span>
               {dirty && <span className="size-1.5 rounded-full bg-current" aria-label="unsaved changes" />}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={Bug}
+              disabled={!!debugBlocked}
+              title={debugBlocked ?? "Debug current draft with breakpoints (no history)"}
+              onClick={() => setDebugOpen(true)}
+              aria-label="Debug"
+            >
+              <span className={LABEL}>Debug</span>
+              {breakpoints.size > 0 && (
+                <span className="rounded-full bg-accent-red/20 px-1.5 font-mono text-[10px] text-accent-red">
+                  {breakpoints.size}
+                </span>
+              )}
             </Button>
             <Button
               size="sm"
@@ -433,12 +513,36 @@ function StudioEditor({
             </aside>
           )}
         </div>
+
+        {debugJob && (
+          <DebugPanel
+            debugJob={debugJob}
+            definition={currentDefinition}
+            breakpoints={breakpoints}
+            selectedNodeId={selected?.id ?? null}
+            onFocusNode={focusNode}
+            onStopped={() => setDebugJobId(null)}
+          />
+        )}
       </div>
 
       {settingsOpen && (
         <WorkflowSettingsModal meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
       )}
       {runOpen && <ManualRunModal workflowId={workflow.id} workflowName={meta.name} onClose={() => setRunOpen(false)} />}
+      {debugOpen && (
+        <DebugRunModal
+          workflowId={workflow.id}
+          workflowName={meta.name}
+          definition={currentDefinition}
+          breakpoints={breakpoints}
+          onStarted={(job) => {
+            queryClient.setQueryData(["debug", "job", job.id], job);
+            setDebugJobId(job.id);
+          }}
+          onClose={() => setDebugOpen(false)}
+        />
+      )}
     </StudioContext.Provider>
   );
 }

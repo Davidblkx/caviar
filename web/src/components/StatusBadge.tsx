@@ -7,6 +7,7 @@ const TONES: Record<string, Tone> = {
   // jobs
   ready: "cyan",
   running: "blue",
+  debug_paused: "amber",
   waiting_user: "amber",
   waiting_retry: "purple",
   waiting_time: "purple",
@@ -48,7 +49,7 @@ export default function StatusBadge({ status, label }: { status: string; label?:
       className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[11px] font-medium whitespace-nowrap ${CLASSES[tone]}`}
     >
       {status === "running" && <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />}
-      {label ?? humanize(status)}
+      {label ?? (status === "debug_paused" ? "Paused" : humanize(status))}
     </span>
   );
 }

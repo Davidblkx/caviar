@@ -107,6 +107,7 @@ pub async fn commit_with_events(
             job_id: job.job_id,
             workflow_id: job.workflow_id,
             status: JobStatus::Ready,
+            is_debug: false,
         });
     }
     if !spawned.is_empty() {

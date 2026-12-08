@@ -122,6 +122,7 @@ pub fn new_job(
         entry_node_id,
         input_json: serde_json::to_string(input)?,
         ancestor_workflow_ids: lineage.ancestor_workflow_ids,
+        debug_state_json: None,
     })
 }
 

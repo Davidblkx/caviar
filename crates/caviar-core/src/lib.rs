@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod debug;
 pub mod domain;
 pub mod engine;
 pub mod env;

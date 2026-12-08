@@ -4,11 +4,13 @@ import type { EventCatalogEntry, NodeField } from "../../../api/types.ts";
 import { inputClass } from "../../../components/ui.tsx";
 import { useStudio } from "../studioContext.ts";
 import { ancestorsOf, branchesFor, incoming, refPath, type StudioEdge, type StudioNode } from "../graphUtils.ts";
+import { extractRuntimeVars } from "../debugUtils.ts";
 
 interface Variable {
   expr: string;
   type: string;
   description: string;
+  live?: boolean;
 }
 
 interface Group {
@@ -28,9 +30,35 @@ function fieldsToVars(root: string, fields: NodeField[]): Variable[] {
   return fields.map((f) => ({ expr: refPath(root, f.name), type: f.value_type, description: f.description }));
 }
 
+function mergeLiveVars(base: Variable[], root: string, value: unknown): Variable[] {
+  const live = extractRuntimeVars(root, value);
+  if (live.length === 0) return base;
+  const byExpr = new Map(base.map((v) => [v.expr, v]));
+  const extra: Variable[] = [];
+  for (const item of live) {
+    const existing = byExpr.get(item.expr);
+    if (existing) {
+      byExpr.set(item.expr, {
+        ...existing,
+        type: item.type,
+        description: existing.description ? `${existing.description} — live: ${item.preview}` : `live: ${item.preview}`,
+        live: true,
+      });
+    } else {
+      extra.push({
+        expr: item.expr,
+        type: item.type,
+        description: `Live value: ${item.preview}`,
+        live: true,
+      });
+    }
+  }
+  return [...byExpr.values(), ...extra];
+}
+
 /** Everything a node's inputs can reference, grouped as in the template docs. */
-export function useVariableGroups(scope: PickerScope): Group[] {
-  const { catalog } = useStudio();
+export function useVariableGroups(scope: PickerScope): { groups: Group[]; hasLive: boolean } {
+  const { catalog, debugResults } = useStudio();
   const { nodeId, nodes, edges, subscribedEvents, events } = scope;
   return useMemo(() => {
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -45,16 +73,29 @@ export function useVariableGroups(scope: PickerScope): Group[] {
     };
 
     const groups: Group[] = [];
+    let hasLive = false;
     const prevFields = new Map<string, NodeField>();
-    for (const { source, handle } of incoming(nodeId, edges)) {
+    const incomingSources = incoming(nodeId, edges);
+    for (const { source, handle } of incomingSources) {
       for (const f of outputOf(source, handle)) if (!prevFields.has(f.name)) prevFields.set(f.name, f);
+    }
+    let prevVars: Variable[] = [
+      { expr: "$", type: "any", description: "The whole output of the node that ran just before" },
+      ...fieldsToVars("$", [...prevFields.values()]),
+    ];
+    if (debugResults) {
+      for (const { source } of incomingSources) {
+        const res = debugResults[source];
+        if (res !== undefined) {
+          const merged = mergeLiveVars(prevVars, "$", res.value);
+          if (merged.some((v) => v.live)) hasLive = true;
+          prevVars = merged;
+        }
+      }
     }
     groups.push({
       title: "Previous node ($)",
-      vars: [
-        { expr: "$", type: "any", description: "The whole output of the node that ran just before" },
-        ...fieldsToVars("$", [...prevFields.values()]),
-      ],
+      vars: prevVars,
     });
 
     const payload = new Map<string, NodeField>();
@@ -83,17 +124,23 @@ export function useVariableGroups(scope: PickerScope): Group[] {
     for (const id of ancestorsOf(nodeId, edges)) {
       const n = byId.get(id);
       if (!n) continue;
+      let nodeVars: Variable[] = [
+        { expr: id, type: "map", description: "The node's whole output" },
+        ...fieldsToVars(id, outputOf(id)),
+        { expr: `${id}.$branch`, type: "string", description: "The branch the node took" },
+      ];
+      const res = debugResults?.[id];
+      if (res !== undefined) {
+        nodeVars = mergeLiveVars(nodeVars, id, res.value);
+        if (nodeVars.some((v) => v.live)) hasLive = true;
+      }
       groups.push({
         title: `${n.data.label || catalog.get(n.data.node_key)?.name || n.data.node_key} (${id})`,
-        vars: [
-          { expr: id, type: "map", description: "The node's whole output" },
-          ...fieldsToVars(id, outputOf(id)),
-          { expr: `${id}.$branch`, type: "string", description: "The branch the node took" },
-        ],
+        vars: nodeVars,
       });
     }
-    return groups;
-  }, [catalog, nodeId, nodes, edges, subscribedEvents, events]);
+    return { groups, hasLive };
+  }, [catalog, debugResults, nodeId, nodes, edges, subscribedEvents, events]);
 }
 
 /** A "+ Var" button: picks a reference and hands back `{{ expr }}`. */
@@ -106,7 +153,7 @@ export default function VariablePickerPopover({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const groups = useVariableGroups(scope);
+  const { groups, hasLive } = useVariableGroups(scope);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -142,6 +189,7 @@ export default function VariablePickerPopover({
         aria-expanded={open}
       >
         <Braces className="size-3" aria-hidden /> Var
+        {hasLive && <span className="size-1.5 rounded-full bg-accent-green" title="Includes live debug outputs" />}
       </button>
       {open && (
         <div className="absolute right-0 z-30 mt-1 flex max-h-80 w-80 flex-col rounded-md border border-strong bg-elevated shadow-2xl">
@@ -174,6 +222,11 @@ export default function VariablePickerPopover({
                     title={v.description}
                   >
                     <code className="truncate font-mono text-[11px] text-bright">{`{{${v.expr}}}`}</code>
+                    {v.live && (
+                      <span className="shrink-0 rounded bg-accent-green/15 px-1 font-mono text-[9px] text-accent-green">
+                        live
+                      </span>
+                    )}
                     <span className="ml-auto shrink-0 font-mono text-[10px] text-muted">{v.type}</span>
                   </button>
                 ))}
