@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, Trash2 } from "lucide-react";
+import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
 import type { NodeCatalogEntry, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { CATEGORY_META } from "../studioContext.ts";
@@ -7,6 +7,8 @@ import { isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUti
 import { FieldEditor } from "./FieldEditors.tsx";
 import SwitchCaseEditor, { readCases } from "./SwitchCaseEditor.tsx";
 import type { PickerScope } from "./VariablePickerPopover.tsx";
+
+const NODE_DOCS_BASE = "https://github.com/Davidblkx/caviar/blob/main/docs/nodes";
 
 /** Right-hand panel: everything about the selected node. */
 export default function NodeInspector({
@@ -48,6 +50,18 @@ export default function NodeInspector({
           <p className="text-[12px] leading-snug text-muted">
             {entry?.description ?? `Unknown node \`${node.data.node_key}\`: it is not in this server's catalog.`}
           </p>
+          {entry && (
+            <a
+              href={`${NODE_DOCS_BASE}/${encodeURIComponent(entry.key)}.md`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-accent-blue hover:underline"
+            >
+              <BookOpen className="size-3" aria-hidden />
+              Docs & examples
+              <ExternalLink className="size-2.5 opacity-80" aria-hidden />
+            </a>
+          )}
         </div>
       </header>
 

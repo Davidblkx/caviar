@@ -508,6 +508,24 @@ function StudioEditor({
                     Inputs accept templates such as <code className="font-mono">{"{{$input.amount}}"}</code> or{" "}
                     <code className="font-mono">{"{{node_id.field}}"}</code>.
                   </p>
+                  <div className="mt-1 flex flex-wrap gap-3 text-[12px]">
+                    <a
+                      href="https://github.com/Davidblkx/caviar/blob/main/docs/nodes/README.md"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-accent-blue hover:underline"
+                    >
+                      Node reference ↗
+                    </a>
+                    <a
+                      href="https://github.com/Davidblkx/caviar/blob/main/docs/templates-and-expressions.md"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-accent-blue hover:underline"
+                    >
+                      Templates & expressions ↗
+                    </a>
+                  </div>
                 </div>
               )}
             </aside>
