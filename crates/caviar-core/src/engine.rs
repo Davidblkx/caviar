@@ -278,7 +278,7 @@ impl Engine {
     /// Dispatches an event from outside any job (e.g. `POST /events/emit`). Returns the
     /// jobs it started.
     pub async fn emit_event(&self, event: EmittedEvent) -> Result<Vec<Uuid>, EngineError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
         let spawned = self
             .dispatcher
             .dispatch_in_tx(&mut tx, &[event], None)
@@ -575,7 +575,7 @@ impl Engine {
                         ],
                     ),
                 );
-                let mut tx = self.pool().begin().await?;
+                let mut tx = caviar_storage::begin_write(self.pool()).await?;
                 if !JobRepo::set_waiting_user_in_tx(
                     &mut tx,
                     job.id,
@@ -775,7 +775,7 @@ impl Engine {
         trace: &[NodeTraceEntry],
         events: &[EmittedEvent],
     ) -> Result<(), EngineError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
         // Update first: a job cancelled meanwhile rolls back without emitting anything.
         if !JobRepo::update_step_in_tx(
             &mut tx,
@@ -807,7 +807,7 @@ impl Engine {
         events: Vec<EmittedEvent>,
         trace: &[NodeTraceEntry],
     ) -> Result<(), EngineError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
         if !JobRepo::archive_to_history_in_tx(
             &mut tx,
             job.id,
@@ -884,7 +884,7 @@ impl Engine {
                 [("error", RRValue::from(reason))],
             ),
         ));
-        let mut tx = self.pool().begin().await?;
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
         if !JobRepo::set_failed_in_tx(&mut tx, job.id, reason, &serde_json::to_string(trace)?)
             .await?
         {

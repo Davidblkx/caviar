@@ -35,7 +35,7 @@ impl DedupRepo {
         expires_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> Result<bool, StorageError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin_write(&self.pool).await?;
         sqlx::query(
             "DELETE FROM dedup_keys
              WHERE scope = ? AND key = ? AND expires_at IS NOT NULL AND expires_at <= ?",

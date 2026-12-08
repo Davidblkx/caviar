@@ -13,7 +13,7 @@ pub mod packages;
 pub mod time;
 pub mod workflows;
 
-pub use db::{SqlitePool, StorageError, connect_in_memory, connect_sqlite};
+pub use db::{SqlitePool, StorageError, begin_write, connect_in_memory, connect_sqlite};
 
 /// Version of this crate, as declared in the workspace manifest.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

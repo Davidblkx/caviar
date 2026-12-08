@@ -319,7 +319,7 @@ impl JobRepo {
     /// Inserts a job and returns it as stored; the read shares the insert's
     /// transaction, so a worker cannot claim or finish the job in between.
     pub async fn insert(&self, job: &NewJob) -> Result<JobRecord, StorageError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin_write(&self.pool).await?;
         Self::insert_in_tx(&mut tx, job).await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?"
@@ -544,7 +544,7 @@ impl JobRepo {
         trace_json: &str,
         last_error: Option<&str>,
     ) -> Result<bool, StorageError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin_write(&self.pool).await?;
         let done = Self::archive_to_history_in_tx(
             &mut tx,
             id,

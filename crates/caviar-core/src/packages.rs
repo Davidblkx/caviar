@@ -87,7 +87,7 @@ impl PackageService {
         let mut input = Self::clean(input)?;
         let now = time::now();
         input.delivered_at = delivered_at_for(input.status, input.delivered_at, None, now);
-        let mut tx = self.pool.begin().await?;
+        let mut tx = caviar_storage::begin_write(&self.pool).await?;
         let id = db::insert(&mut tx, &input, now).await?;
         let dto = db::get(&mut tx, id)
             .await?
@@ -142,7 +142,7 @@ impl PackageService {
         change: impl FnOnce(&PackageDto) -> CreatePackageRequest,
     ) -> Res<PackageDto> {
         let now = time::now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = caviar_storage::begin_write(&self.pool).await?;
         let current = db::get(&mut tx, id)
             .await?
             .ok_or(DomainError::NotFound("package"))?;
@@ -162,7 +162,7 @@ impl PackageService {
     }
 
     pub async fn delete(&self, id: Uuid, ctx: &MutationCtx) -> Res<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = caviar_storage::begin_write(&self.pool).await?;
         let dto = db::get(&mut tx, id)
             .await?
             .ok_or(DomainError::NotFound("package"))?;

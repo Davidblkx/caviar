@@ -61,6 +61,18 @@ pub async fn connect_sqlite(db_path: &Path) -> Result<SqlitePool, StorageError> 
     Ok(pool)
 }
 
+/// Starts a write transaction.
+///
+/// `BEGIN IMMEDIATE` takes SQLite's write lock up front, waiting up to the busy timeout.
+/// A plain (deferred) transaction that reads and then writes fails at once with
+/// `SQLITE_BUSY_SNAPSHOT` (code 517) when another connection wrote in between, which the
+/// busy timeout cannot help with.
+pub async fn begin_write(
+    pool: &SqlitePool,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// Fresh, isolated in-memory database with all migrations applied, for tests.
 ///
 /// Uses a single connection that is never recycled: an in-memory database lives only as long
@@ -79,4 +91,47 @@ pub async fn connect_in_memory() -> Result<SqlitePool, StorageError> {
         .await?;
     MIGRATOR.run(&pool).await?;
     Ok(pool)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two writers that each read, pause, then write: on a real (multi-connection) pool a
+    /// deferred transaction fails with SQLITE_BUSY_SNAPSHOT; `begin_write` serializes them.
+    #[tokio::test]
+    async fn concurrent_read_then_write_transactions_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect_sqlite(&dir.path().join("caviar.db")).await.unwrap();
+        sqlx::query("CREATE TABLE counter (n INTEGER NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO counter (n) VALUES (0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let bump = |pool: SqlitePool| async move {
+            let mut tx = begin_write(&pool).await?;
+            let n: i64 = sqlx::query_scalar("SELECT n FROM counter")
+                .fetch_one(&mut *tx)
+                .await?;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            sqlx::query("UPDATE counter SET n = ?")
+                .bind(n + 1)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await
+        };
+        let tasks: Vec<_> = (0..8).map(|_| tokio::spawn(bump(pool.clone()))).collect();
+        for task in tasks {
+            task.await.unwrap().expect("no SQLITE_BUSY_SNAPSHOT");
+        }
+        let n: i64 = sqlx::query_scalar("SELECT n FROM counter")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 8, "no lost update");
+    }
 }

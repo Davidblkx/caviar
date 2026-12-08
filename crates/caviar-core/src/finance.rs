@@ -126,7 +126,7 @@ impl FinanceService {
     }
 
     async fn begin(&self) -> Res<Transaction<'static, Sqlite>> {
-        Ok(self.pool.begin().await?)
+        Ok(caviar_storage::begin_write(&self.pool).await?)
     }
 
     /// Dispatches `events` (if enabled) in the transaction, commits, then announces the
