@@ -119,7 +119,8 @@ impl Harness {
             .engine
             .trigger_manual(workflow_id, &rr(input))
             .await
-            .unwrap();
+            .unwrap()
+            .id;
         self.engine.run_until_idle().await.unwrap();
         job
     }

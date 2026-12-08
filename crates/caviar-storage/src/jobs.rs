@@ -316,9 +316,19 @@ impl JobRepo {
 
     // ----- standalone -----
 
-    pub async fn insert(&self, job: &NewJob) -> Result<(), StorageError> {
-        let mut conn = self.pool.acquire().await?;
-        Self::insert_in_tx(&mut conn, job).await
+    /// Inserts a job and returns it as stored; the read shares the insert's
+    /// transaction, so a worker cannot claim or finish the job in between.
+    pub async fn insert(&self, job: &NewJob) -> Result<JobRecord, StorageError> {
+        let mut tx = self.pool.begin().await?;
+        Self::insert_in_tx(&mut tx, job).await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?"
+        )))
+        .bind(job.id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        job_from_row(&row)
     }
 
     /// Crash recovery: jobs left `running` by a previous process run their step again.
@@ -469,32 +479,34 @@ impl JobRepo {
         &self,
         id: Uuid,
         resume_payload_json: &str,
-    ) -> Result<bool, StorageError> {
-        let res = sqlx::query(
+    ) -> Result<Option<JobRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE jobs SET status = 'ready', resume_payload_json = ?, waiting_prompt_json = NULL,
                     updated_at = ?
-             WHERE id = ? AND status = 'waiting_user'",
-        )
+             WHERE id = ? AND status = 'waiting_user'
+             RETURNING {JOB_COLUMNS}"
+        )))
         .bind(resume_payload_json)
         .bind(fmt_ts(now()))
         .bind(id.to_string())
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(res.rows_affected() > 0)
+        row.map(|r| job_from_row(&r)).transpose()
     }
 
     /// DLQ retry from the failed step with the job's original snapshot.
-    pub async fn retry_failed_step(&self, id: Uuid) -> Result<bool, StorageError> {
-        let res = sqlx::query(
+    pub async fn retry_failed_step(&self, id: Uuid) -> Result<Option<JobRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE jobs SET status = 'ready', attempt = 0, last_error = NULL, next_run_at = NULL,
                     updated_at = ?
-             WHERE id = ? AND status = 'failed'",
-        )
+             WHERE id = ? AND status = 'failed'
+             RETURNING {JOB_COLUMNS}"
+        )))
         .bind(fmt_ts(now()))
         .bind(id.to_string())
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(res.rows_affected() > 0)
+        row.map(|r| job_from_row(&r)).transpose()
     }
 
     /// DLQ retry from the entry node of the workflow's latest definition.
@@ -504,22 +516,23 @@ impl JobRepo {
         workflow_name: &str,
         latest_snapshot_json: &str,
         entry_node_id: &str,
-    ) -> Result<bool, StorageError> {
-        let res = sqlx::query(
+    ) -> Result<Option<JobRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE jobs SET status = 'ready', workflow_name = ?, workflow_snapshot_json = ?,
-                    current_node_id = ?, results_json = '{}', trace_json = '[]', attempt = 0,
+                    current_node_id = ?, results_json = '{{}}', trace_json = '[]', attempt = 0,
                     last_error = NULL, next_run_at = NULL, waiting_prompt_json = NULL,
                     resume_payload_json = NULL, updated_at = ?
-             WHERE id = ? AND status = 'failed'",
-        )
+             WHERE id = ? AND status = 'failed'
+             RETURNING {JOB_COLUMNS}"
+        )))
         .bind(workflow_name)
         .bind(latest_snapshot_json)
         .bind(entry_node_id)
         .bind(fmt_ts(now()))
         .bind(id.to_string())
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(res.rows_affected() > 0)
+        row.map(|r| job_from_row(&r)).transpose()
     }
 
     pub async fn archive_to_history(
@@ -658,7 +671,12 @@ mod tests {
 
         // Waiting for a person: resume only works from waiting_user.
         repo.claim_next_ready(now()).await.unwrap().unwrap();
-        assert!(!repo.resume_waiting_user(job.id, "{}").await.unwrap());
+        assert!(
+            repo.resume_waiting_user(job.id, "{}")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(
             JobRepo::set_waiting_user_in_tx(
                 &mut *conn(&repo).await,
@@ -675,12 +693,12 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(
-            repo.resume_waiting_user(job.id, r#"{"ok":true}"#)
-                .await
-                .unwrap()
-        );
-        let resumed = repo.get(job.id).await.unwrap().unwrap();
+        let resumed = repo
+            .resume_waiting_user(job.id, r#"{"ok":true}"#)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed, repo.get(job.id).await.unwrap().unwrap());
         assert_eq!(resumed.status, JobStatus::Ready);
         assert_eq!(
             resumed.resume_payload_json.as_deref(),
@@ -694,18 +712,19 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(repo.retry_failed_step(job.id).await.unwrap());
-        assert!(!repo.retry_failed_step(job.id).await.unwrap());
+        let retried = repo.retry_failed_step(job.id).await.unwrap().unwrap();
+        assert_eq!((retried.status, retried.attempt), (JobStatus::Ready, 0));
+        assert!(repo.retry_failed_step(job.id).await.unwrap().is_none());
         repo.claim_next_ready(now()).await.unwrap().unwrap();
         JobRepo::set_failed_in_tx(&mut *conn(&repo).await, job.id, "dead", "[]")
             .await
             .unwrap();
-        assert!(
-            repo.restart_failed_on_latest(job.id, "wf v2", "{\"v\":2}", "start")
-                .await
-                .unwrap()
-        );
-        let restarted = repo.get(job.id).await.unwrap().unwrap();
+        let restarted = repo
+            .restart_failed_on_latest(job.id, "wf v2", "{\"v\":2}", "start")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restarted, repo.get(job.id).await.unwrap().unwrap());
         assert_eq!(restarted.current_node_id, "start");
         assert_eq!(
             (

@@ -342,3 +342,76 @@ async fn package_nodes() {
         .contains("unknown value")
     );
 }
+
+/// The output fields a branch declares (for the editor's variable picker) are exactly
+/// the keys the node puts out on it.
+#[tokio::test]
+async fn entity_branches_declare_their_output() {
+    let h = harness().await;
+    let registry = caviar_nodes::build_default_registry(common::http()).unwrap();
+    let account = h
+        .engine
+        .domain()
+        .finance
+        .create_account(from_value(json!({ "name": "Main" })))
+        .await
+        .unwrap();
+    let check = |key: &str, branch: &str, output: &Value| {
+        let node = registry.get(key).unwrap();
+        let declared = node
+            .branches(&rr_value::RRValue::empty_map())
+            .into_iter()
+            .find(|b| b.key == branch)
+            .unwrap_or_else(|| panic!("{key} has no branch {branch}"))
+            .output;
+        let mut declared: Vec<&str> = declared.iter().map(|f| f.name.as_str()).collect();
+        let mut actual: Vec<&str> = output
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        declared.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(declared, actual, "{key} → {branch}");
+    };
+
+    let (branch, invoice) = step(
+        &h,
+        "finance_create_invoice",
+        json!({ "provider": "Synthetic Co", "amount_cents": 1000 }),
+    )
+    .await;
+    check("finance_create_invoice", &branch, &invoice);
+    let (branch, updated) = step(
+        &h,
+        "finance_update_invoice",
+        json!({ "id": invoice["id"], "description": "Water" }),
+    )
+    .await;
+    check("finance_update_invoice", &branch, &updated);
+
+    let row = json!({ "kind": "expense", "amount_cents": 500, "account_id": account.id, "date": "2026-03-06",
+                      "description": "SYNTHETIC", "external_fingerprint": "fp-1" });
+    let (branch, created) = step(&h, "finance_create_ledger_row", row.clone()).await;
+    assert_eq!(branch, "created");
+    check("finance_create_ledger_row", &branch, &created);
+    let (branch, duplicate) = step(&h, "finance_create_ledger_row", row).await;
+    assert_eq!(branch, "duplicate");
+    check("finance_create_ledger_row", &branch, &duplicate);
+
+    let (branch, pkg) = step(
+        &h,
+        "package_create",
+        json!({ "description": "Lamp", "provider": "Synthetic Post" }),
+    )
+    .await;
+    check("package_create", &branch, &pkg);
+    let (branch, moved) = step(
+        &h,
+        "package_update",
+        json!({ "id": pkg["id"], "status": "in_transit" }),
+    )
+    .await;
+    check("package_update", &branch, &moved);
+}

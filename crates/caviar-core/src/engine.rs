@@ -234,16 +234,12 @@ impl Engine {
         )?)
     }
 
-    /// Queues a prepared job and wakes the worker.
-    pub async fn submit(&self, job: &NewJob) -> Result<Uuid, EngineError> {
-        self.jobs.insert(job).await?;
-        self.sse.send(SseEvent::JobUpdated {
-            job_id: job.id,
-            workflow_id: job.workflow_id,
-            status: JobStatus::Ready,
-        });
-        self.dispatcher.notify_worker();
-        Ok(job.id)
+    /// Queues a prepared job and wakes the worker. Returns the job as queued: read
+    /// before the worker is woken, since a fast job may be archived right after.
+    pub async fn submit(&self, job: &NewJob) -> Result<JobRecord, EngineError> {
+        let job = self.jobs.insert(job).await?;
+        self.announce_ready(&job);
+        Ok(job)
     }
 
     /// Starts a root job (manual or cron) for a workflow that passes validation.
@@ -253,7 +249,7 @@ impl Engine {
         trigger_kind: TriggerKind,
         trigger_source: String,
         input: &RRValue,
-    ) -> Result<Uuid, EngineError> {
+    ) -> Result<JobRecord, EngineError> {
         let job = self.prepare_root(workflow, trigger_kind, trigger_source, input)?;
         self.submit(&job).await
     }
@@ -269,12 +265,12 @@ impl Engine {
         self.prepare_root(&workflow, TriggerKind::Manual, "manual".into(), input)
     }
 
-    /// Runs a workflow now with `input` as `$input`.
+    /// Runs a workflow now with `input` as `$input`. Returns the job as queued.
     pub async fn trigger_manual(
         &self,
         workflow_id: Uuid,
         input: &RRValue,
-    ) -> Result<Uuid, EngineError> {
+    ) -> Result<JobRecord, EngineError> {
         let job = self.prepare_manual(workflow_id, input).await?;
         self.submit(&job).await
     }
@@ -353,10 +349,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Hands a person's response to a job waiting for one.
-    pub async fn resume(&self, job_id: Uuid, payload: &RRValue) -> Result<(), EngineError> {
+    /// Hands a person's response to a job waiting for one. Returns the job as requeued.
+    pub async fn resume(&self, job_id: Uuid, payload: &RRValue) -> Result<JobRecord, EngineError> {
         let payload_json = serde_json::to_string(payload)?;
-        if !self.jobs.resume_waiting_user(job_id, &payload_json).await? {
+        let Some(job) = self.jobs.resume_waiting_user(job_id, &payload_json).await? else {
             return Err(match self.jobs.get(job_id).await? {
                 None => EngineError::JobNotFound(job_id),
                 Some(job) => EngineError::InvalidState(format!(
@@ -364,13 +360,17 @@ impl Engine {
                     job.status
                 )),
             });
-        }
-        self.after_change(job_id, JobStatus::Ready).await;
-        Ok(())
+        };
+        self.announce_ready(&job);
+        Ok(job)
     }
 
-    /// Retries a job from the dead-letter queue.
-    pub async fn retry_failed(&self, job_id: Uuid, mode: RetryMode) -> Result<(), EngineError> {
+    /// Retries a job from the dead-letter queue. Returns the job as requeued.
+    pub async fn retry_failed(
+        &self,
+        job_id: Uuid,
+        mode: RetryMode,
+    ) -> Result<JobRecord, EngineError> {
         let job = self
             .jobs
             .get(job_id)
@@ -382,7 +382,7 @@ impl Engine {
                 job.status
             )));
         }
-        let changed = match mode {
+        let requeued = match mode {
             RetryMode::Step => self.jobs.retry_failed_step(job_id).await?,
             RetryMode::Latest => {
                 let workflow = self.load_workflow(job.workflow_id).await?;
@@ -400,21 +400,20 @@ impl Engine {
                     .await?
             }
         };
-        if !changed {
-            return Err(EngineError::InvalidState("job is no longer failed".into()));
-        }
-        self.after_change(job_id, JobStatus::Ready).await;
-        Ok(())
+        let job =
+            requeued.ok_or_else(|| EngineError::InvalidState("job is no longer failed".into()))?;
+        self.announce_ready(&job);
+        Ok(job)
     }
 
-    async fn after_change(&self, job_id: Uuid, status: JobStatus) {
-        if let Ok(Some(job)) = self.jobs.get(job_id).await {
-            self.sse.send(SseEvent::JobUpdated {
-                job_id,
-                workflow_id: job.workflow_id,
-                status,
-            });
-        }
+    /// Announces a job that was just made ready and wakes the worker. Callers get the
+    /// record from the write itself: once the worker runs, a fast job can leave the queue.
+    fn announce_ready(&self, job: &JobRecord) {
+        self.sse.send(SseEvent::JobUpdated {
+            job_id: job.id,
+            workflow_id: job.workflow_id,
+            status: job.status,
+        });
         self.dispatcher.notify_worker();
     }
 
@@ -975,7 +974,7 @@ impl Engine {
                 .start_job(&record, TriggerKind::Cron, expr, &input)
                 .await
             {
-                Ok(id) => started.push(id),
+                Ok(job) => started.push(job.id),
                 Err(e) => tracing::error!(%workflow_id, error = %e, "cron could not start job"),
             }
         }

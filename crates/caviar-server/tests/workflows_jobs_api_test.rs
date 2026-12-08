@@ -888,3 +888,92 @@ async fn openapi_document_covers_the_api() {
         "web/openapi.json is stale: run `cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json`"
     );
 }
+
+/// With the live worker running, a fast job may finish before the handler answers:
+/// run and resume must still return 202 with the job as queued.
+#[tokio::test]
+async fn run_and_resume_answer_under_the_live_worker() {
+    let (app, auth) = app().await;
+    let handle = app.state.engine.start().await.unwrap();
+    let quick = create_active(
+        &app,
+        &auth,
+        "Quick",
+        vec![
+            node(
+                "transform",
+                json!({ "fields": { "x": 1 } }),
+                json!({ "ok": "end" }),
+            ),
+            node("end", json!({}), json!({})),
+        ],
+    )
+    .await;
+    let approve = create_active(
+        &app,
+        &auth,
+        "Approve",
+        vec![
+            node(
+                "await_validation",
+                json!({ "title": "OK?", "message": "Approve?" }),
+                json!({ "approved": "end", "rejected": "end" }),
+            ),
+            node("end", json!({}), json!({})),
+        ],
+    )
+    .await;
+
+    for _ in 0..25 {
+        let job = call(
+            &app,
+            &auth,
+            Method::POST,
+            &format!("/api/v1/workflows/{quick}/run"),
+            None,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        assert_eq!(job["status"], "ready");
+    }
+    for _ in 0..10 {
+        let job = call(
+            &app,
+            &auth,
+            Method::POST,
+            &format!("/api/v1/workflows/{approve}/run"),
+            None,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let id = job["id"].as_str().unwrap().to_owned();
+        let mut waiting = false;
+        for _ in 0..200 {
+            let res = app
+                .get(&format!("/api/v1/jobs/{id}"), Some(auth.clone()))
+                .await;
+            if res.status == StatusCode::OK && res.json()["job"]["status"] == "waiting_user" {
+                waiting = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(waiting);
+        let resumed = call(
+            &app,
+            &auth,
+            Method::POST,
+            &format!("/api/v1/jobs/{id}/resume"),
+            Some(json!({ "approved": true })),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        assert_eq!(
+            (resumed["id"].as_str(), resumed["status"].as_str()),
+            (Some(id.as_str()), Some("ready"))
+        );
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle.shutdown())
+        .await
+        .expect("graceful shutdown");
+}

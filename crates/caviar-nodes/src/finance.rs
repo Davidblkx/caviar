@@ -78,6 +78,59 @@ macro_rules! node_meta {
     };
 }
 
+// ====================================================================== outputs
+
+/// The fields of an [`InvoiceDto`](caviar_protocol::finance::InvoiceDto) a node outputs,
+/// for the editor's variable picker. Nullable fields are optional.
+fn invoice_output() -> Vec<NodeField> {
+    vec![
+        NodeField::required("id", T::String, "Invoice id"),
+        NodeField::required("provider", T::String, "Who billed it"),
+        NodeField::optional("reference", T::String, "Invoice number or reference"),
+        NodeField::optional("description", T::String, "What it is for"),
+        NodeField::required("amount_cents", T::Int, "Amount in cents"),
+        NodeField::required("paid_cents", T::Int, "Paid so far, in cents"),
+        NodeField::required("currency", T::String, "ISO currency code"),
+        NodeField::required("invoice_date", T::String, "Issue date (YYYY-MM-DD)"),
+        NodeField::required("due_date", T::String, "Due date (YYYY-MM-DD)"),
+        NodeField::optional("paid_at", T::String, "When it was fully paid"),
+        NodeField::required(
+            "status",
+            T::String,
+            "unpaid, partially_paid, paid, overdue or cancelled",
+        ),
+        NodeField::optional("category_id", T::String, "Category"),
+        NodeField::optional("user_id", T::String, "Finance user"),
+        NodeField::required("file_ids", T::Array, "Attached file ids"),
+        NodeField::required("created_at", T::String, "Created at"),
+        NodeField::required("updated_at", T::String, "Last updated at"),
+    ]
+}
+
+/// The fields of a [`LedgerRowDto`](caviar_protocol::finance::LedgerRowDto).
+fn ledger_row_output() -> Vec<NodeField> {
+    vec![
+        NodeField::required("id", T::String, "Ledger row id"),
+        NodeField::required("kind", T::String, "expense or income"),
+        NodeField::required("amount_cents", T::Int, "Amount in cents"),
+        NodeField::required("allocated_cents", T::Int, "Allocated to invoices, in cents"),
+        NodeField::required("currency", T::String, "ISO currency code"),
+        NodeField::required("date", T::String, "Date (YYYY-MM-DD)"),
+        NodeField::required("description", T::String, "Description"),
+        NodeField::optional("merchant", T::String, "Merchant"),
+        NodeField::optional("notes", T::String, "Notes"),
+        NodeField::required("account_id", T::String, "Account"),
+        NodeField::optional("credit_card_id", T::String, "Credit card"),
+        NodeField::optional("category_id", T::String, "Category"),
+        NodeField::optional("user_id", T::String, "Finance user"),
+        NodeField::optional("external_fingerprint", T::String, "Import fingerprint"),
+        NodeField::required("excluded_from_budget", T::Bool, "Left out of budgets"),
+        NodeField::required("linked_invoice_ids", T::Array, "Invoices it pays"),
+        NodeField::required("created_at", T::String, "Created at"),
+        NodeField::required("updated_at", T::String, "Last updated at"),
+    ]
+}
+
 // ======================================================================= invoices
 
 /// Records an invoice.
@@ -111,7 +164,7 @@ impl Node for CreateInvoice {
         ]
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
-        vec![NodeBranch::new("ok", "Created", "The created invoice")]
+        vec![NodeBranch::new("ok", "Created", "The created invoice").with_output(invoice_output())]
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
         let mutation = try_node!(mutation(ctx, &input));
@@ -174,7 +227,7 @@ impl Node for UpdateInvoice {
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
         vec![
-            NodeBranch::new("ok", "Updated", "The updated invoice"),
+            NodeBranch::new("ok", "Updated", "The updated invoice").with_output(invoice_output()),
             NodeBranch::new("not_found", "Not found", "No invoice with this id")
                 .with_output(vec![NodeField::required("id", T::String, "The id")]),
         ]
@@ -498,8 +551,10 @@ impl Node for CreateLedgerRow {
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
         vec![
-            NodeBranch::new("created", "Created", "The new ledger row"),
-            NodeBranch::new("duplicate", "Duplicate", "The row imported before"),
+            NodeBranch::new("created", "Created", "The new ledger row")
+                .with_output(ledger_row_output()),
+            NodeBranch::new("duplicate", "Duplicate", "The row imported before")
+                .with_output(ledger_row_output()),
         ]
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {

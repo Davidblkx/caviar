@@ -251,12 +251,9 @@ async fn resume_job(
     };
     let payload: RRValue = serde_json::from_value(payload)
         .map_err(|e| ApiError::unprocessable("invalid_input", e.to_string()))?;
-    state.engine.resume(job.id, &payload).await?;
+    let job = state.engine.resume(job.id, &payload).await?;
     tracing::info!(job_id = %job.id, "job resumed");
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(job_summary(&live_job(&state, job.id).await?)),
-    ))
+    Ok((StatusCode::ACCEPTED, Json(job_summary(&job))))
 }
 
 /// Retries a failed job: `step` re-runs the failed node on the original snapshot,
@@ -276,12 +273,9 @@ async fn retry_job(
     ApiJson(req): ApiJson<RetryJobRequest>,
 ) -> Result<(StatusCode, Json<JobSummaryDto>), ApiError> {
     let id = parse_id(&id)?;
-    state.engine.retry_failed(id, req.mode).await?;
+    let job = state.engine.retry_failed(id, req.mode).await?;
     tracing::info!(job_id = %id, mode = %req.mode, "job retried");
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(job_summary(&live_job(&state, id).await?)),
-    ))
+    Ok((StatusCode::ACCEPTED, Json(job_summary(&job))))
 }
 
 /// Cancels a job in any state; it is archived as `cancelled` and its workspace deleted.

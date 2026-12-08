@@ -294,7 +294,7 @@ async fn run_workflow(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("multipart/form-data"));
 
-    let job_id = if is_multipart {
+    let job = if is_multipart {
         let mut multipart = Multipart::from_request(request, &state)
             .await
             .map_err(|e| ApiError::new(e.status(), "invalid_upload", e.body_text()))?;
@@ -333,13 +333,7 @@ async fn run_workflow(
         state.engine.trigger_manual(workflow_id, &input).await?
     };
 
-    let job = state
-        .engine
-        .jobs()
-        .get(job_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Job not found"))?;
-    tracing::info!(%job_id, %workflow_id, "workflow run requested");
+    tracing::info!(job_id = %job.id, %workflow_id, "workflow run requested");
     Ok((StatusCode::ACCEPTED, Json(job_summary(&job))))
 }
 

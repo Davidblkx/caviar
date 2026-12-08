@@ -24,6 +24,26 @@ fn mutation(ctx: &NodeContext, input: &RRValue) -> Result<MutationCtx, String> {
     ))
 }
 
+/// The fields of a [`PackageDto`](caviar_protocol::packages::PackageDto) a node outputs,
+/// for the editor's variable picker. Nullable fields are optional.
+fn package_output() -> Vec<NodeField> {
+    vec![
+        NodeField::required("id", T::String, "Package id"),
+        NodeField::required("description", T::String, "What it is"),
+        NodeField::required("provider", T::String, "Carrier or shop"),
+        NodeField::optional("tracking_id", T::String, "Tracking number"),
+        NodeField::optional("url", T::String, "Tracking page"),
+        NodeField::required("status", T::String, "Package status"),
+        NodeField::optional("invoice_id", T::String, "Linked invoice"),
+        NodeField::optional("user_id", T::String, "Finance user"),
+        NodeField::optional("expected_delivery", T::String, "Expected date (YYYY-MM-DD)"),
+        NodeField::optional("delivered_at", T::String, "When it was delivered"),
+        NodeField::optional("notes", T::String, "Notes"),
+        NodeField::required("created_at", T::String, "Created at"),
+        NodeField::required("updated_at", T::String, "Last updated at"),
+    ]
+}
+
 /// Records a package to track.
 pub struct PackageCreate;
 
@@ -61,7 +81,7 @@ impl Node for PackageCreate {
         ]
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
-        vec![NodeBranch::new("ok", "Created", "The created package")]
+        vec![NodeBranch::new("ok", "Created", "The created package").with_output(package_output())]
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
         let mutation = try_node!(mutation(ctx, &input));
@@ -116,7 +136,7 @@ impl Node for PackageUpdate {
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
         vec![
-            NodeBranch::new("ok", "Updated", "The updated package"),
+            NodeBranch::new("ok", "Updated", "The updated package").with_output(package_output()),
             NodeBranch::new("not_found", "Not found", "No package with this id")
                 .with_output(vec![NodeField::required("id", T::String, "The id")]),
         ]

@@ -303,7 +303,8 @@ impl Harness {
             .engine
             .trigger_manual(workflow_id, &input)
             .await
-            .unwrap();
+            .unwrap()
+            .id;
         self.engine.run_until_idle().await.unwrap();
         job
     }
@@ -877,7 +878,12 @@ async fn crash_recovery_requeues_running_job() {
     assert_eq!(json(&hist.output_json), rr_value!({ ok: true }));
 
     // The live worker also picks up new work as soon as it is notified.
-    let job = h.engine.trigger_manual(wf, &rr_value!({})).await.unwrap();
+    let job = h
+        .engine
+        .trigger_manual(wf, &rr_value!({}))
+        .await
+        .unwrap()
+        .id;
     let mut done = false;
     for _ in 0..200 {
         if h.jobs.get_history(job).await.unwrap().is_some() {
