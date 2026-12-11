@@ -23,17 +23,17 @@ To avoid migration numbering conflicts across parallel work, migrations are pre-
 
 ## Task Execution Order & Dependencies
 
-| # | Task File | Depends On | Area |
+| # | Task File | Depends On | Area | Done |
 |---|---|---|---|
-| 01 | [01-bugfixes-cents-and-action-overflow.md](./01-bugfixes-cents-and-action-overflow.md) | — | Bugfixes (`to_cents`, Action Needed overflow) |
-| 02 | [02-llm-json-fallback-and-failed-output.md](./02-llm-json-fallback-and-failed-output.md) | — | LLM JSON extraction fallback & failed step output UI |
-| 03 | [03-invoice-undefined-status.md](./03-invoice-undefined-status.md) | — | Finance invoice status lifecycle (`undefined` / `Not Paid`) |
-| 04 | [04-complex-types-backend-and-api.md](./04-complex-types-backend-and-api.md) | — | Global Complex Types storage, JSON Schema compiler & REST API |
-| 05 | [05-complex-types-ui-and-studio-integration.md](./05-complex-types-ui-and-studio-integration.md) | 04 | Types CRUD UI, typed Manual Run form, Transform/AwaitInput & Variable Picker hints |
-| 06 | [06-gemini-node.md](./06-gemini-node.md) | 02, 04 | Gemini REST API node with Structured Output & Settings config |
-| 07 | [07-expression-array-helpers.md](./07-expression-array-helpers.md) | — | Inline array helper functions in expression engine |
-| 08 | [08-foreach-subjobs-engine-and-node.md](./08-foreach-subjobs-engine-and-node.md) | — | Durable parent/child sub-jobs engine & `for_each` node |
-| 09 | [09-foreach-studio-and-jobs-ui.md](./09-foreach-studio-and-jobs-ui.md) | 08 | Studio workflow picker for `for_each` & parent/child Jobs UI |
+| 01 | [01-bugfixes-cents-and-action-overflow.md](./01-bugfixes-cents-and-action-overflow.md) | — | Bugfixes (`to_cents`, Action Needed overflow) | |
+| 02 | [02-llm-json-fallback-and-failed-output.md](./02-llm-json-fallback-and-failed-output.md) | — | LLM JSON extraction fallback & failed step output UI | |
+| 03 | [03-invoice-undefined-status.md](./03-invoice-undefined-status.md) | — | Finance invoice status lifecycle (`undefined` / `Not Paid`) | |
+| 04 | [04-complex-types-backend-and-api.md](./04-complex-types-backend-and-api.md) | — | Global Complex Types storage, JSON Schema compiler & REST API | |
+| 05 | [05-complex-types-ui-and-studio-integration.md](./05-complex-types-ui-and-studio-integration.md) | 04 | Types CRUD UI, typed Manual Run form, Transform/AwaitInput & Variable Picker hints | |
+| 06 | [06-gemini-node.md](./06-gemini-node.md) | 02, 04 | Gemini REST API node with Structured Output & Settings config | |
+| 07 | [07-expression-array-helpers.md](./07-expression-array-helpers.md) | — | Inline array helper functions in expression engine | |
+| 08 | [08-foreach-subjobs-engine-and-node.md](./08-foreach-subjobs-engine-and-node.md) | — | Durable parent/child sub-jobs engine & `for_each` node | |
+| 09 | [09-foreach-studio-and-jobs-ui.md](./09-foreach-studio-and-jobs-ui.md) | 08 | Studio workflow picker for `for_each` & parent/child Jobs UI | |
 
 ## Standard Verification Checklist (Every Task)
 
