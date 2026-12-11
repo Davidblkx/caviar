@@ -277,3 +277,75 @@ pub fn emit_events_field() -> caviar_core::node::NodeField {
 pub async fn default_currency(ctx: &NodeContext) -> String {
     ctx.config.default_currency().await
 }
+
+/// Text inside a Markdown code fence (```json … ```), or the trimmed text.
+pub fn strip_code_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let body = match rest.find('\n') {
+        Some(i) => &rest[i + 1..],
+        None => rest,
+    };
+    body.trim_end().strip_suffix("```").unwrap_or(body).trim()
+}
+
+/// Parses JSON from an LLM reply. Weaker models wrap it in Markdown fences or prose,
+/// so after the fenced/trimmed text this tries the span from the first `{` to the last
+/// `}`, then from the first `[` to the last `]`. Returns the error of the first attempt.
+pub fn extract_json_value(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
+    let first_error = match serde_json::from_str(strip_code_fence(raw)) {
+        Ok(value) => return Ok(value),
+        Err(e) => e,
+    };
+    for (open, close) in [('{', '}'), ('[', ']')] {
+        if let (Some(start), Some(end)) = (raw.find(open), raw.rfind(close))
+            && start < end
+            && let Ok(value) = serde_json::from_str(&raw[start..=end])
+        {
+            return Ok(value);
+        }
+    }
+    Err(first_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn code_fences() {
+        assert_eq!(strip_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
+        assert_eq!(strip_code_fence("  {\"a\":1} "), "{\"a\":1}");
+        assert_eq!(strip_code_fence("```\n[1]\n```\n"), "[1]");
+    }
+
+    #[test]
+    fn json_is_extracted_from_llm_replies() {
+        let ok = [
+            ("{\"a\": 1}", json!({ "a": 1 })),
+            ("```json\n{\"a\": 1}\n```", json!({ "a": 1 })),
+            (
+                "Here is the result:\n{\"a\": 1}\nHope this helps!",
+                json!({ "a": 1 }),
+            ),
+            (
+                "Sure!\n```json\n{\"a\": 1}\n```\nLet me know.",
+                json!({ "a": 1 }),
+            ),
+            ("Items: [1, 2, 3] done.", json!([1, 2, 3])),
+            (
+                "Nested: {\"a\": {\"b\": [1]}} ok",
+                json!({ "a": { "b": [1] } }),
+            ),
+        ];
+        for (raw, expected) in ok {
+            assert_eq!(extract_json_value(raw).unwrap(), expected, "{raw:?}");
+        }
+        for bad in ["Sorry, I cannot help with that.", "} nope {", "{\"a\": 1"] {
+            assert!(extract_json_value(bad).is_err(), "{bad:?}");
+        }
+    }
+}

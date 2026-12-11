@@ -87,6 +87,8 @@ export interface TraceEntry {
   outcome: "next" | "complete" | "wait_user" | "wait_until" | "retry" | "fail";
   branch?: string | null;
   error?: string | null;
+  /** Partial output of a `retry`/`fail` attempt (e.g. an unparseable LLM reply). */
+  output?: unknown;
 }
 
 /** `job.results`: the latest output of each node that ran, by node id. */

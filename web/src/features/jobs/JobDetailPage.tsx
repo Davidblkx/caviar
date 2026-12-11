@@ -4,6 +4,7 @@ import { Archive, ArrowLeft, Ban, Bell, RefreshCw, RotateCcw } from "lucide-reac
 import { ApiError } from "../../api/client.ts";
 import { useHistoryEntry, useJob, useNodeCatalog } from "../../api/queries.ts";
 import { asResults, asTrace, type NodeResults, type TraceEntry, type WorkflowDefinition } from "../../api/types.ts";
+import { FailedOutputText } from "../../components/FailedOutput.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
 import { Button, EmptyState, ErrorBanner, JsonView, Spinner, Tabs } from "../../components/ui.tsx";
 import { durationBetween, formatDateTime, formatDuration, humanize, shortId } from "../../lib/format.ts";
@@ -219,6 +220,8 @@ function StepPanel({ view, selected, onSelect }: { view: JobView; selected: stri
   const node = selected ? view.snapshot?.nodes?.[selected] : undefined;
   const steps = view.trace.filter((s) => s.node_id === selected);
   const result = selected ? view.results[selected] : undefined;
+  // Without a stored result, fall back to the latest failed attempt's partial output.
+  const failed = result ? undefined : steps.findLast((s) => s.output !== undefined && s.output !== null);
   return (
     <div className="flex flex-col gap-4">
       <section>
@@ -265,13 +268,37 @@ function StepPanel({ view, selected, onSelect }: { view: JobView; selected: stri
                     <span className="text-muted">{formatDateTime(s.started_at)}</span>
                   </div>
                   {s.error && <p className="mt-1 break-words text-accent-red">{s.error}</p>}
+                  {s.output !== undefined && s.output !== null && (
+                    <details className="mt-1.5" open={s === failed}>
+                      <summary className="cursor-pointer text-[11px] text-muted select-none hover:text-bright">Failed output</summary>
+                      <div className="mt-1 flex flex-col gap-1.5">
+                        <FailedOutputText output={s.output} />
+                        <JsonView value={s.output} className="max-h-60" />
+                      </div>
+                    </details>
+                  )}
                 </li>
               ))}
             </ul>
           )}
           <div>
-            <h4 className="mb-1 text-[11px] text-muted">Output{result ? <> · branch <code className="font-mono">{result.branch}</code></> : null}</h4>
-            {result ? <JsonView value={result.value} className="max-h-72" /> : <p className="text-xs text-muted">No output recorded.</p>}
+            <h4 className="mb-1 text-[11px] text-muted">
+              {failed ? (
+                <span className="text-accent-red">Output (failed attempt {failed.attempt})</span>
+              ) : (
+                <>Output{result ? <> · branch <code className="font-mono">{result.branch}</code></> : null}</>
+              )}
+            </h4>
+            {result ? (
+              <JsonView value={result.value} className="max-h-72" />
+            ) : failed ? (
+              <div className="flex flex-col gap-1.5">
+                <FailedOutputText output={failed.output} />
+                <JsonView value={failed.output} className="max-h-72" />
+              </div>
+            ) : (
+              <p className="text-xs text-muted">No output recorded.</p>
+            )}
           </div>
           {node && (
             <div>

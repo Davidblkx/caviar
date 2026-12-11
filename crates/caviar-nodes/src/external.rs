@@ -12,8 +12,8 @@ use reqwest::{Method, StatusCode};
 use rr_value::RRValue;
 
 use crate::util::{
-    from_json, map, opt, opt_bool, opt_i64, opt_nonempty, req_str, status_outcome, transport_error,
-    try_node,
+    extract_json_value, from_json, map, opt, opt_bool, opt_i64, opt_nonempty, req_str,
+    status_outcome, transport_error, try_node,
 };
 
 fn to_json(value: &RRValue) -> serde_json::Value {
@@ -23,19 +23,6 @@ fn to_json(value: &RRValue) -> serde_json::Value {
 // ======================================================================= openrouter
 
 const OPENROUTER_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// Text inside a Markdown code fence (```json … ```), or the trimmed text.
-fn strip_code_fence(text: &str) -> &str {
-    let trimmed = text.trim();
-    let Some(rest) = trimmed.strip_prefix("```") else {
-        return trimmed;
-    };
-    let body = match rest.find('\n') {
-        Some(i) => &rest[i + 1..],
-        None => rest,
-    };
-    body.trim_end().strip_suffix("```").unwrap_or(body).trim()
-}
 
 /// Truncates to `max` characters (not bytes).
 fn truncate_chars(text: &str, max: usize) -> &str {
@@ -192,19 +179,23 @@ impl Node for OpenRouter {
                 RRValue::from(json["model"].as_str().unwrap_or(&model)),
             ),
         ]);
-        if let Some(m) = out.as_map_mut() {
-            if json["usage"].is_object() {
-                m.insert("usage".into(), from_json(json["usage"].clone()));
-            }
-            if expect_json {
-                match serde_json::from_str::<serde_json::Value>(strip_code_fence(reply)) {
-                    Ok(parsed) => {
+        if let Some(m) = out.as_map_mut()
+            && json["usage"].is_object()
+        {
+            m.insert("usage".into(), from_json(json["usage"].clone()));
+        }
+        if expect_json {
+            match extract_json_value(reply) {
+                Ok(parsed) => {
+                    if let Some(m) = out.as_map_mut() {
                         m.insert("parsed".into(), from_json(parsed));
                     }
-                    // Models are not deterministic: asking again usually helps.
-                    Err(e) => {
-                        return NodeOutcome::retry(format!("the reply is not valid JSON: {e}"));
-                    }
+                }
+                // Models are not deterministic: asking again usually helps. The raw reply
+                // is kept in the trace so a final failure can be inspected.
+                Err(e) => {
+                    return NodeOutcome::retry(format!("the reply is not valid JSON: {e}"))
+                        .with_output(out);
                 }
             }
         }
@@ -322,10 +313,7 @@ impl Node for Telegram {
             let after = json["parameters"]["retry_after"]
                 .as_u64()
                 .map(Duration::from_secs);
-            return NodeOutcome::Retry {
-                reason: format!("Telegram rate limit: {detail}"),
-                after,
-            };
+            return NodeOutcome::retry_after(format!("Telegram rate limit: {detail}"), after);
         }
         if !status.is_success() || json["ok"] != true {
             return status_outcome("Telegram", status, detail);
@@ -494,10 +482,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fences_and_truncation() {
-        assert_eq!(strip_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
-        assert_eq!(strip_code_fence("  {\"a\":1} "), "{\"a\":1}");
-        assert_eq!(strip_code_fence("```\n[1]\n```\n"), "[1]");
+    fn truncation() {
         assert_eq!(truncate_chars("héllo", 2), "hé");
         assert_eq!(truncate_chars("hi", 10), "hi");
     }

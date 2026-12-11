@@ -1,6 +1,6 @@
 # OpenRouter LLM (`openrouter`)
 
-Calls any chat-completion model via OpenRouter (or any OpenAI-compatible API). When `expect_json: true`, automatically strips Markdown code fences (` ```json ... ``` `) and parses the reply into `parsed` so downstream nodes can reference structured fields directly.
+Calls any chat-completion model via OpenRouter (or any OpenAI-compatible API). When `expect_json: true`, automatically strips Markdown code fences (` ```json ... ``` `) and parses the reply into `parsed` so downstream nodes can reference structured fields directly. If the model wraps the JSON in prose (`Here is the result: {...} Hope this helps!`), the span from the first `{` to the last `}` (or `[` to `]`) is parsed instead.
 
 Configure your API key, base URL, and default model in **Settings → OpenRouter** (`nodes.openrouter.api_key`, `nodes.openrouter.base_url`, `nodes.openrouter.default_model`).
 
@@ -68,5 +68,5 @@ Wire `ok` → `telegram` with `text: "{{$text}}"`.
 ## Tips & Gotchas
 
 - **Discovering `parsed` fields in Studio**: Because `parsed` is dynamic JSON, set a **breakpoint** on your `openrouter` node and run **Debug**—then click any key in the **Output** tree to copy `{{triage.parsed.category}}`, or open the `+ Var` picker on downstream nodes to see all observed fields marked `live`.
-- **Retries**: Uses `default_network` retry policy (3 retries: 30s, 60s, 120s). Invalid JSON under `expect_json: true` and 429/5xx responses are automatically retried.
+- **Retries**: Uses `default_network` retry policy (3 retries: 30s, 60s, 120s). Invalid JSON under `expect_json: true` and 429/5xx responses are automatically retried. When a reply cannot be parsed, the attempt's raw output (`text`, `model`, `usage`) is kept in the job trace: open the node in **Job Detail** ("Failed output") or in the Studio debug panel's **Output** tab to see what the model actually answered.
 - **Timeout**: Each call has a 180-second timeout.

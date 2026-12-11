@@ -68,6 +68,9 @@ pub struct NodeTraceEntry {
     pub outcome: String,
     pub branch: Option<String>,
     pub error: Option<String>,
+    /// Partial output of a failed or retried attempt (absent in older traces).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<RRValue>,
 }
 
 fn outcome_kind(outcome: &NodeOutcome) -> &'static str {
@@ -866,6 +869,12 @@ impl Engine {
                 }
                 _ => None,
             },
+            output: match &outcome {
+                NodeOutcome::Retry { output, .. } | NodeOutcome::Fail { output, .. } => {
+                    output.clone()
+                }
+                _ => None,
+            },
         });
         self.sse.send(SseEvent::JobStep {
             job_id: job.id,
@@ -1017,7 +1026,7 @@ impl Engine {
                 self.sse_status(&job, JobStatus::WaitingTime);
                 Ok(())
             }
-            NodeOutcome::Retry { reason, after } => {
+            NodeOutcome::Retry { reason, after, .. } => {
                 let policy = step
                     .retry_override
                     .clone()
@@ -1059,7 +1068,7 @@ impl Engine {
                         .await
                 }
             }
-            NodeOutcome::Fail { reason, events } => {
+            NodeOutcome::Fail { reason, events, .. } => {
                 self.fail_step(&job, step, results, &trace, &reason, &events, debug_state)
                     .await
             }
@@ -1732,4 +1741,27 @@ fn origin(job: &JobRecord) -> EventOrigin {
         &job.ancestor_workflow_ids,
         job.workflow_id,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_entries_without_output_still_load() {
+        let old = r#"{"node_id":"a","node_key":"llm","attempt":0,
+            "started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:00:01Z",
+            "duration_ms":1000,"outcome":"retry","branch":null,"error":"bad JSON"}"#;
+        let mut entry: NodeTraceEntry = serde_json::from_str(old).unwrap();
+        assert_eq!(entry.output, None);
+        assert!(!serde_json::to_string(&entry).unwrap().contains("output"));
+
+        entry.output = Some(RRValue::from("raw reply"));
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["output"], "raw reply");
+        assert_eq!(
+            serde_json::from_value::<NodeTraceEntry>(json).unwrap(),
+            entry
+        );
+    }
 }

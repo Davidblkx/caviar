@@ -249,12 +249,16 @@ pub enum NodeOutcome {
     Retry {
         reason: String,
         after: Option<Duration>,
+        /// Partial output of the attempt (e.g. an unparseable LLM reply), kept in the trace.
+        output: Option<RRValue>,
     },
     /// Permanent failure: follows `on_error` if wired, otherwise the job fails.
     Fail {
         reason: String,
         /// Dispatched with the failure (e.g. `system.proton.auth_error`).
         events: Vec<EmittedEvent>,
+        /// Partial output of the attempt, kept in the trace for inspection.
+        output: Option<RRValue>,
     },
 }
 
@@ -271,6 +275,7 @@ impl NodeOutcome {
         Self::Fail {
             reason: reason.into(),
             events: Vec::new(),
+            output: None,
         }
     }
 
@@ -279,6 +284,7 @@ impl NodeOutcome {
         Self::Fail {
             reason: reason.into(),
             events,
+            output: None,
         }
     }
 
@@ -286,7 +292,27 @@ impl NodeOutcome {
         Self::Retry {
             reason: reason.into(),
             after: None,
+            output: None,
         }
+    }
+
+    /// Transient failure retried after `after` instead of the policy's backoff.
+    pub fn retry_after(reason: impl Into<String>, after: Option<Duration>) -> Self {
+        Self::Retry {
+            reason: reason.into(),
+            after,
+            output: None,
+        }
+    }
+
+    /// Attaches the attempt's partial output to a `Retry` or `Fail` outcome so it is
+    /// recorded in the trace. Other outcomes are returned unchanged.
+    #[must_use]
+    pub fn with_output(mut self, value: RRValue) -> Self {
+        if let Self::Retry { output, .. } | Self::Fail { output, .. } = &mut self {
+            *output = Some(value);
+        }
+        self
     }
 }
 

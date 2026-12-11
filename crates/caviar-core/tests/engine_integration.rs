@@ -116,10 +116,7 @@ fn registry() -> NodeRegistry {
         if ok_on == Some(i64::from(ctx.attempt)) {
             NodeOutcome::next("ok", rr_value!({ attempt: i64::from(ctx.attempt) }))
         } else {
-            NodeOutcome::Retry {
-                reason: "upstream timeout".into(),
-                after: Some(Duration::ZERO),
-            }
+            NodeOutcome::retry_after("upstream timeout", Some(Duration::ZERO))
         }
     }))
     .unwrap();

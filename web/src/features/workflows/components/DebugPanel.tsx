@@ -26,6 +26,7 @@ import {
   type WorkflowDefinition,
 } from "../../../api/types.ts";
 import { Button, ErrorBanner, Field, JsonView, Spinner, inputClass, textareaClass } from "../../../components/ui.tsx";
+import { FailedOutputText, latestFailedOutputs } from "../../../components/FailedOutput.tsx";
 import FileDropZone from "../../../components/FileDropZone.tsx";
 import StatusBadge from "../../../components/StatusBadge.tsx";
 import { useToast } from "../../../components/Toast.tsx";
@@ -74,24 +75,31 @@ export default function DebugPanel({
     return definition.nodes?.[debugJob.paused_node_id]?.branches?.[debugJob.paused_branch] ?? null;
   }, [debugJob.paused_node_id, debugJob.paused_branch, definition]);
 
+  // Nodes with no stored result whose failed/retried attempt recorded partial output.
+  const failedOutputs = useMemo(() => {
+    const all = latestFailedOutputs(trace);
+    return Object.fromEntries(Object.entries(all).filter(([id]) => !results[id]));
+  }, [trace, results]);
+  const inspectable = (id: string | null | undefined): id is string => !!id && (!!results[id] || !!failedOutputs[id]);
+
   // Ordered list of executed node IDs (most recent execution order, deduplicated).
   const executedNodeIds = useMemo(() => {
     const ids: string[] = [];
     for (const entry of trace) {
-      if (results[entry.node_id] && !ids.includes(entry.node_id)) ids.push(entry.node_id);
+      if ((results[entry.node_id] || failedOutputs[entry.node_id]) && !ids.includes(entry.node_id)) ids.push(entry.node_id);
     }
     for (const id of Object.keys(results)) {
       if (!ids.includes(id)) ids.push(id);
     }
     return ids;
-  }, [trace, results]);
+  }, [trace, results, failedOutputs]);
 
   const activeInspectId =
-    (manualInspect && manualInspect.stamp === debugJob.updated_at && results[manualInspect.nodeId]
+    (manualInspect && manualInspect.stamp === debugJob.updated_at && inspectable(manualInspect.nodeId)
       ? manualInspect.nodeId
       : null) ??
-    (selectedNodeId && results[selectedNodeId] ? selectedNodeId : null) ??
-    (debugJob.paused_node_id && results[debugJob.paused_node_id] ? debugJob.paused_node_id : null) ??
+    (inspectable(selectedNodeId) ? selectedNodeId : null) ??
+    (inspectable(debugJob.paused_node_id) ? debugJob.paused_node_id : null) ??
     executedNodeIds[executedNodeIds.length - 1] ??
     null;
 
@@ -385,12 +393,24 @@ export default function DebugPanel({
                           >
                             {isPausedHere && <span className="size-1.5 rounded-full bg-accent-amber" />}
                             {id}
-                            <span className="text-[10px] opacity-70">({results[id]?.branch})</span>
+                            {results[id] ? (
+                              <span className="text-[10px] opacity-70">({results[id].branch})</span>
+                            ) : (
+                              <span
+                                className={`rounded px-1 text-[10px] ${
+                                  failedOutputs[id]?.outcome === "retry"
+                                    ? "bg-accent-amber/20 text-accent-amber"
+                                    : "bg-accent-red/20 text-accent-red"
+                                }`}
+                              >
+                                {failedOutputs[id]?.outcome === "retry" ? "retrying" : "failed"}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
 
-                      {activeInspectId && (
+                      {activeInspectId && results[activeInspectId] && (
                         <div className="ml-auto flex items-center gap-2 text-[11px] text-muted">
                           <span>Click any field to copy template:</span>
                           <button
@@ -410,6 +430,16 @@ export default function DebugPanel({
                         value={results[activeInspectId].value}
                         rootRef={relativePrefix ? "$" : activeInspectId}
                       />
+                    )}
+                    {activeInspectId && !results[activeInspectId] && failedOutputs[activeInspectId] && (
+                      <div className="flex flex-col gap-1.5">
+                        <p className="text-[11px] text-accent-red">
+                          Output of failed attempt {failedOutputs[activeInspectId].attempt}
+                          {failedOutputs[activeInspectId].error ? `: ${failedOutputs[activeInspectId].error}` : ""}
+                        </p>
+                        <FailedOutputText output={failedOutputs[activeInspectId].output} />
+                        <JsonTreeViewer value={failedOutputs[activeInspectId].output} rootRef={activeInspectId} />
+                      </div>
                     )}
                   </>
                 )}

@@ -601,6 +601,13 @@ async fn openrouter_parses_json_and_classifies_errors() {
         })))
         .mount(&api)
         .await;
+    completion("chatty/model")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "chatty/model",
+            "choices": [{ "message": { "role": "assistant", "content": "Sorry, I cannot find an invoice here." } }]
+        })))
+        .mount(&api)
+        .await;
     completion("busy/model")
         .respond_with(ResponseTemplate::new(429))
         .mount(&api)
@@ -643,6 +650,41 @@ async fn openrouter_parses_json_and_classifies_errors() {
             "{model}"
         );
     }
+    // An unparseable reply is retried, and the raw reply stays inspectable in the trace.
+    let job = h
+        .run(wf, json!({ "prompt": "x", "model": "chatty/model" }))
+        .await;
+    let live = h.live(job).await;
+    assert_eq!(live.status, JobStatus::WaitingRetry);
+    assert!(
+        live.last_error
+            .unwrap_or_default()
+            .contains("not valid JSON")
+    );
+    assert!(
+        !live.results_json.contains("\"step\""),
+        "{}",
+        live.results_json
+    );
+    let trace: Vec<Value> = serde_json::from_str(&live.trace_json).unwrap();
+    let attempt = trace.last().unwrap();
+    assert_eq!(attempt["outcome"], "retry");
+    assert_eq!(
+        attempt["output"],
+        json!({ "text": "Sorry, I cannot find an invoice here.", "model": "chatty/model" })
+    );
+    // Successful attempts keep the trace lean.
+    let ok_trace: Vec<Value> = serde_json::from_str(
+        &h.history(
+            h.run(wf, json!({ "prompt": "Total 12.50 EUR", "model": "" }))
+                .await,
+        )
+        .await
+        .trace_json,
+    )
+    .unwrap();
+    assert!(ok_trace.iter().all(|t| t.get("output").is_none()));
+
     let job = h
         .run(wf, json!({ "prompt": "x", "model": "denied/model" }))
         .await;
