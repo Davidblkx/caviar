@@ -67,7 +67,7 @@ export function Card({
           {actions && <div className="flex items-center gap-2">{actions}</div>}
         </header>
       )}
-      <div className={`min-h-0 flex-1 ${bodyClassName}`}>{children}</div>
+      <div className={`min-h-0 min-w-0 flex-1 ${bodyClassName}`}>{children}</div>
     </section>
   );
 }
@@ -88,7 +88,7 @@ export function ErrorBanner({ error, onRetry }: { error: unknown; onRetry?: () =
       className="flex items-start gap-2 rounded border border-accent-red/40 bg-accent-red/10 p-3 text-sm text-accent-red"
     >
       <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1 break-words">{errorMessage(error)}</span>
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{errorMessage(error)}</span>
       {onRetry && (
         <button type="button" onClick={onRetry} className="underline hover:no-underline">
           Retry

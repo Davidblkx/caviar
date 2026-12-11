@@ -615,7 +615,7 @@ function InlineDebugPrompt({
     <div className="mb-3 flex flex-col gap-2.5 rounded border border-accent-amber/50 bg-accent-amber/10 p-3 text-[12px]">
       <div>
         <p className="font-semibold text-bright">{prompt.title}</p>
-        {prompt.message && <p className="mt-0.5 whitespace-pre-wrap text-primary">{prompt.message}</p>}
+        {prompt.message && <p className="mt-0.5 max-h-60 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-primary">{prompt.message}</p>}
       </div>
 
       {prompt.links && prompt.links.length > 0 && (
@@ -629,9 +629,9 @@ function InlineDebugPrompt({
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded border border-accent-blue/50 bg-accent-blue/10 px-2 py-0.5 text-[11px] text-accent-blue hover:bg-accent-blue/20"
+                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded border border-accent-blue/50 bg-accent-blue/10 px-2 py-0.5 text-[11px] text-accent-blue hover:bg-accent-blue/20"
               >
-                <ExternalLink className="size-3" aria-hidden /> {l.label}
+                <ExternalLink className="size-3 shrink-0" aria-hidden /> <span className="truncate">{l.label}</span>
               </a>
             );
           })}

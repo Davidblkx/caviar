@@ -68,8 +68,8 @@ export default function ActionCard({ job, now }: { job: JobSummary; now: number 
         </span>
       }
     >
-      <div className="flex flex-col gap-3">
-        <p className="text-xs text-muted">
+      <div className="flex min-w-0 flex-col gap-3">
+        <p className="text-xs [overflow-wrap:anywhere] text-muted">
           <span className="text-primary">{job.workflow_name}</span> · node{" "}
           <code className="font-mono">{job.current_node_id}</code>
         </p>
@@ -79,18 +79,18 @@ export default function ActionCard({ job, now }: { job: JobSummary; now: number 
           <Spinner />
         ) : (
           <>
-            {prompt.message && <p className="text-[13px] whitespace-pre-wrap text-bright">{prompt.message}</p>}
+            {prompt.message && <p className="max-h-96 overflow-y-auto text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere] text-bright">{prompt.message}</p>}
             {prompt.links && prompt.links.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className="flex min-w-0 flex-wrap gap-2">
                 {prompt.links.map((l) => (
                   <a
                     key={l.url}
                     href={l.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex h-8 items-center gap-1.5 rounded border border-accent-blue/50 bg-accent-blue/10 px-3 text-[13px] text-accent-blue hover:bg-accent-blue/20"
+                    className="inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded border border-accent-blue/50 bg-accent-blue/10 px-3 text-[13px] text-accent-blue hover:bg-accent-blue/20"
                   >
-                    <ExternalLink className="size-3.5" aria-hidden /> {l.label}
+                    <ExternalLink className="size-3.5 shrink-0" aria-hidden /> <span className="truncate">{l.label}</span>
                   </a>
                 ))}
               </div>
@@ -124,7 +124,7 @@ export default function ActionCard({ job, now }: { job: JobSummary; now: number 
 function DetailsViewer({ details }: { details: unknown }) {
   const [open, setOpen] = useState(false);
   return (
-    <div>
+    <div className="min-w-0">
       <button type="button" onClick={() => setOpen((o) => !o)} className="flex items-center gap-1 text-xs text-muted hover:text-bright" aria-expanded={open}>
         {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />} Details
       </button>

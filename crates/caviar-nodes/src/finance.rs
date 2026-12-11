@@ -152,7 +152,11 @@ impl Node for CreateInvoice {
     fn inputs(&self) -> Vec<NodeField> {
         vec![
             NodeField::required("provider", T::String, "Who issued the invoice"),
-            NodeField::required("amount_cents", T::Int, "Total in cents"),
+            NodeField::required(
+                "amount_cents",
+                T::Int,
+                "Total in integer cents (e.g. 1199 for 11.99€ — do not call to_cents twice)",
+            ),
             field("invoice_date", T::String, "YYYY-MM-DD (default today)"),
             field("due_date", T::String, "YYYY-MM-DD (default invoice_date)"),
             field("currency", T::String, "ISO code (default from settings)"),

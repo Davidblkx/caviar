@@ -790,8 +790,10 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
 /// Accepts integers (`12` → `1200`), floats (`12.45` → `1245`, via their shortest decimal
 /// form) and strings such as `"19.99"`, `"12,5"`, `"€ 1.234,56"`, `"1,234.56"` or `"-3"`.
 /// The last `.`/`,` is the decimal separator unless that character repeats (then it groups
-/// thousands); earlier separators group thousands. More than two decimals round half away
-/// from zero.
+/// thousands); earlier separators group thousands and must split 3-digit groups, so
+/// `"11.99.5"` is an error. Trailing punctuation (`"11.99€."`) is ignored. More than two
+/// decimals round half away from zero. The result is already in cents: do not apply
+/// `to_cents` to it again.
 pub fn to_cents(value: &RRValue) -> Result<i64, ExprError> {
     match value {
         RRValue::Int(n) => n
@@ -815,30 +817,46 @@ fn parse_cents(raw: &str) -> Result<i64, ExprError> {
             '0'..='9' | '.' | ',' => cleaned.push(c),
             '-' if cleaned.is_empty() && !negative => negative = true,
             '+' if cleaned.is_empty() => {}
-            c if c.is_whitespace() || matches!(c, '€' | '$' | '£' | '\'' | '\u{a0}') => {}
+            c if c.is_whitespace() || matches!(c, '€' | '$' | '£' | '\'' | ':' | '\u{a0}') => {}
             // Currency codes such as "EUR 12" or "12 EUR".
             c if c.is_alphabetic() => {}
             _ => return Err(bad()),
         }
     }
-    if cleaned.is_empty() || !cleaned.chars().any(|c| c.is_ascii_digit()) {
+    // Stray punctuation around the number ("11.99€.", "Total. 11.99") is not a separator.
+    // A lone leading separator is kept so ".5" still reads as 0.50.
+    let mut cleaned = cleaned.trim_end_matches(['.', ',']);
+    let unprefixed = cleaned.trim_start_matches(['.', ',']);
+    if unprefixed.contains(['.', ',']) {
+        cleaned = unprefixed;
+    }
+    if !cleaned.chars().any(|c| c.is_ascii_digit()) {
         return Err(bad());
     }
 
     // The decimal separator is the last `.`/`,` if that kind appears exactly once;
-    // a kind repeated on its own (`1.234.567`) is a thousands separator.
+    // a kind repeated on its own (`1.234.567`) is a thousands separator. Thousands
+    // separators must split the number into 3-digit groups, so a typo such as
+    // `11.99.5` is rejected instead of being read as whole units.
     let last_sep = cleaned.rfind(['.', ',']);
     let (int_part, frac_part) = match last_sep {
         Some(i) => {
             let sep = cleaned.as_bytes()[i] as char;
             let other = if sep == '.' { ',' } else { '.' };
             match cleaned.matches(sep).count() {
-                1 => (&cleaned[..i], &cleaned[i + 1..]),
+                1 => {
+                    let int_part = &cleaned[..i];
+                    if int_part.contains(other) && !is_thousands_grouped(int_part, other) {
+                        return Err(bad());
+                    }
+                    (int_part, &cleaned[i + 1..])
+                }
                 _ if cleaned.contains(other) => return Err(bad()),
-                _ => (cleaned.as_str(), ""),
+                _ if is_thousands_grouped(cleaned, sep) => (cleaned, ""),
+                _ => return Err(bad()),
             }
         }
-        None => (cleaned.as_str(), ""),
+        None => (cleaned, ""),
     };
     let int_digits: String = int_part.chars().filter(char::is_ascii_digit).collect();
     if !frac_part.chars().all(|c| c.is_ascii_digit()) {
@@ -860,6 +878,14 @@ fn parse_cents(raw: &str) -> Result<i64, ExprError> {
         .and_then(|c| c.checked_add(tens * 10 + units + i64::from(round_up)))
         .ok_or_else(bad)?;
     Ok(if negative { -cents } else { cents })
+}
+
+/// Whether `digits` (digits and `sep` only) reads as `1`–`3` leading digits followed by
+/// `sep`-separated groups of exactly three digits, e.g. `1.234.567`.
+fn is_thousands_grouped(digits: &str, sep: char) -> bool {
+    let mut groups = digits.split(sep);
+    let first_ok = groups.next().is_some_and(|g| (1..=3).contains(&g.len()));
+    first_ok && groups.all(|g| g.len() == 3)
 }
 
 impl fmt::Display for CmpOp {
@@ -1039,7 +1065,7 @@ mod tests {
 
     #[test]
     fn to_cents_is_exact() {
-        let cases: [(RRValue, i64); 14] = [
+        let cases: [(RRValue, i64); 21] = [
             (RRValue::from("19.99"), 1999),
             (RRValue::from("12,5"), 1250),
             (RRValue::from("42"), 4200),
@@ -1054,11 +1080,28 @@ mod tests {
             (RRValue::from("-3.10"), -310),
             (RRValue::from("1.005"), 101),
             (RRValue::from(".5"), 50),
+            (RRValue::from("11.99€"), 1199),
+            (RRValue::from("11.99€."), 1199),
+            (RRValue::from("11,99 €"), 1199),
+            (RRValue::from("11,99€,"), 1199),
+            (RRValue::from("Total. 11.99"), 1199),
+            (RRValue::from("Total: 11.99."), 1199),
+            (RRValue::Float(11.99), 1199),
         ];
         for (input, expected) in cases {
             assert_eq!(to_cents(&input).unwrap(), expected, "{input:?}");
         }
-        for bad in ["", "abc", "1.2.3,4,5", "12#4"] {
+        for bad in [
+            "",
+            "abc",
+            ".",
+            "1.2.3,4,5",
+            "12#4",
+            "11.99.5",
+            "1.23.456",
+            "1,23.45",
+            "1234.567.890",
+        ] {
             assert!(to_cents(&RRValue::from(bad)).is_err(), "{bad:?}");
         }
         assert!(to_cents(&RRValue::Bool(true)).is_err());

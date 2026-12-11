@@ -51,7 +51,7 @@ Ordered from highest to lowest precedence:
 | `len(val)` | 1 | Character count of a string, item count of an array, or key count of a map | `len($messages) > 0` |
 | `lower(str)` / `upper(str)` | 1 | Lowercase / uppercase a string | `lower($currency) == "eur"` |
 | `trim(str)` | 1 | Strip leading and trailing whitespace | `trim($merchant)` |
-| `to_cents(val)` | 1 | Parses exact integer cents from numbers or formatted strings (`"12.34"`, `"1.234,56"`, `"€49,90"`) | `to_cents($total)` → `4990` |
+| `to_cents(val)` | 1 | Parses exact integer cents from numbers or formatted strings (`"12.34"`, `"1.234,56"`, `"€49,90"`, `"11.99€."`). Trailing punctuation is ignored; malformed groupings like `"11.99.5"` are errors. Integers are treated as whole units (`12` → `1200`), so never apply it to a value that is already in cents | `to_cents($total)` → `4990` |
 | `regex_extract(str, pattern[, group])` | 2–3 | Extracts the first match (or capture group index, default `1` if a group exists else `0`), or `null` if no match | `regex_extract($subject, "Order #(\\d+)", 1)` |
 
 ## 5. Finding Available Fields with the Studio Debugger
