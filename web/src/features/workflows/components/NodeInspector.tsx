@@ -126,6 +126,7 @@ export default function NodeInspector({
                 hint="output key → template or expression"
               >
                 <TransformFieldsEditor
+                  key={`${node.data.output_type_id ?? ""}:${node.data.output_type_id ? (typesById.get(node.data.output_type_id)?.updated_at ?? "") : ""}`}
                   value={node.data.input.fields}
                   onChange={(v) => setInput("fields", v)}
                   scope={scope}
