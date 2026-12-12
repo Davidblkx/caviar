@@ -4245,6 +4245,14 @@ export interface operations {
                     "application/json": components["schemas"]["ChildJobDto"][];
                 };
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
     dismiss_job: {

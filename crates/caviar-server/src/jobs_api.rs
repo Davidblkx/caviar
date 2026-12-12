@@ -144,13 +144,18 @@ async fn get_job(
 /// Child jobs started by a job's `for_each` steps, live or archived (the parent may be
 /// either): newest batch first, then by element index.
 #[utoipa::path(get, path = "/jobs/{id}/children", tag = TAG, params(("id" = Uuid, Path)),
-    responses((status = 200, body = Vec<ChildJobDto>)))]
+    responses((status = 200, body = Vec<ChildJobDto>), (status = 404, body = ApiErrorResponse)))]
 async fn list_children(
     State(state): State<AppState>,
     _: RequireRead,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ChildJobDto>>, ApiError> {
-    let children = state.engine.jobs().list_children(parse_id(&id)?).await?;
+    let id = parse_id(&id)?;
+    let repo = state.engine.jobs();
+    if repo.get(id).await?.is_none() && repo.get_history(id).await?.is_none() {
+        return Err(ApiError::not_found("job"));
+    }
+    let children = repo.list_children(id).await?;
     Ok(Json(
         children
             .into_iter()

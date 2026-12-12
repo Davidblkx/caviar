@@ -162,9 +162,9 @@ export function typedBranchesFor(
   types: TypesById,
 ): NodeBranch[] {
   const branches = branchesFor(entry, data.input);
-  // Gemini's enforced schema (`input.output_type_id`) also describes its parsed reply.
+  // Gemini's enforced schema (`input.output_type_id`) is authoritative for its parsed reply.
   const inputType = entry?.key === "gemini" && typeof data.input.output_type_id === "string" ? data.input.output_type_id : "";
-  const typeId = data.output_type_id || inputType;
+  const typeId = entry?.key === "gemini" ? inputType : data.output_type_id;
   if (!entry || !typeId || !types.has(typeId)) return branches;
   const llm = LLM_NODE_KEYS.has(entry.key);
   const typed = llm

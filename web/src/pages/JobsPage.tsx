@@ -1,11 +1,11 @@
 import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader.tsx";
+import { statusLabel } from "../components/StatusBadge.tsx";
 import { Button, ErrorBanner, Spinner, Tabs, inputCls } from "../components/ui.tsx";
 import { useHistory, useJobs, useWorkflows } from "../api/queries.ts";
 import type { HistoryStatus, JobStatus } from "../api/types.ts";
 import ActiveJobsTable from "../features/jobs/ActiveJobsTable.tsx";
 import HistoryTable from "../features/jobs/HistoryTable.tsx";
-import { humanize } from "../lib/format.ts";
 import { useNow } from "../lib/useNow.ts";
 
 const JOB_STATUSES: JobStatus[] = ["ready", "running", "waiting_user", "waiting_retry", "waiting_time", "waiting_children", "failed"];
@@ -70,7 +70,7 @@ export default function JobsPage() {
                   status === s ? "border-accent-blue bg-accent-blue/15 text-bright" : "border-subtle text-muted hover:text-bright"
                 }`}
               >
-                {s ? humanize(s) : "All"}
+                {s ? statusLabel(s) : "All"}
               </button>
             ))}
           </div>

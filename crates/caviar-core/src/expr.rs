@@ -901,10 +901,16 @@ fn as_array<'v>(v: &'v RRValue, func: &str) -> Result<&'v [RRValue], ExprError> 
     }
 }
 
-/// `pluck`'s lookup: dot-separated keys (array indexes allowed); missing → null.
+/// `pluck`'s lookup: dot-separated keys (array indexes allowed); missing or empty path → null.
 fn pluck(item: &RRValue, path: &str) -> RRValue {
+    if path.is_empty() {
+        return RRValue::None;
+    }
     let mut current = item;
-    for segment in path.split('.').filter(|s| !s.is_empty()) {
+    for segment in path.split('.') {
+        if segment.is_empty() {
+            return RRValue::None;
+        }
         let next = match current {
             RRValue::Map(map) => map.get(segment),
             RRValue::Array(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i)),
@@ -918,14 +924,14 @@ fn pluck(item: &RRValue, path: &str) -> RRValue {
     current.clone()
 }
 
-/// Truthiness for `filter` / `find`: `false`, `null`, `0`, `""` and empty collections are
-/// false; everything else is true.
+/// Truthiness for `filter` / `find`: `false`, `null`, `0`, `NaN`, `""` and empty collections
+/// are false; everything else is true.
 fn truthy(v: &RRValue) -> bool {
     match v {
         RRValue::None => false,
         RRValue::Bool(b) => *b,
         RRValue::Int(n) => *n != 0,
-        RRValue::Float(f) => *f != 0.0,
+        RRValue::Float(f) => *f != 0.0 && !f.is_nan(),
         RRValue::String(s) => !s.is_empty(),
         RRValue::Array(a) => !a.is_empty(),
         RRValue::Map(m) => !m.is_empty(),
@@ -997,7 +1003,11 @@ fn sum(items: &[RRValue]) -> Result<RRValue, ExprError> {
             }
         }
     }
-    Ok(float_total.map_or(RRValue::Int(int_total), RRValue::Float))
+    match float_total {
+        None => Ok(RRValue::Int(int_total)),
+        Some(f) if f.is_finite() => Ok(RRValue::Float(f)),
+        Some(_) => Err(type_err("numeric overflow in sum")),
+    }
 }
 
 /// Converts an amount to integer cents without floating-point drift.
@@ -1484,5 +1494,20 @@ mod tests {
         }
         let err = f.eval(&src).unwrap_err();
         assert!(err.to_string().contains("nested"), "{err}");
+        // Float overflow in sum must not produce Infinity/NaN.
+        assert!(matches!(
+            sum(&[RRValue::Float(1e308), RRValue::Float(1e308)]),
+            Err(ExprError::Type(_))
+        ));
+        assert!(!truthy(&RRValue::Float(f64::NAN)));
+        // Empty or malformed pluck paths yield null instead of identity.
+        assert_eq!(
+            f.eval(r#"pluck([{a: 1}], "")"#).unwrap(),
+            rr_value!([RRValue::None])
+        );
+        assert_eq!(
+            f.eval(r#"pluck([{a: {b: 1}}], "a..b")"#).unwrap(),
+            rr_value!([RRValue::None])
+        );
     }
 }

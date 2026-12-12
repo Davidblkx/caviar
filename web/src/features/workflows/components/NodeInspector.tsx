@@ -149,22 +149,40 @@ export default function NodeInspector({
                 scope={scope}
                 hint="when a sub-job fails"
               >
-                <select
-                  className={inputClass}
-                  value={node.data.input.on_item_error === "collect_all" ? "collect_all" : "fail_fast"}
-                  onChange={(e) => setInput("on_item_error", e.target.value === "fail_fast" ? undefined : e.target.value)}
-                  aria-label="on_item_error"
-                >
-                  <option value="fail_fast">Fail fast (stop on first error)</option>
-                  <option value="collect_all">Collect all (continue on errors)</option>
-                </select>
+                {(() => {
+                  const raw = typeof node.data.input.on_item_error === "string" ? node.data.input.on_item_error : "";
+                  const known = raw === "" || raw === "fail_fast" || raw === "collect_all";
+                  return (
+                    <select
+                      className={inputClass}
+                      value={known ? raw || "fail_fast" : "__custom__"}
+                      onChange={(e) => setInput("on_item_error", e.target.value === "fail_fast" ? undefined : e.target.value)}
+                      aria-label="on_item_error"
+                    >
+                      {!known && (
+                        <option value="__custom__" disabled>
+                          {raw.includes("{{") ? `Template: ${raw}` : `Custom: ${raw}`}
+                        </option>
+                      )}
+                      <option value="fail_fast">Fail fast (stop on first error)</option>
+                      <option value="collect_all">Collect all (continue on errors)</option>
+                    </select>
+                  );
+                })()}
               </StructuredOrRaw>
             ) : entry.key === "gemini" && field.name === "output_type_id" ? (
               <StructuredOrRaw
                 key={`${node.id}:output_type_id`}
                 field={field}
                 value={node.data.input.output_type_id}
-                onChange={(v) => setInput("output_type_id", v)}
+                onChange={(v) => {
+                  // Keep `node.data.output_type_id` in sync even when edited in raw mode.
+                  const input = { ...node.data.input };
+                  if (v === undefined) delete input.output_type_id;
+                  else input.output_type_id = v;
+                  const synced = typeof v === "string" && typesById.has(v) ? v : null;
+                  onChange({ input, output_type_id: synced });
+                }}
                 scope={scope}
                 hint="enforced JSON schema"
               >
@@ -172,6 +190,7 @@ export default function NodeInspector({
                   value={typeof node.data.input.output_type_id === "string" ? node.data.input.output_type_id || null : null}
                   types={types.data ?? []}
                   llm
+                  hideLabel
                   onChange={(id) => {
                     // Keep the node's output type in step for parsed.… variable hints.
                     const input = { ...node.data.input };
@@ -290,7 +309,7 @@ function SubWorkflowPicker({
             );
           })}
         </select>
-        {value && !templated && !missing && (
+        {workflows.isSuccess && value && !templated && !missing && (
           <Link
             to={`/workflows/${value}`}
             target="_blank"
@@ -300,7 +319,13 @@ function SubWorkflowPicker({
           </Link>
         )}
       </div>
-      {missing && <span className="text-[11px] text-accent-red">Choose another workflow: this one cannot run as a sub-workflow.</span>}
+      {missing && (
+        <span className="text-[11px] text-accent-red">
+          {value === currentId
+            ? "A workflow cannot run itself as a sub-workflow."
+            : "This workflow no longer exists: choose another."}
+        </span>
+      )}
     </div>
   );
 }
@@ -310,19 +335,27 @@ function OutputTypeField({
   value,
   types,
   llm,
+  hideLabel = false,
   onChange,
 }: {
   value: string | null;
   types: { id: string; name: string }[];
   llm: boolean;
+  hideLabel?: boolean;
   onChange: (id: string | null) => void;
 }) {
-  const missing = !!value && types.length > 0 && !types.some((t) => t.id === value);
+  const templated = !!value && value.includes("{{");
+  const missing = !!value && !templated && types.length > 0 && !types.some((t) => t.id === value);
   return (
     <label className="flex flex-col gap-1 text-[12px]">
-      <span className="text-muted">Output type</span>
-      <select className={inputClass} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
-        <option value="">None</option>
+      {!hideLabel && <span className="text-muted">Output type</span>}
+      <select
+        className={inputClass}
+        value={templated ? "" : value ?? ""}
+        onChange={(e) => onChange(e.target.value || null)}
+        aria-label={hideLabel ? "Output type" : undefined}
+      >
+        <option value="">{templated ? `Template: ${value}` : "None"}</option>
         {missing && <option value={value ?? ""}>Deleted type</option>}
         {types.map((t) => (
           <option key={t.id} value={t.id}>

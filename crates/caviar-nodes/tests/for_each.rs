@@ -222,6 +222,9 @@ async fn cycles_are_rejected() {
     let live = h.live(job).await;
     assert_eq!(live.status, JobStatus::Failed);
     assert!(live.last_error.unwrap().contains("loop"));
+    let trace: Vec<serde_json::Value> = serde_json::from_str(&live.trace_json).unwrap();
+    assert_eq!(trace[0]["outcome"], "fail");
+    assert!(trace[0]["error"].as_str().unwrap().contains("loop"));
 
     // A → B → A: B's children would start A again.
     let b = h
@@ -260,7 +263,42 @@ async fn cycles_are_rejected() {
     )
     .await;
     let job = h.run(wf, json!({})).await;
-    assert!(h.live(job).await.last_error.unwrap().contains("not found"));
+    let live = h.live(job).await;
+    assert!(live.last_error.unwrap().contains("not found"));
+    let trace: Vec<serde_json::Value> = serde_json::from_str(&live.trace_json).unwrap();
+    assert_eq!(trace[0]["outcome"], "fail");
+    assert!(trace[0]["error"].as_str().unwrap().contains("not found"));
+}
+
+#[tokio::test]
+async fn fail_fast_blames_the_manually_cancelled_child() {
+    let h = harness().await;
+    let child = h.workflow("held", &[], vec![hold("wait")]).await;
+    let wf = parent(
+        &h,
+        json!({ "items": ["first", "second"], "workflow_id": child.to_string() }),
+        &[],
+    )
+    .await;
+    let job = h.run(wf, json!({})).await;
+    assert_eq!(h.status(job).await, JobStatus::WaitingChildren);
+    let second = h
+        .jobs
+        .list(&Default::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.parent.as_ref().is_some_and(|p| p.item_index == 1))
+        .unwrap();
+    h.engine.cancel(second.id).await.unwrap();
+    h.engine.run_until_idle().await.unwrap();
+    let live = h.live(job).await;
+    assert_eq!(live.status, JobStatus::Failed);
+    let err = live.last_error.unwrap();
+    assert!(
+        err.contains("child job #1 failed") && err.contains("cancelled by user"),
+        "{err}"
+    );
 }
 
 #[tokio::test]

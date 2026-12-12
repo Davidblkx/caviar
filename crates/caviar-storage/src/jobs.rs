@@ -940,7 +940,7 @@ impl JobRepo {
         let rows = sqlx::query(
             "SELECT id, workflow_id, workflow_name, parent_job_id, parent_node_id, item_index,
                     parent_batch_id, status, 1 AS live, last_error, created_at AS started_at,
-                    NULL AS finished_at
+                    CASE WHEN status = 'failed' THEN updated_at ELSE NULL END AS finished_at
                FROM jobs WHERE parent_job_id = ?1
              UNION ALL
              SELECT id, workflow_id, workflow_name, parent_job_id, parent_node_id, item_index,

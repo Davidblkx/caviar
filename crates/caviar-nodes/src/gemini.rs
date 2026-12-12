@@ -7,7 +7,6 @@ use caviar_core::node::{
     Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T, NodeOutcome,
     RetryPolicy,
 };
-use reqwest::StatusCode;
 use rr_value::RRValue;
 use serde_json::{Value, json};
 
@@ -69,6 +68,9 @@ pub fn parse_response(json: &Value, model: &str, expect_json: bool) -> NodeOutco
     let text: String = parts
         .into_iter()
         .flatten()
+        // Gemini 2.5 thinking models emit `{ "thought": true, "text": "..." }` parts;
+        // exclude them so internal reasoning never leaks into `text` or breaks JSON parsing.
+        .filter(|p| p["thought"].as_bool() != Some(true))
         .filter_map(|p| p["text"].as_str())
         .collect();
     let model = json["modelVersion"].as_str().unwrap_or(model);
@@ -89,11 +91,31 @@ pub fn parse_response(json: &Value, model: &str, expect_json: bool) -> NodeOutco
         );
     }
 
-    if candidate.is_null() || parts.is_none() || text.is_empty() {
-        let finish = candidate["finishReason"].as_str();
-        let block = json["promptFeedback"]["blockReason"].as_str();
+    let finish = candidate["finishReason"].as_str();
+    let block = json["promptFeedback"]["blockReason"].as_str();
+    let blocked_finish = matches!(
+        finish,
+        Some(
+            "SAFETY"
+                | "RECITATION"
+                | "BLOCKLIST"
+                | "PROHIBITED_CONTENT"
+                | "SPII"
+                | "LANGUAGE"
+                | "OTHER"
+        )
+    );
+    if block.is_some()
+        || blocked_finish
+        || candidate.is_null()
+        || parts.is_none()
+        || text.is_empty()
+    {
         let reason = match (block, finish) {
             (Some(b), _) => format!("Gemini blocked the prompt ({b})"),
+            (None, Some(f)) if blocked_finish => {
+                format!("Gemini halted the reply (finish reason {f})")
+            }
             (None, Some(f)) if f != "STOP" => {
                 format!("Gemini returned no text (finish reason {f})")
             }
@@ -255,16 +277,15 @@ impl Node for Gemini {
             Some(RRValue::Float(t)) => Some(*t),
             Some(_) => return NodeOutcome::fail("`temperature` must be a number"),
         };
-        // An empty string (unset select) means no type.
-        let type_id = match opt(&input, "output_type_id") {
-            Some(RRValue::String(s)) if s.trim().is_empty() => None,
-            _ => try_node!(opt_uuid(&input, "output_type_id")),
-        };
+        let type_id = try_node!(opt_uuid(&input, "output_type_id"));
         if let Some(id) = type_id {
             match ctx.domain.types.json_schema(id).await {
                 Ok(schema) => opts.schema = Some(schema),
                 Err(caviar_core::domain::DomainError::NotFound(_)) => {
                     return NodeOutcome::fail(format!("output type {id} does not exist"));
+                }
+                Err(caviar_core::domain::DomainError::Invalid(m)) => {
+                    return NodeOutcome::fail(m);
                 }
                 Err(e) => return NodeOutcome::retry(format!("could not load output type: {e}")),
             }
@@ -290,25 +311,24 @@ impl Node for Gemini {
             Err(e) => return NodeOutcome::retry(format!("Gemini {}", transport_error(e))),
         };
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        let json: Value = serde_json::from_str(&text).unwrap_or_default();
+        let text = match response.text().await {
+            Ok(t) => t,
+            Err(e) => return NodeOutcome::retry(format!("Gemini {}", transport_error(e))),
+        };
         if !status.is_success() {
-            let detail = json["error"]["message"].as_str().unwrap_or_default();
-            // Bad key, schema or model: retrying cannot help.
-            if matches!(
-                status,
-                StatusCode::BAD_REQUEST
-                    | StatusCode::UNAUTHORIZED
-                    | StatusCode::FORBIDDEN
-                    | StatusCode::NOT_FOUND
-            ) {
-                return NodeOutcome::fail(format!(
-                    "Gemini returned HTTP {status}: {}",
-                    detail.trim()
-                ));
-            }
-            return status_outcome("Gemini", status, detail);
+            let detail = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or(text);
+            return status_outcome("Gemini", status, &detail);
         }
+        let json: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                return NodeOutcome::retry(format!("Gemini returned invalid JSON: {e}"))
+                    .with_output(map([("body", RRValue::from(truncate_chars(&text, 1000)))]));
+            }
+        };
         parse_response(&json, &model, opts.json)
     }
 }
@@ -463,5 +483,44 @@ mod tests {
             parse_response(&prompt_blocked, "m", false),
             NodeOutcome::Fail { .. }
         ));
+        // Partial text followed by a safety halt must still fail with metadata.
+        let partial_safety = json!({
+            "candidates": [{
+                "content": { "role": "model", "parts": [{ "text": "Partial answer" }] },
+                "finishReason": "SAFETY"
+            }]
+        });
+        match parse_response(&partial_safety, "m", false) {
+            NodeOutcome::Fail { reason, output, .. } => {
+                assert!(reason.contains("SAFETY"), "{reason}");
+                let out = serde_json::to_value(output.unwrap()).unwrap();
+                assert_eq!(out["text"], "Partial answer");
+                assert_eq!(out["finish_reason"], "SAFETY");
+            }
+            other => panic!("expected fail, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn skips_thinking_parts() {
+        let with_thought = json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "thought": true, "text": "Let me think: {not json}" },
+                        { "text": "{\"total\": 12}" }
+                    ]
+                },
+                "finishReason": "STOP"
+            }]
+        });
+        let NodeOutcome::Next { value: output, .. } = parse_response(&with_thought, "m", true)
+        else {
+            panic!("expected next");
+        };
+        let out = serde_json::to_value(&output).unwrap();
+        assert_eq!(out["text"], "{\"total\": 12}");
+        assert_eq!(out["parsed"], json!({ "total": 12 }));
     }
 }

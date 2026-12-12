@@ -56,6 +56,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 const INTERNAL_ERROR_BACKOFF: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 const DEFAULT_MAX_CONCURRENT_JOBS: usize = 2;
 const KEEP_24H_HOURS: u64 = 24;
+const FAIL_FAST_CANCEL_REASON: &str = "cancelled: another child job failed (fail_fast)";
 
 /// One node execution, appended to the job's trace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -916,11 +917,29 @@ impl Engine {
                 },
             }
         };
-        // Nothing to wait for: the step finishes at once.
+        // Nothing to wait for, or an invalid sub-workflow target: resolve before the trace
+        // entry and SSE step event are recorded so failures show up as `fail`, not
+        // `waiting_children`.
+        let mut validated_target: Option<(WorkflowRecord, String)> = None;
         let outcome = match outcome {
             NodeOutcome::SpawnChildren { items, .. } if items.is_empty() => {
                 NodeOutcome::next("ok", children_summary(Vec::new(), Vec::new()))
             }
+            NodeOutcome::SpawnChildren {
+                workflow_id,
+                items,
+                on_item_error,
+            } => match self.validate_spawn_target(&job, workflow_id).await? {
+                Ok(target) => {
+                    validated_target = Some(target);
+                    NodeOutcome::SpawnChildren {
+                        workflow_id,
+                        items,
+                        on_item_error,
+                    }
+                }
+                Err(reason) => NodeOutcome::fail(reason),
+            },
             other => other,
         };
         let finished_at = time::now();
@@ -1149,36 +1168,26 @@ impl Engine {
                     .await
             }
             NodeOutcome::SpawnChildren {
-                workflow_id,
                 items,
                 on_item_error,
+                ..
             } => {
-                self.spawn_children(
-                    &job,
-                    step,
-                    results,
-                    &trace,
-                    (workflow_id, items, on_item_error),
-                    debug_state,
-                )
-                .await
+                let target = validated_target.expect("spawn target validated above");
+                self.spawn_children(&job, step, &trace, target, &items, on_item_error)
+                    .await
             }
         }
     }
 
     // ------------------------------------------------------------------ for_each
 
-    /// Starts one child job per item and parks the parent in `waiting_children`,
-    /// atomically. A missing or invalid target, a cycle or a too-deep chain fails the step.
-    async fn spawn_children(
+    /// Checks that `workflow_id` exists, is valid, is not already an ancestor, and fits
+    /// within `engine.max_event_depth`.
+    async fn validate_spawn_target(
         &self,
         job: &JobRecord,
-        step: &WorkflowNode,
-        results: Results,
-        trace: &[NodeTraceEntry],
-        (workflow_id, items, policy): (Uuid, Vec<RRValue>, ChildErrorPolicy),
-        debug_state: Option<DebugState>,
-    ) -> Result<(), EngineError> {
+        workflow_id: Uuid,
+    ) -> Result<Result<(WorkflowRecord, String), String>, EngineError> {
         let target = match self.workflows.get(workflow_id).await? {
             None => None,
             Some(row) => Some(WorkflowRecord::from_row(row)?),
@@ -1216,15 +1225,22 @@ impl Engine {
                     )
                 }),
         };
-        let (workflow, entry) = match (target, checked) {
-            (Some(wf), Ok(entry)) => (wf, entry),
-            (_, Err(reason)) | (None, Ok(reason)) => {
-                return self
-                    .fail_step(job, step, results, trace, &reason, &[], debug_state)
-                    .await;
-            }
-        };
+        Ok(match (target, checked) {
+            (Some(wf), Ok(entry)) => Ok((wf, entry)),
+            (_, Err(reason)) | (None, Ok(reason)) => Err(reason),
+        })
+    }
 
+    /// Starts one child job per item and parks the parent in `waiting_children`, atomically.
+    async fn spawn_children(
+        &self,
+        job: &JobRecord,
+        step: &WorkflowNode,
+        trace: &[NodeTraceEntry],
+        (workflow, entry): (WorkflowRecord, String),
+        items: &[RRValue],
+        policy: ChildErrorPolicy,
+    ) -> Result<(), EngineError> {
         let batch_id = Uuid::now_v7();
         let mut ancestors = job.ancestor_workflow_ids.clone();
         ancestors.push(job.workflow_id);
@@ -1288,11 +1304,12 @@ impl Engine {
             .as_deref()
             .and_then(ChildErrorPolicy::parse)
             .unwrap_or(ChildErrorPolicy::FailFast);
-        let mut conn = self.pool().acquire().await?;
-        let children = JobRepo::list_children_in_tx(&mut conn, job.id, batch_id).await?;
-        drop(conn);
+        // Serialize against `child_finished_in_tx` under `BEGIN IMMEDIATE`: if an active
+        // child finishes concurrently, we either see it already finished here or park the
+        // parent before it checks `parent.status == WaitingChildren`.
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
+        let children = JobRepo::list_children_in_tx(&mut tx, job.id, batch_id).await?;
         if children.iter().any(|c| c.state == ChildState::Active) {
-            let mut tx = caviar_storage::begin_write(self.pool()).await?;
             if JobRepo::set_waiting_children_in_tx(
                 &mut tx,
                 job.id,
@@ -1307,9 +1324,11 @@ impl Engine {
             }
             return Ok(None);
         }
+        drop(tx);
         let mut results = Vec::with_capacity(children.len());
         let mut errors = Vec::new();
         let mut first_failure: Option<(i64, String)> = None;
+        let mut first_direct_cancel: Option<(i64, String)> = None;
         for child in children {
             let error = match child.state {
                 ChildState::Completed(output) => {
@@ -1322,7 +1341,12 @@ impl Engine {
                     }
                     error
                 }
-                ChildState::Cancelled(error) => error,
+                ChildState::Cancelled(error) => {
+                    if first_direct_cancel.is_none() && error != FAIL_FAST_CANCEL_REASON {
+                        first_direct_cancel = Some((child.item_index, error.clone()));
+                    }
+                    error
+                }
                 ChildState::Active => unreachable!("checked above"),
             };
             results.push(RRValue::None);
@@ -1336,7 +1360,7 @@ impl Engine {
         }
         let summary = children_summary(results, errors);
         if policy == ChildErrorPolicy::FailFast {
-            let failure = first_failure.or_else(|| {
+            let failure = first_failure.or(first_direct_cancel).or_else(|| {
                 summary
                     .get("errors")
                     .and_then(RRValue::as_array)
@@ -1388,7 +1412,7 @@ impl Engine {
                 conn,
                 parent.id,
                 Some(link.batch_id),
-                "cancelled: another child job failed (fail_fast)",
+                FAIL_FAST_CANCEL_REASON,
                 &mut follow,
             )
             .await?;
@@ -1988,10 +2012,27 @@ impl Engine {
         }
     }
 
-    /// Deletes abandoned Studio debug jobs older than 24 h together with their workspaces.
+    /// Deletes abandoned Studio debug jobs older than 24 h together with their workspaces
+    /// and any active sub-jobs they spawned.
     pub async fn sweep_stale_debug_jobs(&self) -> Result<usize, EngineError> {
         let cutoff = time::now() - chrono::TimeDelta::hours(KEEP_24H_HOURS as i64);
         let stale = self.jobs.delete_stale_debug_jobs(cutoff).await?;
+        if !stale.is_empty() {
+            let mut tx = caviar_storage::begin_write(self.pool()).await?;
+            let mut follow = ChildFollowUp::default();
+            for job_id in &stale {
+                Self::cancel_children_in_tx(
+                    &mut tx,
+                    *job_id,
+                    None,
+                    "parent debug job expired",
+                    &mut follow,
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            self.announce_follow_up(follow).await;
+        }
         for job_id in &stale {
             if let Err(e) = self
                 .services

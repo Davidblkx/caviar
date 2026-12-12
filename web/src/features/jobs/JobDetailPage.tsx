@@ -120,7 +120,8 @@ function JobDetail({ view }: { view: JobView }) {
   const [selected, setSelected] = useState<string | null>(lastNode);
   const waiting = view.status === "waiting_children";
   const [tab, setTab] = useState<Tab>(waiting ? "children" : "step");
-  const children = useJobChildren(view.id, waiting).data ?? [];
+  const childrenQuery = useJobChildren(view.id, waiting);
+  const children = childrenQuery.data ?? [];
   const current = latestBatches(children);
   const childrenDone = current.filter((c) => ["completed", "failed", "cancelled"].includes(c.status)).length;
 
@@ -128,7 +129,9 @@ function JobDetail({ view }: { view: JobView }) {
   const tabs: { id: Tab; label: string }[] = [
     { id: "step", label: "Step trace" },
     { id: "io", label: "Job I/O" },
-    ...(children.length ? [{ id: "children" as const, label: `Sub-jobs ${childrenDone}/${current.length}` }] : []),
+    ...(waiting || children.length
+      ? [{ id: "children" as const, label: children.length ? `Sub-jobs ${childrenDone}/${current.length}` : "Sub-jobs" }]
+      : []),
     ...(view.live ? [{ id: "files" as const, label: "Workspace files" }] : []),
   ];
 
@@ -222,7 +225,7 @@ function JobDetail({ view }: { view: JobView }) {
               </div>
             )}
             {tab === "files" && view.live && <WorkspaceFilesPanel jobId={view.id} />}
-            {tab === "children" && <SubJobsPanel jobs={children} />}
+            {tab === "children" && (childrenQuery.isLoading ? <Spinner /> : <SubJobsPanel jobs={children} />)}
           </div>
         </aside>
       </div>

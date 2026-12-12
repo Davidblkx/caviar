@@ -1140,4 +1140,13 @@ async fn for_each_children_are_listed() {
     )
     .await;
     assert_eq!(entry["entry"]["parent_job_id"], job_id.as_str());
+    call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{}/children", uuid::Uuid::nil()),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
 }
