@@ -2,6 +2,8 @@ import { useState } from "react";
 import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
 import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
+import { Link } from "react-router-dom";
+import { useWorkflows } from "../../../api/queries.ts";
 import { useCustomTypes, useTypesById } from "../../types/typesApi.ts";
 import { CATEGORY_META } from "../studioContext.ts";
 import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
@@ -15,6 +17,7 @@ const NODE_DOCS_BASE = "https://github.com/Davidblkx/caviar/blob/main/docs/nodes
 
 /** Right-hand panel: everything about the selected node. */
 export default function NodeInspector({
+  workflowId,
   node,
   entry,
   issues,
@@ -25,6 +28,8 @@ export default function NodeInspector({
   onRenameBranch,
   onDelete,
 }: {
+  /** The workflow being edited (a `for_each` must not run it again). */
+  workflowId: string;
   node: StudioNode;
   entry: NodeCatalogEntry | undefined;
   issues: ValidationIssue[];
@@ -119,6 +124,41 @@ export default function NodeInspector({
                 onRenameBranch={onRenameBranch}
                 scope={scope}
               />
+            ) : entry.key === "for_each" && field.name === "workflow_id" ? (
+              <StructuredOrRaw
+                key={`${node.id}:workflow_id`}
+                field={field}
+                value={node.data.input.workflow_id}
+                onChange={(v) => setInput("workflow_id", v)}
+                scope={scope}
+                hint="run once per element"
+              >
+                <SubWorkflowPicker
+                  value={typeof node.data.input.workflow_id === "string" ? node.data.input.workflow_id : ""}
+                  currentId={workflowId}
+                  typeNames={typesById}
+                  onChange={(id) => setInput("workflow_id", id || undefined)}
+                />
+              </StructuredOrRaw>
+            ) : entry.key === "for_each" && field.name === "on_item_error" ? (
+              <StructuredOrRaw
+                key={`${node.id}:on_item_error`}
+                field={field}
+                value={node.data.input.on_item_error}
+                onChange={(v) => setInput("on_item_error", v)}
+                scope={scope}
+                hint="when a sub-job fails"
+              >
+                <select
+                  className={inputClass}
+                  value={node.data.input.on_item_error === "collect_all" ? "collect_all" : "fail_fast"}
+                  onChange={(e) => setInput("on_item_error", e.target.value === "fail_fast" ? undefined : e.target.value)}
+                  aria-label="on_item_error"
+                >
+                  <option value="fail_fast">Fail fast (stop on first error)</option>
+                  <option value="collect_all">Collect all (continue on errors)</option>
+                </select>
+              </StructuredOrRaw>
             ) : entry.key === "gemini" && field.name === "output_type_id" ? (
               <StructuredOrRaw
                 key={`${node.id}:output_type_id`}
@@ -208,6 +248,59 @@ export default function NodeInspector({
       <Button variant="ghost" icon={Trash2} onClick={onDelete} className="self-start text-accent-red">
         Delete node
       </Button>
+    </div>
+  );
+}
+
+/** Picks the sub-workflow of a `for_each` (never the workflow being edited). */
+function SubWorkflowPicker({
+  value,
+  currentId,
+  typeNames,
+  onChange,
+}: {
+  value: string;
+  currentId: string;
+  typeNames: Map<string, { name: string }>;
+  onChange: (id: string) => void;
+}) {
+  const workflows = useWorkflows();
+  const choices = (workflows.data ?? []).filter((w) => w.id !== currentId);
+  const templated = value.includes("{{");
+  const missing = !!value && !templated && workflows.isSuccess && !choices.some((w) => w.id === value);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <select
+          className={inputClass}
+          value={templated ? "" : value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label="Sub-workflow"
+        >
+          <option value="">{templated ? `Template: ${value}` : "— choose a workflow —"}</option>
+          {missing && <option value={value}>{value === currentId ? "This workflow (not allowed)" : "Deleted workflow"}</option>}
+          {choices.map((w) => {
+            const typeName = w.input_type_id ? typeNames.get(w.input_type_id)?.name : undefined;
+            return (
+              <option key={w.id} value={w.id}>
+                {w.name}
+                {typeName ? ` (${typeName})` : ""}
+                {w.status === "invalid" ? " — invalid" : ""}
+              </option>
+            );
+          })}
+        </select>
+        {value && !templated && !missing && (
+          <Link
+            to={`/workflows/${value}`}
+            target="_blank"
+            className="shrink-0 text-[11px] whitespace-nowrap text-accent-blue hover:underline"
+          >
+            Open sub-workflow ↗
+          </Link>
+        )}
+      </div>
+      {missing && <span className="text-[11px] text-accent-red">Choose another workflow: this one cannot run as a sub-workflow.</span>}
     </div>
   );
 }

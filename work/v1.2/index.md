@@ -33,7 +33,7 @@ To avoid migration numbering conflicts across parallel work, migrations are pre-
 | 06 | [06-gemini-node.md](./06-gemini-node.md) | 02, 04 | Gemini REST API node with Structured Output & Settings config | ✅ |
 | 07 | [07-expression-array-helpers.md](./07-expression-array-helpers.md) | — | Inline array helper functions in expression engine | ✅ |
 | 08 | [08-foreach-subjobs-engine-and-node.md](./08-foreach-subjobs-engine-and-node.md) | — | Durable parent/child sub-jobs engine & `for_each` node | ✅ |
-| 09 | [09-foreach-studio-and-jobs-ui.md](./09-foreach-studio-and-jobs-ui.md) | 08 | Studio workflow picker for `for_each` & parent/child Jobs UI | |
+| 09 | [09-foreach-studio-and-jobs-ui.md](./09-foreach-studio-and-jobs-ui.md) | 08 | Studio workflow picker for `for_each` & parent/child Jobs UI | ✅ |
 
 ## Standard Verification Checklist (Every Task)
 

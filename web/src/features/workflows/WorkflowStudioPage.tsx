@@ -495,6 +495,7 @@ function StudioEditor({
               {selected ? (
                 <NodeInspector
                   key={selected.id}
+                  workflowId={workflow.id}
                   node={selected}
                   entry={catalogMap.get(selected.data.node_key)}
                   issues={issuesByNode.get(selected.id) ?? []}

@@ -120,6 +120,28 @@ pub struct JobSummaryDto {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A child job of a `for_each` step (`GET /jobs/{id}/children`), live or archived.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ChildJobDto {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    /// The parent's `for_each` node.
+    pub parent_node_id: String,
+    /// Position of the element (0-based).
+    pub item_index: i64,
+    /// One run of the step; a retried step starts a new batch (ids sort by time).
+    pub batch_id: Uuid,
+    /// A live status (`ready`, `running`, `waiting_*`, `failed`) or an archived one
+    /// (`completed`, `failed`, `cancelled`).
+    pub status: String,
+    /// Still in the queue (`/jobs/{id}`) rather than archived (`/history/{id}`).
+    pub live: bool,
+    pub last_error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
 /// `GET /jobs` response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct JobListResponse {

@@ -37,6 +37,20 @@ pub enum ChildState {
     Cancelled(String),
 }
 
+/// A child job for listing (`GET /jobs/{id}/children`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildSummary {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    pub link: ChildLink,
+    pub status: String,
+    pub live: bool,
+    pub last_error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
 /// One child job of a batch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChildRecord {
@@ -915,6 +929,52 @@ impl JobRepo {
         .await?;
         tx.commit().await?;
         Ok(done)
+    }
+
+    /// Every child job of `parent_job_id`, live or archived: newest batch first, then by
+    /// `item_index`.
+    pub async fn list_children(
+        &self,
+        parent_job_id: Uuid,
+    ) -> Result<Vec<ChildSummary>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, workflow_id, workflow_name, parent_job_id, parent_node_id, item_index,
+                    parent_batch_id, status, 1 AS live, last_error, created_at AS started_at,
+                    NULL AS finished_at
+               FROM jobs WHERE parent_job_id = ?1
+             UNION ALL
+             SELECT id, workflow_id, workflow_name, parent_job_id, parent_node_id, item_index,
+                    parent_batch_id, status, 0 AS live, last_error, started_at, finished_at
+               FROM job_history WHERE parent_job_id = ?1
+             ORDER BY parent_batch_id DESC, item_index, id",
+        )
+        .bind(parent_job_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .filter_map(|row| match child_link_from_row(row, "jobs.parent_job_id") {
+                Ok(Some(link)) => Some(Ok((row, link))),
+                Ok(None) => None,
+                Err(e) => Some(Err(e)),
+            })
+            .map(|r| {
+                let (row, link) = r?;
+                Ok(ChildSummary {
+                    id: parse_uuid("jobs.id", row.try_get("id")?)?,
+                    workflow_id: parse_uuid("jobs.workflow_id", row.try_get("workflow_id")?)?,
+                    workflow_name: row.try_get("workflow_name")?,
+                    link,
+                    status: row.try_get("status")?,
+                    live: row.try_get::<i64, _>("live")? == 1,
+                    last_error: row.try_get("last_error")?,
+                    started_at: parse_ts("jobs.created_at", row.try_get("started_at")?)?,
+                    finished_at: parse_opt_ts(
+                        "job_history.finished_at",
+                        row.try_get("finished_at")?,
+                    )?,
+                })
+            })
+            .collect()
     }
 
     /// Newest first.

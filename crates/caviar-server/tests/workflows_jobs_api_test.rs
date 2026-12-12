@@ -1016,3 +1016,128 @@ async fn run_and_resume_answer_under_the_live_worker() {
         .await
         .expect("graceful shutdown");
 }
+
+#[tokio::test]
+async fn for_each_children_are_listed() {
+    let (app, auth) = app().await;
+    let child = create_active(
+        &app,
+        &auth,
+        "Child",
+        vec![node(
+            "transform",
+            json!({ "fields": { "v": "{{$input.item}}" } }),
+            json!({}),
+        )],
+    )
+    .await;
+    let parent = create_active(
+        &app,
+        &auth,
+        "Parent",
+        vec![node(
+            "for_each",
+            json!({ "items": ["a", "b"], "workflow_id": child }),
+            json!({}),
+        )],
+    )
+    .await;
+    let job = call(
+        &app,
+        &auth,
+        Method::POST,
+        &format!("/api/v1/workflows/{parent}/run"),
+        Some(json!({})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job_id = job["id"].as_str().unwrap().to_owned();
+    // The parent spawns its children and waits.
+    app.state.engine.tick_at(chrono::Utc::now()).await.unwrap();
+    let live = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(live["job"]["status"], "waiting_children");
+    let children = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}/children"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let children = children.as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    assert!(
+        children
+            .iter()
+            .all(|c| c["live"] == true && c["status"] == "ready")
+    );
+    let first = children[0]["id"].as_str().unwrap().to_owned();
+    let first_detail = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{first}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first_detail["job"]["parent_job_id"], job_id.as_str());
+    assert_eq!(first_detail["job"]["item_index"], 0);
+    assert_eq!(first_detail["job"]["trigger_kind"], "sub_job");
+
+    idle(&app).await;
+    let children = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/jobs/{job_id}/children"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let rows: Vec<(i64, &str, bool)> = children
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["item_index"].as_i64().unwrap(),
+                c["status"].as_str().unwrap(),
+                c["live"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, [(0, "completed", false), (1, "completed", false)]);
+    let history = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{job_id}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        history["output"]["results"],
+        json!([{ "v": "a" }, { "v": "b" }])
+    );
+    let entry = call(
+        &app,
+        &auth,
+        Method::GET,
+        &format!("/api/v1/history/{first}"),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(entry["entry"]["parent_job_id"], job_id.as_str());
+}

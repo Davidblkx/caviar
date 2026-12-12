@@ -717,6 +717,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/children": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Child jobs started by a job's `for_each` steps, live or archived (the parent may be
+         *     either): newest batch first, then by element index.
+         */
+        get: operations["list_children"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/dismiss": {
         parameters: {
             query?: never;
@@ -1243,6 +1263,38 @@ export interface components {
             color?: string | null;
             icon?: string | null;
             name: string;
+        };
+        /** @description A child job of a `for_each` step (`GET /jobs/{id}/children`), live or archived. */
+        ChildJobDto: {
+            /**
+             * Format: uuid
+             * @description One run of the step; a retried step starts a new batch (ids sort by time).
+             */
+            batch_id: string;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: int64
+             * @description Position of the element (0-based).
+             */
+            item_index: number;
+            last_error?: string | null;
+            /** @description Still in the queue (`/jobs/{id}`) rather than archived (`/history/{id}`). */
+            live: boolean;
+            /** @description The parent's `for_each` node. */
+            parent_node_id: string;
+            /** Format: date-time */
+            started_at: string;
+            /**
+             * @description A live status (`ready`, `running`, `waiting_*`, `failed`) or an archived one
+             *     (`completed`, `failed`, `cancelled`).
+             */
+            status: string;
+            /** Format: uuid */
+            workflow_id: string;
+            workflow_name: string;
         };
         /** @description One configurable setting, used to render the settings form. */
         ConfigFieldSchemaDto: {
@@ -4170,6 +4222,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_children: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChildJobDto"][];
                 };
             };
         };

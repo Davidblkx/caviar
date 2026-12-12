@@ -47,6 +47,7 @@ const CLASSES: Record<Tone, string> = {
 /** Labels that differ from the humanized status. */
 const LABELS: Record<string, string> = {
   debug_paused: "Paused",
+  waiting_children: "Waiting for sub-jobs",
   unpaid: "Not Paid",
 };
 
@@ -59,7 +60,7 @@ export default function StatusBadge({ status, label }: { status: string; label?:
     <span
       className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[11px] font-medium whitespace-nowrap ${CLASSES[tone]}`}
     >
-      {status === "running" && <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />}
+      {(status === "running" || status === "waiting_children") && <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />}
       {label ?? statusLabel(status)}
     </span>
   );

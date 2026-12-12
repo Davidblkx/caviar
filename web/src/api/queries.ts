@@ -33,6 +33,16 @@ export function useJob(id: string | undefined) {
   });
 }
 
+/** Child jobs of a job's `for_each` steps (refreshed by SSE job events). */
+export function useJobChildren(id: string | undefined, poll = false) {
+  return useQuery({
+    queryKey: ["jobs", id, "children"],
+    queryFn: () => call(api.GET("/api/v1/jobs/{id}/children", { params: { path: { id: id! } } })),
+    enabled: !!id,
+    refetchInterval: poll ? 10_000 : false,
+  });
+}
+
 export interface HistoryFilter {
   status?: HistoryStatus;
   workflow_id?: string;

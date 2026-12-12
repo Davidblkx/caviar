@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { Archive, ArrowLeft, Ban, Bell, RefreshCw, RotateCcw } from "lucide-react";
 import { ApiError } from "../../api/client.ts";
-import { useHistoryEntry, useJob, useNodeCatalog } from "../../api/queries.ts";
+import { useHistoryEntry, useJob, useJobChildren, useNodeCatalog } from "../../api/queries.ts";
 import { asResults, asTrace, type NodeResults, type TraceEntry, type WorkflowDefinition } from "../../api/types.ts";
 import { FailedOutputText } from "../../components/FailedOutput.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
@@ -10,6 +10,7 @@ import { Button, EmptyState, ErrorBanner, JsonView, Spinner, Tabs } from "../../
 import { durationBetween, formatDateTime, formatDuration, humanize, shortId } from "../../lib/format.ts";
 import { useNow } from "../../lib/useNow.ts";
 import TraceCanvas, { asDefinition } from "./TraceCanvas.tsx";
+import SubJobsPanel, { latestBatches } from "./SubJobsPanel.tsx";
 import WorkspaceFilesPanel from "./WorkspaceFilesPanel.tsx";
 import { useJobActions } from "./jobActions.ts";
 
@@ -34,7 +35,12 @@ interface JobView {
   trace: TraceEntry[];
   results: NodeResults;
   snapshot: WorkflowDefinition | null;
+  /** Set for a `for_each` child job. */
+  parent: { jobId: string; nodeId: string | null; index: number | null } | null;
 }
+
+const parentOf = (e: { parent_job_id?: string | null; parent_node_id?: string | null; item_index?: number | null }) =>
+  e.parent_job_id ? { jobId: e.parent_job_id, nodeId: e.parent_node_id ?? null, index: e.item_index ?? null } : null;
 
 export default function JobDetailPage({ source }: { source: "job" | "history" }) {
   const { id } = useParams();
@@ -72,6 +78,7 @@ export default function JobDetailPage({ source }: { source: "job" | "history" })
       trace: asTrace(d.trace),
       results: asResults(d.results),
       snapshot: asDefinition(d.workflow_snapshot),
+      parent: parentOf(d.job),
     };
   } else if (source === "history" && history.data) {
     const d = history.data;
@@ -95,13 +102,14 @@ export default function JobDetailPage({ source }: { source: "job" | "history" })
       trace: asTrace(d.trace),
       results: asResults(d.results),
       snapshot: asDefinition(d.workflow_snapshot),
+      parent: parentOf(d.entry),
     };
   }
   if (!view) return <Spinner />;
   return <JobDetail key={view.id} view={view} />;
 }
 
-type Tab = "step" | "io" | "files";
+type Tab = "step" | "io" | "files" | "children";
 
 function JobDetail({ view }: { view: JobView }) {
   const navigate = useNavigate();
@@ -110,12 +118,17 @@ function JobDetail({ view }: { view: JobView }) {
   const { busy, retry, cancel, dismiss } = useJobActions();
   const lastNode = view.trace.at(-1)?.node_id ?? view.currentNodeId;
   const [selected, setSelected] = useState<string | null>(lastNode);
-  const [tab, setTab] = useState<Tab>("step");
+  const waiting = view.status === "waiting_children";
+  const [tab, setTab] = useState<Tab>(waiting ? "children" : "step");
+  const children = useJobChildren(view.id, waiting).data ?? [];
+  const current = latestBatches(children);
+  const childrenDone = current.filter((c) => ["completed", "failed", "cancelled"].includes(c.status)).length;
 
   const duration = durationBetween(view.startedAt, view.endedAt ?? now);
   const tabs: { id: Tab; label: string }[] = [
     { id: "step", label: "Step trace" },
     { id: "io", label: "Job I/O" },
+    ...(children.length ? [{ id: "children" as const, label: `Sub-jobs ${childrenDone}/${current.length}` }] : []),
     ...(view.live ? [{ id: "files" as const, label: "Workspace files" }] : []),
   ];
 
@@ -139,6 +152,15 @@ function JobDetail({ view }: { view: JobView }) {
             <span>started {formatDateTime(view.startedAt)}</span>
             <span>{view.endedAt ? "took" : "running for"} {formatDuration(duration)}</span>
           </div>
+          {view.parent && (
+            <div className="mt-1 inline-flex items-center gap-1 rounded border border-subtle bg-elevated px-1.5 py-0.5 text-[11px] text-muted">
+              Sub-job{view.parent.index != null && ` #${view.parent.index + 1}`} of parent job
+              <Link to={`/jobs/${view.parent.jobId}`} className="font-mono text-accent-blue hover:underline" title={view.parent.jobId}>
+                {shortId(view.parent.jobId)}
+              </Link>
+              {view.parent.nodeId && <span className="font-mono">({view.parent.nodeId})</span>}
+            </div>
+          )}
         </div>
         <div className="ml-auto flex flex-wrap gap-1.5">
           {view.status === "waiting_user" && (
@@ -200,6 +222,7 @@ function JobDetail({ view }: { view: JobView }) {
               </div>
             )}
             {tab === "files" && view.live && <WorkspaceFilesPanel jobId={view.id} />}
+            {tab === "children" && <SubJobsPanel jobs={children} />}
           </div>
         </aside>
       </div>
@@ -214,6 +237,7 @@ const OUTCOME_TONE: Record<string, string> = {
   wait_until: "text-accent-purple",
   retry: "text-accent-purple",
   fail: "text-accent-red",
+  waiting_children: "text-accent-blue",
 };
 
 function StepPanel({ view, selected, onSelect }: { view: JobView; selected: string | null; onSelect: (id: string) => void }) {

@@ -62,6 +62,28 @@ Each child gets `{{$input.invoice.id}}`; the parent continues once every approva
 }
 ```
 
+### 3. Pair with Complex Types
+
+Give the sub-workflow an **Input type** (Workflow settings → Input type), e.g. `InvoiceItem` with `label: string*`, `cents: integer*`. Then:
+
+- the Studio's sub-workflow picker shows it as `Process item (InvoiceItem)`;
+- inside the sub-workflow, the `{ } Var` picker offers `{{$input.label}}` and `{{$input.cents}}`;
+- a manual run of the sub-workflow on its own gets a typed form, handy to test one element.
+
+In the parent, map the elements to that shape first (with `transform` and `map`), or let an LLM node with the same output type produce them:
+
+```json
+{
+  "items": "{{extract.parsed.items}}",
+  "workflow_id": "<Process item id>"
+}
+```
+
+## In the Studio and Jobs pages
+
+- **Studio**: `workflow_id` is a dropdown of your workflows (the one being edited is left out), with an *Open sub-workflow ↗* link; `on_item_error` is a dropdown too. Both have a *raw JSON* switch, e.g. to use a template.
+- **Jobs**: a waiting parent shows **Waiting for sub-jobs**; its page has a **Sub-jobs** tab with progress (`3 / 5 completed · 0 failed`) and a row per element linking to each child. Child jobs carry a **Sub-job #n** badge in the lists and link back to their parent.
+
 ## Tips & Gotchas
 
 - **Cancelling** a waiting parent cancels its children. A child cancelled by hand counts as failed for the error policy.

@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { Ban, RotateCcw, RefreshCw, Archive, Bell } from "lucide-react";
 import type { JobSummary } from "../../api/types.ts";
+import SubJobBadge from "./SubJobBadge.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
 import { Button, EmptyState } from "../../components/ui.tsx";
 import { relativeTime, shortId } from "../../lib/format.ts";
@@ -39,7 +40,10 @@ export default function ActiveJobsTable({ jobs, now }: { jobs: JobSummary[]; now
                   {shortId(j.id)}
                 </Link>
               </td>
-              <td className="max-w-[220px] truncate px-2 py-2 text-bright">{j.workflow_name}</td>
+              <td className="max-w-[220px] truncate px-2 py-2 text-bright">
+                {j.parent_job_id && <SubJobBadge index={j.item_index} />}
+                {j.workflow_name}
+              </td>
               <td className="px-2 py-2 text-xs">
                 <span className="text-primary">{j.trigger_kind}</span>
                 {j.trigger_source && j.trigger_source !== j.trigger_kind && (

@@ -63,6 +63,9 @@ export function traceOverlay(
       case "wait_until":
         map.set(step.node_id, { state: "waiting", label: "sleeping" });
         break;
+      case "waiting_children":
+        map.set(step.node_id, { state: "waiting", label: "waiting for sub-jobs" });
+        break;
       case "retry":
         map.set(step.node_id, {
           state: "waiting",

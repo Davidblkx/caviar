@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import type { HistoryEntry } from "../../api/types.ts";
+import SubJobBadge from "./SubJobBadge.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
 import { EmptyState } from "../../components/ui.tsx";
 import { durationBetween, formatDateTime, formatDuration, shortId } from "../../lib/format.ts";
@@ -25,7 +26,10 @@ export default function HistoryTable({ entries }: { entries: HistoryEntry[] }) {
           {entries.map((h) => (
             <tr key={h.id} onClick={() => navigate(`/history/${h.id}`)} className="cursor-pointer border-b border-subtle last:border-0 hover:bg-hover/50">
               <td className="px-4 py-2 font-mono text-xs text-accent-blue">{shortId(h.id)}</td>
-              <td className="max-w-[220px] truncate px-2 py-2 text-bright">{h.workflow_name}</td>
+              <td className="max-w-[220px] truncate px-2 py-2 text-bright">
+                {h.parent_job_id && <SubJobBadge index={h.item_index} />}
+                {h.workflow_name}
+              </td>
               <td className="px-2 py-2 text-xs">
                 {h.trigger_kind}
                 {h.trigger_source && h.trigger_source !== h.trigger_kind && (

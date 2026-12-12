@@ -89,7 +89,7 @@ export interface TraceEntry {
   started_at: string;
   finished_at: string;
   duration_ms: number;
-  outcome: "next" | "complete" | "wait_user" | "wait_until" | "retry" | "fail";
+  outcome: "next" | "complete" | "wait_user" | "wait_until" | "retry" | "fail" | "waiting_children";
   branch?: string | null;
   error?: string | null;
   /** Partial output of a `retry`/`fail` attempt (e.g. an unparseable LLM reply). */

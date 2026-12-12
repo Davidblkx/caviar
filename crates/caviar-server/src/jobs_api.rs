@@ -27,6 +27,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_jobs))
         .routes(routes!(get_job))
+        .routes(routes!(list_children))
         .routes(routes!(list_workspace))
         .routes(routes!(download_workspace_file))
         .routes(routes!(resume_job))
@@ -138,6 +139,36 @@ async fn get_job(
         workflow_snapshot: json_or_null(&job.workflow_snapshot_json),
         waiting_prompt: job.waiting_prompt_json.as_deref().map(json_or_null),
     }))
+}
+
+/// Child jobs started by a job's `for_each` steps, live or archived (the parent may be
+/// either): newest batch first, then by element index.
+#[utoipa::path(get, path = "/jobs/{id}/children", tag = TAG, params(("id" = Uuid, Path)),
+    responses((status = 200, body = Vec<ChildJobDto>)))]
+async fn list_children(
+    State(state): State<AppState>,
+    _: RequireRead,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ChildJobDto>>, ApiError> {
+    let children = state.engine.jobs().list_children(parse_id(&id)?).await?;
+    Ok(Json(
+        children
+            .into_iter()
+            .map(|c| ChildJobDto {
+                id: c.id,
+                workflow_id: c.workflow_id,
+                workflow_name: c.workflow_name,
+                parent_node_id: c.link.parent_node_id,
+                item_index: c.link.item_index,
+                batch_id: c.link.batch_id,
+                status: c.status,
+                live: c.live,
+                last_error: c.last_error,
+                started_at: c.started_at,
+                finished_at: c.finished_at,
+            })
+            .collect(),
+    ))
 }
 
 /// Files in a queued job's workspace.

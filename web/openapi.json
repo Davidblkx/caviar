@@ -2745,6 +2745,40 @@
         }
       }
     },
+    "/api/v1/jobs/{id}/children": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Child jobs started by a job's `for_each` steps, live or archived (the parent may be\neither): newest batch first, then by element index.",
+        "operationId": "list_children",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ChildJobDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{id}/dismiss": {
       "post": {
         "tags": [
@@ -4559,6 +4593,73 @@
             ]
           },
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ChildJobDto": {
+        "type": "object",
+        "description": "A child job of a `for_each` step (`GET /jobs/{id}/children`), live or archived.",
+        "required": [
+          "id",
+          "workflow_id",
+          "workflow_name",
+          "parent_node_id",
+          "item_index",
+          "batch_id",
+          "status",
+          "live",
+          "started_at"
+        ],
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "One run of the step; a retried step starts a new batch (ids sort by time)."
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_index": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Position of the element (0-based)."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Still in the queue (`/jobs/{id}`) rather than archived (`/history/{id}`)."
+          },
+          "parent_node_id": {
+            "type": "string",
+            "description": "The parent's `for_each` node."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "A live status (`ready`, `running`, `waiting_*`, `failed`) or an archived one\n(`completed`, `failed`, `cancelled`)."
+          },
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workflow_name": {
             "type": "string"
           }
         }
