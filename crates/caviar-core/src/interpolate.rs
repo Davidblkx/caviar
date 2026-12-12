@@ -58,6 +58,18 @@ pub struct InterpolationScope<'a> {
     pub job_input: &'a RRValue,
     pub job_meta: JobMetaRef,
     pub node_results: &'a HashMap<String, StoredNodeResult>,
+    /// `$item` / `$index` inside `map`, `filter` and `find` expressions.
+    pub item: Option<&'a ItemBinding<'a>>,
+}
+
+/// The current element of an array helper (`map`, `filter`, `find`). Inside their
+/// expression `$item` and `$index` refer to it, shadowing same-named fields of `$`.
+#[derive(Debug, Clone, Copy)]
+pub struct ItemBinding<'a> {
+    pub item: &'a RRValue,
+    pub index: usize,
+    /// How many helpers enclose this one (bounded to stop runaway nesting).
+    pub depth: usize,
 }
 
 impl InterpolationScope<'_> {
@@ -67,6 +79,28 @@ impl InterpolationScope<'_> {
         let missing = || ExprError::MissingReference {
             path: reference.source.clone(),
         };
+        if let (Some(binding), RefRoot::Prev) = (self.item, &reference.root)
+            && let Some(((first, false), rest)) = reference.segments.split_first()
+        {
+            let index;
+            let base = match first.as_str() {
+                "item" => Some(binding.item),
+                "index" => {
+                    index = RRValue::Int(binding.index as i64);
+                    Some(&index)
+                }
+                _ => None,
+            };
+            if let Some(base) = base {
+                if rest.is_empty() {
+                    return Ok(base.clone());
+                }
+                return base
+                    .get_path(&render_path(rest))
+                    .cloned()
+                    .ok_or_else(missing);
+            }
+        }
         let job_value;
         let base: &RRValue = match &reference.root {
             RefRoot::Prev => self.prev_output.ok_or_else(missing)?,
@@ -184,7 +218,7 @@ fn parse_template(template: &str) -> Result<Vec<Piece>, InterpError> {
 
 /// Text form of a value inside a larger string: strings as-is, `null` as empty, arrays and
 /// maps as JSON.
-fn render(value: &RRValue) -> String {
+pub(crate) fn render(value: &RRValue) -> String {
     match value {
         RRValue::None => String::new(),
         RRValue::String(s) => s.to_string(),
@@ -326,6 +360,7 @@ mod tests {
                     correlation_id: Uuid::nil(),
                 },
                 node_results: &self.results,
+                item: None,
             }
         }
 

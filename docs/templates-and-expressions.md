@@ -54,6 +54,31 @@ Ordered from highest to lowest precedence:
 | `to_cents(val)` | 1 | Parses exact integer cents from numbers or formatted strings (`"12.34"`, `"1.234,56"`, `"€49,90"`, `"11.99€."`). Trailing punctuation is ignored; malformed groupings like `"11.99.5"` are errors. Integers are treated as whole units (`12` → `1200`), so never apply it to a value that is already in cents | `to_cents($total)` → `4990` |
 | `regex_extract(str, pattern[, group])` | 2–3 | Extracts the first match (or capture group index, default `1` if a group exists else `0`), or `null` if no match | `regex_extract($subject, "Order #(\\d+)", 1)` |
 
+### Array helpers
+
+Pure functions over arrays, for simple list work inside `transform` fields and `switch` cases without a sub-workflow. Each one fails with a type error when its first argument is not an array.
+
+| Function | Args | Description | Example |
+|---|---|---|---|
+| `first(arr)` / `last(arr)` | 1 | First / last element, or `null` when empty. A call result has no `.field` access: pluck first | `first(pluck($items, "name"))` |
+| `pluck(arr, path)` | 2 | The value at a dot path (`"amount"`, `"customer.name"`, `"lines.0"`) of every element; missing keys give `null` | `pluck($items, "amount_cents")` |
+| `filter(arr, "expr")` | 2 | Keeps the elements for which `expr` is truthy | `filter($items, "$item.amount > 100 && $item.currency == $input.currency")` |
+| `map(arr, "expr")` | 2 | The value of `expr` for every element | `map($items, "{ name: $item.label, cents: to_cents($item.price) }")` |
+| `find(arr, "expr")` | 2 | The first element for which `expr` is truthy, or `null` | `find($invoices, "$item.reference == $input.ref")` |
+| `join(arr, sep)` | 2 | Joins the non-null elements as text (arrays/maps as JSON) | `join(pluck($items, "name"), ", ")` |
+| `flatten(arr)` | 1 | Flattens one level of nested arrays | `flatten(pluck($orders, "lines"))` |
+| `unique(arr)` | 1 | Removes duplicates, keeping the first occurrence | `unique(pluck($items, "vendor"))` |
+| `sum(arr)` | 1 | Sum of numbers: an integer when every element is one, otherwise a float; `0` when empty; other values are an error | `sum(pluck($lines, "cents"))` |
+
+Inside the expression string of `filter`, `map` and `find`:
+
+- `$item` is the current element and `$index` its 0-based position. They shadow fields named `item` / `index` of the previous node's output (use `prev_node_id.item` for those).
+- Everything else still resolves: `$input`, `$job`, earlier nodes (`triage.parsed`), other fields of `$`.
+- Truthy means anything except `false`, `null`, `0`, `""`, `[]` and `{}`.
+- A literal expression string is checked when the workflow is validated. Quotes inside it are escaped: `filter($items, "$item.status == \"open\"")`.
+- Helpers can be nested (the inner `$item` wins), up to 8 levels.
+- There are no arithmetic operators: combine `map` with `sum`, or build maps, rather than computing `$item * 2`.
+
 ## 5. Finding Available Fields with the Studio Debugger
 
 Static node outputs are listed in each node's documentation and in the Studio's `+ Var` picker. For dynamic outputs (such as `openrouter`'s `parsed` JSON, `csv_reader`'s `rows`, or `request`'s `body`), set a **red breakpoint dot** on the node, run **Debug**, and:

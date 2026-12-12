@@ -1,6 +1,6 @@
 # Transform (`transform`)
 
-Builds a new JSON map from `fields`. Use it to reshape data, normalize amounts with `to_cents`, extract values with `regex_extract`, set fallbacks with `??`, or prepare clean inputs for downstream nodes.
+Builds a new JSON map from `fields`. Use it to reshape data, normalize amounts with `to_cents`, extract values with `regex_extract`, work with lists using the array helpers (`filter`, `map`, `pluck`, `sum`, …, see [Templates & Expressions](../templates-and-expressions.md#array-helpers)), set fallbacks with `??`, or prepare clean inputs for downstream nodes.
 
 ## Inputs
 
@@ -69,6 +69,20 @@ Output:
   "fields": {
     "order_id": "regex_extract($subject, \"Order #([A-Z0-9-]+)\", 1) ?? \"unknown\"",
     "is_amazon": "contains(lower($from), \"amazon\")"
+  }
+}
+```
+
+### 4. Summarize invoice lines with array helpers
+
+```json
+{
+  "eval_expressions": true,
+  "fields": {
+    "total_cents": "sum(map($lines, \"to_cents($item.price)\"))",
+    "big_lines": "filter($lines, \"to_cents($item.price) > 10000\")",
+    "labels": "join(unique(pluck($lines, \"label\")), \", \")",
+    "first_vat": "find($lines, \"$item.vat_rate == $input.vat_rate\") ?? null"
   }
 }
 ```

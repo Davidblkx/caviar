@@ -11,6 +11,15 @@
 //! References use the interpolation path syntax (see [`crate::interpolate`]). A reference to
 //! a missing path is an error, except on the left of `??` and inside `exists(...)`; `&&` and
 //! `||` short-circuit, so `exists(a.b) && a.b == 1` never fails.
+//!
+//! Array helpers: `first`, `last`, `pluck(arr, "a.b")`, `join(arr, sep)`, `flatten`,
+//! `unique`, `sum`, and `map` / `filter` / `find(arr, "expr")`, whose expression string is
+//! evaluated per element with `$item` and `$index` bound (outer references still work):
+//!
+//! ```text
+//! filter($items, "$item.amount > 100 && $item.currency == $input.currency")
+//! sum(map($lines, "$item.cents"))
+//! ```
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -18,10 +27,13 @@ use std::fmt;
 
 use rr_value::RRValue;
 
-use crate::interpolate::{InterpolationScope, render_path};
+use crate::interpolate::{InterpolationScope, ItemBinding, render, render_path};
 
 /// Largest compiled regex accepted by `regex_extract`, bounding memory use.
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
+/// Deepest nesting of `map` / `filter` / `find` expressions.
+const MAX_ITEM_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ExprError {
@@ -99,6 +111,16 @@ pub enum Func {
     Trim,
     ToCents,
     RegexExtract,
+    First,
+    Last,
+    Pluck,
+    Filter,
+    Map,
+    Find,
+    Join,
+    Flatten,
+    Unique,
+    Sum,
 }
 
 impl Func {
@@ -115,13 +137,30 @@ impl Func {
             "trim" => Self::Trim,
             "to_cents" => Self::ToCents,
             "regex_extract" => Self::RegexExtract,
+            "first" => Self::First,
+            "last" => Self::Last,
+            "pluck" => Self::Pluck,
+            "filter" => Self::Filter,
+            "map" => Self::Map,
+            "find" => Self::Find,
+            "join" => Self::Join,
+            "flatten" => Self::Flatten,
+            "unique" => Self::Unique,
+            "sum" => Self::Sum,
             _ => return None,
         })
     }
 
     fn arity(self) -> (usize, usize) {
         match self {
-            Self::Contains | Self::StartsWith | Self::EndsWith => (2, 2),
+            Self::Contains
+            | Self::StartsWith
+            | Self::EndsWith
+            | Self::Pluck
+            | Self::Filter
+            | Self::Map
+            | Self::Find
+            | Self::Join => (2, 2),
             Self::RegexExtract => (2, 3),
             _ => (1, 1),
         }
@@ -556,6 +595,13 @@ impl Parser {
                 {
                     compile_regex(pattern)?;
                 }
+                // A literal per-item expression is checked now, like a literal regex.
+                if matches!(func, Func::Filter | Func::Map | Func::Find)
+                    && let Expr::Literal(RRValue::String(src)) = &args[1]
+                {
+                    parse_expr(src)
+                        .map_err(|e| syntax(pos, format!("in the `{name}` expression: {e}")))?;
+                }
                 Expr::Call(func, args)
             }
             other => return Err(syntax(pos, format!("unexpected token {other:?}"))),
@@ -781,8 +827,177 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
                 .and_then(|caps| caps.get(group))
                 .map_or(RRValue::None, |m| RRValue::from(m.as_str()))
         }
+        Func::First => as_array(arg(0), "first")?
+            .first()
+            .cloned()
+            .unwrap_or(RRValue::None),
+        Func::Last => as_array(arg(0), "last")?
+            .last()
+            .cloned()
+            .unwrap_or(RRValue::None),
+        Func::Pluck => {
+            let path = as_str(arg(1), "pluck")?;
+            RRValue::Array(
+                as_array(arg(0), "pluck")?
+                    .iter()
+                    .map(|item| pluck(item, path))
+                    .collect(),
+            )
+        }
+        Func::Filter | Func::Map | Func::Find => {
+            return iterate(func, as_array(arg(0), func.name())?, arg(1), scope);
+        }
+        Func::Join => {
+            let sep = as_str(arg(1), "join")?;
+            let parts: Vec<String> = as_array(arg(0), "join")?
+                .iter()
+                .filter(|v| !matches!(v, RRValue::None))
+                .map(render)
+                .collect();
+            RRValue::from(parts.join(sep))
+        }
+        Func::Flatten => {
+            let mut out = Vec::new();
+            for item in as_array(arg(0), "flatten")? {
+                match item {
+                    RRValue::Array(inner) => out.extend(inner.iter().cloned()),
+                    other => out.push(other.clone()),
+                }
+            }
+            RRValue::Array(out)
+        }
+        Func::Unique => {
+            let mut out: Vec<RRValue> = Vec::new();
+            for item in as_array(arg(0), "unique")? {
+                if !out.iter().any(|seen| values_equal(seen, item)) {
+                    out.push(item.clone());
+                }
+            }
+            RRValue::Array(out)
+        }
+        Func::Sum => sum(as_array(arg(0), "sum")?)?,
         Func::Exists => unreachable!("handled above"),
     })
+}
+
+impl Func {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Filter => "filter",
+            Self::Map => "map",
+            Self::Find => "find",
+            _ => "function",
+        }
+    }
+}
+
+fn as_array<'v>(v: &'v RRValue, func: &str) -> Result<&'v [RRValue], ExprError> {
+    match v {
+        RRValue::Array(items) => Ok(items),
+        other => Err(type_err(format!(
+            "{func} expects an array, found {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// `pluck`'s lookup: dot-separated keys (array indexes allowed); missing → null.
+fn pluck(item: &RRValue, path: &str) -> RRValue {
+    let mut current = item;
+    for segment in path.split('.').filter(|s| !s.is_empty()) {
+        let next = match current {
+            RRValue::Map(map) => map.get(segment),
+            RRValue::Array(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i)),
+            _ => None,
+        };
+        match next {
+            Some(v) => current = v,
+            None => return RRValue::None,
+        }
+    }
+    current.clone()
+}
+
+/// Truthiness for `filter` / `find`: `false`, `null`, `0`, `""` and empty collections are
+/// false; everything else is true.
+fn truthy(v: &RRValue) -> bool {
+    match v {
+        RRValue::None => false,
+        RRValue::Bool(b) => *b,
+        RRValue::Int(n) => *n != 0,
+        RRValue::Float(f) => *f != 0.0,
+        RRValue::String(s) => !s.is_empty(),
+        RRValue::Array(a) => !a.is_empty(),
+        RRValue::Map(m) => !m.is_empty(),
+    }
+}
+
+/// `map` / `filter` / `find`: parses the expression once, then evaluates it per element
+/// with `$item` / `$index` bound on top of the outer scope.
+fn iterate(
+    func: Func,
+    items: &[RRValue],
+    src: &RRValue,
+    scope: &InterpolationScope<'_>,
+) -> Result<RRValue, ExprError> {
+    let name = func.name();
+    let src = as_str(src, name)?;
+    let depth = scope.item.map_or(0, |b| b.depth) + 1;
+    if depth > MAX_ITEM_DEPTH {
+        return Err(type_err(format!(
+            "{name} is nested more than {MAX_ITEM_DEPTH} levels deep"
+        )));
+    }
+    let expr = parse_expr(src).map_err(|e| match e {
+        ExprError::Syntax { pos, message } => {
+            type_err(format!("in the {name} expression at {pos}: {message}"))
+        }
+        other => other,
+    })?;
+    let mut out = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let binding = ItemBinding { item, index, depth };
+        let inner = InterpolationScope {
+            item: Some(&binding),
+            ..*scope
+        };
+        let value = eval_expr(&expr, &inner)?;
+        match func {
+            Func::Map => out.push(value),
+            Func::Filter if truthy(&value) => out.push(item.clone()),
+            Func::Find if truthy(&value) => return Ok(item.clone()),
+            _ => {}
+        }
+    }
+    Ok(match func {
+        Func::Find => RRValue::None,
+        _ => RRValue::Array(out),
+    })
+}
+
+/// `sum`: an integer while every element is one (checked), a float otherwise.
+fn sum(items: &[RRValue]) -> Result<RRValue, ExprError> {
+    let mut int_total: i64 = 0;
+    let mut float_total: Option<f64> = None;
+    for item in items {
+        match (item, float_total.as_mut()) {
+            (RRValue::Int(n), None) => {
+                int_total = int_total
+                    .checked_add(*n)
+                    .ok_or_else(|| type_err("integer overflow in sum"))?;
+            }
+            (RRValue::Int(n), Some(f)) => *f += *n as f64,
+            (RRValue::Float(x), None) => float_total = Some(int_total as f64 + x),
+            (RRValue::Float(x), Some(f)) => *f += x,
+            (other, _) => {
+                return Err(type_err(format!(
+                    "sum expects numbers, found {}",
+                    other.type_name()
+                )));
+            }
+        }
+    }
+    Ok(float_total.map_or(RRValue::Int(int_total), RRValue::Float))
 }
 
 /// Converts an amount to integer cents without floating-point drift.
@@ -942,6 +1157,7 @@ mod tests {
                     correlation_id: Uuid::nil(),
                 },
                 node_results: &self.results,
+                item: None,
             }
         }
 
@@ -1146,5 +1362,127 @@ mod tests {
         }
         assert!(matches!(f.eval("$name && true"), Err(ExprError::Type(_))));
         assert!(eval_bool(&parse_expr("$a").unwrap(), &f.scope()).is_err());
+    }
+
+    #[test]
+    fn array_helpers() {
+        let f = Fixture::new();
+        let ok = |src: &str| f.eval(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(ok("first([10, 20])"), RRValue::Int(10));
+        assert_eq!(ok("first([])"), RRValue::None);
+        assert_eq!(ok("last([10, 20])"), RRValue::Int(20));
+        assert_eq!(ok("last([])"), RRValue::None);
+        assert_eq!(
+            ok(r#"pluck([{a: {b: 1}}, {a: {b: 2}}, {a: 3}], "a.b")"#),
+            rr_value!([1, 2, RRValue::None])
+        );
+        assert_eq!(ok(r#"pluck(triage.items, "name")"#), rr_value!(["kWh"]));
+        assert_eq!(
+            ok(r#"filter([1, 2, 3, 4], "$item > 2")"#),
+            rr_value!([3, 4])
+        );
+        assert_eq!(
+            ok(r#"map([1, 2, 3], "{v: $item, i: $index}")"#),
+            rr_value!([{ v: 1, i: 0 }, { v: 2, i: 1 }, { v: 3, i: 2 }])
+        );
+        assert_eq!(
+            ok(r#"find([{id: 1}, {id: 2}], "$item.id == 2")"#),
+            rr_value!({ id: 2 })
+        );
+        assert_eq!(ok(r#"find([1], "$item > 5")"#), RRValue::None);
+        assert_eq!(
+            ok(r#"join(["a", "b", null, "c", 1], ", ")"#),
+            RRValue::from("a, b, c, 1")
+        );
+        assert_eq!(ok("flatten([[1, 2], [3], 4])"), rr_value!([1, 2, 3, 4]));
+        assert_eq!(ok("unique([1, 2, 1, 3, 2])"), rr_value!([1, 2, 3]));
+        assert_eq!(ok("sum([10, 20, 30])"), RRValue::Int(60));
+        assert_eq!(ok("sum([1.5, 2.5])"), RRValue::Float(4.0));
+        assert_eq!(ok("sum([1, 0.5])"), RRValue::Float(1.5));
+        assert_eq!(ok("sum([])"), RRValue::Int(0));
+        // Helpers compose.
+        assert_eq!(
+            ok(
+                r#"sum(pluck(filter([{c: 5, ok: true}, {c: 7, ok: false}, {c: 1, ok: true}], "$item.ok"), "c"))"#
+            ),
+            RRValue::Int(6)
+        );
+    }
+
+    #[test]
+    fn item_expressions_see_the_outer_scope() {
+        let f = Fixture::new();
+        // `$a` is a field of the previous output; `$input` and node results resolve too.
+        assert_eq!(
+            f.eval(r#"filter([{s: 1}, {s: 2}], "$item.s == $a")"#)
+                .unwrap(),
+            rr_value!([{ s: 1 }])
+        );
+        assert_eq!(
+            f.eval(r#"filter(["x", "z"], "contains($input.tags, $item)")"#)
+                .unwrap(),
+            rr_value!(["x"])
+        );
+        assert_eq!(
+            f.eval(r#"map([1], "triage.$branch")"#).unwrap(),
+            rr_value!(["invoice"])
+        );
+        // Nested helpers: the inner `$item` shadows the outer one.
+        assert_eq!(
+            f.eval(r#"map([[1, 2], [3]], "sum(map($item, \"$item\"))")"#)
+                .unwrap(),
+            rr_value!([3, 3])
+        );
+        // Outside a helper, `$item` is still a field of `$`.
+        assert!(matches!(
+            f.eval("$item"),
+            Err(ExprError::MissingReference { .. })
+        ));
+    }
+
+    #[test]
+    fn array_helper_errors() {
+        let f = Fixture::new();
+        for src in [
+            "first($name)",
+            "last(1)",
+            r#"pluck($a, "x")"#,
+            "pluck([], 1)",
+            r#"join([1], 2)"#,
+            r#"sum([1, "2"])"#,
+            r#"filter($name, "true")"#,
+            "map([1], 2)",
+            r#"filter([1], "$missing.x")"#,
+        ] {
+            assert!(f.eval(src).is_err(), "{src} should fail");
+        }
+        assert!(matches!(f.eval(r#"sum(["2"])"#), Err(ExprError::Type(_))));
+        // A literal per-item expression is validated at parse time.
+        assert!(matches!(
+            parse_expr(r#"filter($items, "$item >")"#),
+            Err(ExprError::Syntax { .. })
+        ));
+        assert!(matches!(
+            parse_expr("map([1])"),
+            Err(ExprError::Syntax { .. })
+        ));
+        // A dynamic expression string is parsed when evaluated: `$name` is "Ana", a
+        // reference to a node that does not exist.
+        assert!(matches!(
+            f.eval("map([1], $name)"),
+            Err(ExprError::MissingReference { .. })
+        ));
+        assert!(matches!(
+            f.eval(r#"map([1], join(["$item", ">"], " "))"#),
+            Err(ExprError::Type(_))
+        ));
+        // Runaway nesting is bounded.
+        let mut src = String::from("$item");
+        for _ in 0..10 {
+            let escaped = src.replace('\\', r"\\").replace('"', "\\\"");
+            src = format!(r#"map([1], "{escaped}")"#);
+        }
+        let err = f.eval(&src).unwrap_err();
+        assert!(err.to_string().contains("nested"), "{err}");
     }
 }

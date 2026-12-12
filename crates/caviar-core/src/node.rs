@@ -387,6 +387,7 @@ impl NodeContext {
                 correlation_id: self.correlation_id,
             },
             node_results: &self.node_results,
+            item: None,
         }
     }
 }

@@ -2,7 +2,7 @@
 
 Reference documentation and practical examples for every built-in node in Caviar.
 
-See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ... }}` placeholders, path syntax, and helper functions (`to_cents`, `regex_extract`, `contains`, etc.).
+See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ... }}` placeholders, path syntax, and helper functions (`to_cents`, `regex_extract`, `contains`, array helpers such as `filter` / `map` / `sum`, etc.).
 
 ## Flow
 

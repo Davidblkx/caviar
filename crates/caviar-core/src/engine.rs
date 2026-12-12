@@ -549,6 +549,7 @@ impl Engine {
                 correlation_id: job.correlation_id,
             },
             node_results: &results,
+            item: None,
         };
 
         let preview =
