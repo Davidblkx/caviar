@@ -97,12 +97,15 @@ export default function NodeInspector({
         </label>
       </div>
 
-      <OutputTypeField
-        value={node.data.output_type_id ?? null}
-        types={types.data ?? []}
-        llm={LLM_NODE_KEYS.has(node.data.node_key)}
-        onChange={(output_type_id) => onChange({ output_type_id })}
-      />
+      {/* Gemini enforces its type through the `output_type_id` input instead. */}
+      {node.data.node_key !== "gemini" && (
+        <OutputTypeField
+          value={node.data.output_type_id ?? null}
+          types={types.data ?? []}
+          llm={LLM_NODE_KEYS.has(node.data.node_key)}
+          onChange={(output_type_id) => onChange({ output_type_id })}
+        />
+      )}
 
       {entry && entry.inputs.length > 0 && (
         <section className="flex flex-col gap-3">
@@ -116,6 +119,28 @@ export default function NodeInspector({
                 onRenameBranch={onRenameBranch}
                 scope={scope}
               />
+            ) : entry.key === "gemini" && field.name === "output_type_id" ? (
+              <StructuredOrRaw
+                key={`${node.id}:output_type_id`}
+                field={field}
+                value={node.data.input.output_type_id}
+                onChange={(v) => setInput("output_type_id", v)}
+                scope={scope}
+                hint="enforced JSON schema"
+              >
+                <OutputTypeField
+                  value={typeof node.data.input.output_type_id === "string" ? node.data.input.output_type_id || null : null}
+                  types={types.data ?? []}
+                  llm
+                  onChange={(id) => {
+                    // Keep the node's output type in step for parsed.… variable hints.
+                    const input = { ...node.data.input };
+                    if (id) input.output_type_id = id;
+                    else delete input.output_type_id;
+                    onChange({ input, output_type_id: id });
+                  }}
+                />
+              </StructuredOrRaw>
             ) : entry.key === "transform" && field.name === "fields" ? (
               <StructuredOrRaw
                 key={`${node.id}:fields:${node.data.output_type_id ?? ""}`}

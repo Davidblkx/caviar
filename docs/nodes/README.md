@@ -34,6 +34,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [CSV reader](csv_reader.md) | `csv_reader` | Parses a workspace CSV (UTF-8 / BOM / Latin-1) into row maps |
 | [Backup](backup.md) | `backup` | Copies workspace files into permanent storage (`file_ids`) |
 | [OpenRouter LLM](openrouter.md) | `openrouter` | Sends prompts to any OpenRouter model, with optional JSON parsing |
+| [Gemini LLM](gemini.md) | `gemini` | Calls Google Gemini, with structured JSON output enforced by a Complex Type |
 | [Telegram](telegram.md) | `telegram` | Sends a formatted notification through your configured Telegram bot |
 | [HTTP request](request.md) | `request` | Calls any HTTP(S) endpoint with custom method, headers, query, and body |
 

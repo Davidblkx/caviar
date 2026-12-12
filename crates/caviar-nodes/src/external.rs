@@ -13,7 +13,7 @@ use rr_value::RRValue;
 
 use crate::util::{
     extract_json_value, from_json, map, opt, opt_bool, opt_i64, opt_nonempty, req_str,
-    status_outcome, transport_error, try_node,
+    status_outcome, transport_error, truncate_chars, try_node,
 };
 
 fn to_json(value: &RRValue) -> serde_json::Value {
@@ -23,14 +23,6 @@ fn to_json(value: &RRValue) -> serde_json::Value {
 // ======================================================================= openrouter
 
 const OPENROUTER_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// Truncates to `max` characters (not bytes).
-fn truncate_chars(text: &str, max: usize) -> &str {
-    match text.char_indices().nth(max) {
-        Some((i, _)) => &text[..i],
-        None => text,
-    }
-}
 
 /// Chat completion through OpenRouter (or any OpenAI-compatible endpoint).
 pub struct OpenRouter {
@@ -474,16 +466,5 @@ impl Node for Request {
                 ("text", RRValue::from(text)),
             ]),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truncation() {
-        assert_eq!(truncate_chars("héllo", 2), "hé");
-        assert_eq!(truncate_chars("hi", 10), "hi");
     }
 }

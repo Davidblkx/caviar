@@ -8,6 +8,7 @@ pub mod external;
 pub mod files;
 pub mod finance;
 pub mod flow;
+pub mod gemini;
 pub mod human;
 pub mod packages;
 pub mod proton;
@@ -33,7 +34,7 @@ pub fn register_flow_and_human_nodes(registry: &mut NodeRegistry) -> Result<(), 
 }
 
 /// Registers `proton_mail_reader`, `proton_mail_download`, `pdf_reader`, `csv_reader`,
-/// `backup`, `openrouter`, `telegram` and `request`. HTTP nodes share `http`.
+/// `backup`, `openrouter`, `gemini`, `telegram` and `request`. HTTP nodes share `http`.
 pub fn register_io_external_nodes(
     registry: &mut NodeRegistry,
     http: reqwest::Client,
@@ -44,6 +45,7 @@ pub fn register_io_external_nodes(
     registry.register(Arc::new(files::CsvReader))?;
     registry.register(Arc::new(files::Backup))?;
     registry.register(Arc::new(external::OpenRouter::new(http.clone())))?;
+    registry.register(Arc::new(gemini::Gemini::new(http.clone())))?;
     registry.register(Arc::new(external::Telegram::new(http.clone())))?;
     registry.register(Arc::new(external::Request::new(http)))?;
     Ok(())

@@ -496,6 +496,24 @@ pub fn core_config_schema() -> Vec<ConfigFieldSchema> {
             T::String,
             "google/gemini-3.1-flash-lite",
         ),
+        // Gemini
+        ConfigFieldSchema::new(
+            "Gemini",
+            "nodes.gemini.api_key",
+            "API key",
+            "Google AI Studio API key (aistudio.google.com).",
+            T::String,
+            "",
+        )
+        .secret(),
+        ConfigFieldSchema::new(
+            "Gemini",
+            "nodes.gemini.default_model",
+            "Default model",
+            "Gemini model used when the node leaves model blank (e.g. gemini-2.5-flash).",
+            T::String,
+            "gemini-2.5-flash",
+        ),
         // Telegram
         ConfigFieldSchema::new(
             "Telegram",
@@ -577,6 +595,7 @@ mod tests {
             vec![
                 "nodes.proton.sidecar_token".to_string(),
                 API_KEY.into(),
+                "nodes.gemini.api_key".into(),
                 BOT_TOKEN.into()
             ]
         );
@@ -601,6 +620,34 @@ mod tests {
         assert_eq!(
             store.get_string(API_KEY).await.as_deref(),
             Some("sk-or-test")
+        );
+    }
+
+    #[tokio::test]
+    async fn gemini_api_key_is_redacted() {
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let mut update = RRValue::empty_map();
+        update
+            .set_path("nodes.gemini.api_key", "AIza-test")
+            .unwrap();
+        store.update(update).await.unwrap();
+        let (snapshot, schema) = store.redacted_snapshot().await;
+        assert_eq!(
+            snapshot.get_path("nodes.gemini.api_key"),
+            Some(&RRValue::from(HIDDEN_SENTINEL))
+        );
+        assert!(
+            schema
+                .iter()
+                .any(|f| f.path == "nodes.gemini.api_key" && f.is_secret)
+        );
+        assert_eq!(
+            store
+                .get_string("nodes.gemini.default_model")
+                .await
+                .as_deref(),
+            Some("gemini-2.5-flash")
         );
     }
 

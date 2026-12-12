@@ -126,6 +126,14 @@ pub fn transport_error(error: reqwest::Error) -> String {
     format!("{kind}: {}", error.without_url())
 }
 
+/// Truncates to `max` characters (not bytes).
+pub fn truncate_chars(text: &str, max: usize) -> &str {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => &text[..i],
+        None => text,
+    }
+}
+
 /// The usual outcome for an unsuccessful HTTP status: 408, 429 and 5xx are transient.
 pub fn status_outcome(service: &str, status: reqwest::StatusCode, detail: &str) -> NodeOutcome {
     let detail = detail.trim();
@@ -314,6 +322,12 @@ pub fn extract_json_value(raw: &str) -> Result<serde_json::Value, serde_json::Er
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn truncation() {
+        assert_eq!(truncate_chars("héllo", 2), "hé");
+        assert_eq!(truncate_chars("hi", 10), "hi");
+    }
 
     #[test]
     fn code_fences() {

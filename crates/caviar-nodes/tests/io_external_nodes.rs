@@ -884,3 +884,125 @@ async fn request_node_branches_on_status() {
     let job = h.run(bad, json!({})).await;
     assert_eq!(live_error(&h, job).await.0, JobStatus::Failed);
 }
+
+#[tokio::test]
+async fn gemini_structured_output_and_errors() {
+    use caviar_core::custom_types::CustomTypeService;
+    use caviar_core::sse::SseHub;
+    use caviar_nodes::gemini::Gemini;
+    use caviar_protocol::types::{CustomTypeInput, TypeFieldKind, TypeFieldSpec};
+
+    let api = MockServer::start().await;
+    let uri = api.uri();
+    let h = harness(move |r| {
+        r.register(Arc::new(Gemini::with_base_url(http(), uri)))
+            .unwrap();
+    })
+    .await;
+    h.set_config(json!({ "nodes": { "gemini": { "api_key": "AIza-test", "default_model": "gemini-test" } } }))
+        .await;
+    let types = CustomTypeService::new(h.db.clone(), SseHub::new());
+    let ty = types
+        .create(CustomTypeInput {
+            name: "Invoice".into(),
+            description: String::new(),
+            fields: vec![TypeFieldSpec {
+                name: "provider".into(),
+                description: String::new(),
+                required: true,
+                field_type: TypeFieldKind::String,
+            }],
+        })
+        .await
+        .unwrap();
+
+    let generate = |model: &str| {
+        Mock::given(method("POST"))
+            .and(path(format!("/models/{model}:generateContent")))
+            .and(header("x-goog-api-key", "AIza-test"))
+    };
+    generate("gemini-test")
+        .and(body_partial_json(json!({
+            "systemInstruction": { "parts": [{ "text": "Extract" }] },
+            "contents": [{ "role": "user", "parts": [{ "text": "Total 12" }] }],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": { "type": "object", "required": ["provider"] }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates": [{ "content": { "parts": [{ "text": "{\"provider\": \"EDP\"}" }] }, "finishReason": "STOP" }],
+            "usageMetadata": { "promptTokenCount": 3, "candidatesTokenCount": 4, "totalTokenCount": 7 }
+        })))
+        .mount(&api)
+        .await;
+    generate("busy-model")
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&api)
+        .await;
+    generate("bad-model")
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(json!({ "error": { "message": "model not found" } })),
+        )
+        .mount(&api)
+        .await;
+    generate("bad-schema")
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&api)
+        .await;
+
+    let wf = single(
+        &h,
+        "gemini",
+        json!({ "prompt": "{{$input.prompt}}", "system_prompt": "Extract", "model": "{{$input.model}}",
+                "output_type_id": "{{$input.type_id}}", "max_input_chars": 8 }),
+        &["ok"],
+    )
+    .await;
+    let type_id = ty.id.to_string();
+    let job = h
+        .run(
+            wf,
+            json!({ "prompt": "Total 12.50 EUR", "model": "", "type_id": type_id }),
+        )
+        .await;
+    let out = h.output(job).await;
+    assert_eq!(out["parsed"], json!({ "provider": "EDP" }));
+    assert_eq!(out["model"], "gemini-test");
+    assert_eq!(out["usage"]["total_tokens"], 7);
+
+    let job = h
+        .run(
+            wf,
+            json!({ "prompt": "x", "model": "busy-model", "type_id": "" }),
+        )
+        .await;
+    assert_eq!(live_error(&h, job).await.0, JobStatus::WaitingRetry);
+    for model in ["bad-model", "bad-schema"] {
+        let job = h
+            .run(wf, json!({ "prompt": "x", "model": model, "type_id": "" }))
+            .await;
+        let (status, error) = live_error(&h, job).await;
+        assert_eq!(status, JobStatus::Failed, "{model}");
+        assert!(!error.contains("AIza-test"), "{error}");
+    }
+    let job = h
+        .run(
+            wf,
+            json!({ "prompt": "x", "model": "", "type_id": uuid::Uuid::nil().to_string() }),
+        )
+        .await;
+    let (status, error) = live_error(&h, job).await;
+    assert_eq!(status, JobStatus::Failed);
+    assert!(error.contains("does not exist"), "{error}");
+
+    h.set_config(json!({ "nodes": { "gemini": { "api_key": "" } } }))
+        .await;
+    let job = h
+        .run(wf, json!({ "prompt": "x", "model": "", "type_id": "" }))
+        .await;
+    let (status, error) = live_error(&h, job).await;
+    assert_eq!(status, JobStatus::Failed);
+    assert!(error.contains("Settings → Gemini"), "{error}");
+}
