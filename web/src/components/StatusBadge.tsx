@@ -11,6 +11,7 @@ const TONES: Record<string, Tone> = {
   waiting_user: "amber",
   waiting_retry: "purple",
   waiting_time: "purple",
+  waiting_children: "blue",
   failed: "red",
   // history
   completed: "green",

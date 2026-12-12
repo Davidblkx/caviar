@@ -8,7 +8,7 @@ import HistoryTable from "../features/jobs/HistoryTable.tsx";
 import { humanize } from "../lib/format.ts";
 import { useNow } from "../lib/useNow.ts";
 
-const JOB_STATUSES: JobStatus[] = ["ready", "running", "waiting_user", "waiting_retry", "waiting_time", "failed"];
+const JOB_STATUSES: JobStatus[] = ["ready", "running", "waiting_user", "waiting_retry", "waiting_time", "waiting_children", "failed"];
 const HISTORY_STATUSES: HistoryStatus[] = ["completed", "failed", "cancelled"];
 const PAGE = 50;
 

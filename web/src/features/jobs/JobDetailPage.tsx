@@ -151,7 +151,7 @@ function JobDetail({ view }: { view: JobView }) {
               <Button size="sm" icon={Archive} busy={busy === `dismiss:${view.id}`} onClick={() => void dismiss(view.id)}>Dismiss</Button>
             </>
           )}
-          {view.live && ["ready", "waiting_retry", "waiting_time", "waiting_user"].includes(view.status) && (
+          {view.live && ["ready", "waiting_retry", "waiting_time", "waiting_user", "waiting_children"].includes(view.status) && (
             <Button size="sm" variant="ghost" icon={Ban} busy={busy === `cancel:${view.id}`} onClick={() => void cancel(view.id)}>Cancel</Button>
           )}
         </div>

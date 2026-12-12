@@ -15,6 +15,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [Deduplicate](deduplicate.md) | `deduplicate` | Filters out already-processed keys (single item or array) using persistent `dedup_keys` |
 | [Delay](delay.md) | `delay` | Pauses a job for a duration or until an RFC 3339 timestamp (survives restarts) |
 | [Transform](transform.md) | `transform` | Builds a new map from templates or expressions |
+| [For each](for_each.md) | `for_each` | Runs a sub-workflow per array element as child jobs and collects the outputs |
 
 ## Human-in-the-Loop
 

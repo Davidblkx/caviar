@@ -223,6 +223,33 @@ pub struct UserPromptSpec {
     pub details: Option<RRValue>,
 }
 
+/// What a `for_each` step does when a child job fails or is cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildErrorPolicy {
+    /// Cancel the remaining children and fail the step.
+    FailFast,
+    /// Wait for every child; failures become `null` results plus `errors` entries.
+    CollectAll,
+}
+
+impl ChildErrorPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FailFast => "fail_fast",
+            Self::CollectAll => "collect_all",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "fail_fast" => Some(Self::FailFast),
+            "collect_all" => Some(Self::CollectAll),
+            _ => None,
+        }
+    }
+}
+
 /// Result of one node execution.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeOutcome {
@@ -259,6 +286,14 @@ pub enum NodeOutcome {
         events: Vec<EmittedEvent>,
         /// Partial output of the attempt, kept in the trace for inspection.
         output: Option<RRValue>,
+    },
+    /// Start one child job of `workflow_id` per item (each item is its `$input`) and wait
+    /// for all of them. The step then takes `ok` with `{ results, errors, total,
+    /// succeeded, failed }` (or fails, per `on_item_error`).
+    SpawnChildren {
+        workflow_id: Uuid,
+        items: Vec<RRValue>,
+        on_item_error: ChildErrorPolicy,
     },
 }
 

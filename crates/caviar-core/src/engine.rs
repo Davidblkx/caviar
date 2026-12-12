@@ -12,7 +12,7 @@ use std::time::Duration;
 use caviar_protocol::debug::{DebugAdvanceAction, DebugPreviewResponse};
 use caviar_protocol::jobs::{HistoryStatus, JobStatus, RetryMode, TriggerKind};
 use caviar_protocol::sse::SseEvent;
-use caviar_storage::jobs::{JobRecord, JobRepo, NewJob};
+use caviar_storage::jobs::{ChildLink, ChildState, JobRecord, JobRepo, NewJob};
 use caviar_storage::workflows::WorkflowRepo;
 use caviar_storage::{SqlitePool, time};
 use chrono::{DateTime, Timelike, Utc};
@@ -28,7 +28,8 @@ use crate::custom_types::CustomTypeService;
 use crate::debug::DebugState;
 use crate::domain::DomainServices;
 use crate::event_bus::{
-    EngineError, EventDispatcher, EventOrigin, JobLineage, SpawnedJob, new_job,
+    DEFAULT_MAX_EVENT_DEPTH, EngineError, EventDispatcher, EventOrigin, JobLineage, SpawnedJob,
+    new_job,
 };
 use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
 use crate::expr::{ExprError, eval_bool, eval_expr, parse_expr};
@@ -37,8 +38,8 @@ use crate::interpolate::{
     InterpolationScope, JobMetaRef, StoredNodeResult, resolve_str, resolve_value,
 };
 use crate::node::{
-    DebugContext, EmittedEvent, Node, NodeContext, NodeOutcome, NodeRegistry, NodeServices,
-    ON_ERROR_BRANCH, RetryPolicy,
+    ChildErrorPolicy, DebugContext, EmittedEvent, Node, NodeContext, NodeOutcome, NodeRegistry,
+    NodeServices, ON_ERROR_BRANCH, RetryPolicy,
 };
 use crate::packages::PackageService;
 use crate::workflow::{
@@ -65,7 +66,7 @@ pub struct NodeTraceEntry {
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
     pub duration_ms: u64,
-    /// `next`, `complete`, `wait_user`, `wait_until`, `retry` or `fail`.
+    /// `next`, `complete`, `wait_user`, `wait_until`, `retry`, `fail` or `waiting_children`.
     pub outcome: String,
     pub branch: Option<String>,
     pub error: Option<String>,
@@ -82,7 +83,32 @@ fn outcome_kind(outcome: &NodeOutcome) -> &'static str {
         NodeOutcome::WaitUntil { .. } => "wait_until",
         NodeOutcome::Retry { .. } => "retry",
         NodeOutcome::Fail { .. } => "fail",
+        NodeOutcome::SpawnChildren { .. } => "waiting_children",
     }
+}
+
+/// What a child job's end changed for its family, to announce after commit.
+#[derive(Debug, Default)]
+struct ChildFollowUp {
+    /// A parent made runnable again: `(job_id, workflow_id, is_debug)`.
+    requeued: Option<(Uuid, Uuid, bool)>,
+    /// Jobs cancelled along the way: `(job_id, workflow_id)`.
+    cancelled: Vec<(Uuid, Uuid)>,
+}
+
+/// The `for_each` output for a finished batch.
+fn children_summary(results: Vec<RRValue>, errors: Vec<RRValue>) -> RRValue {
+    let total = results.len() as i64;
+    let failed = errors.len() as i64;
+    let mut value = RRValue::empty_map();
+    if let Some(m) = value.as_map_mut() {
+        m.insert("results".into(), RRValue::Array(results));
+        m.insert("errors".into(), RRValue::Array(errors));
+        m.insert("total".into(), RRValue::Int(total));
+        m.insert("succeeded".into(), RRValue::Int(total - failed));
+        m.insert("failed".into(), RRValue::Int(failed));
+    }
+    value
 }
 
 type Results = HashMap<String, StoredNodeResult>;
@@ -592,6 +618,13 @@ impl Engine {
         {
             tracing::warn!(%job_id, error = %e, "could not delete debug job workspace");
         }
+        // A session stopped while a `for_each` waits: its children are not needed anymore.
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
+        let mut follow = ChildFollowUp::default();
+        Self::cancel_children_in_tx(&mut tx, job_id, None, "parent job was stopped", &mut follow)
+            .await?;
+        tx.commit().await?;
+        self.announce_follow_up(follow).await;
         Ok(())
     }
 
@@ -650,15 +683,39 @@ impl Engine {
         status: HistoryStatus,
         reason: Option<&str>,
     ) -> Result<(), EngineError> {
-        let archived = self
-            .jobs
-            .archive_to_history(job.id, job.status, status, "null", &job.trace_json, reason)
-            .await?;
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
+        let archived = JobRepo::archive_to_history_in_tx(
+            &mut tx,
+            job.id,
+            job.status,
+            status,
+            "null",
+            &job.trace_json,
+            reason,
+        )
+        .await?;
         if !archived {
             return Err(EngineError::InvalidState(
                 "the job changed state meanwhile; try again".into(),
             ));
         }
+        // Children it was waiting for stop with it; a child's end may resume its parent.
+        let mut follow = ChildFollowUp::default();
+        Self::cancel_children_in_tx(
+            &mut tx,
+            job.id,
+            None,
+            "parent job was cancelled",
+            &mut follow,
+        )
+        .await?;
+        if let Some(link) = &job.parent {
+            let up = Self::child_finished_in_tx(&mut tx, link, true).await?;
+            follow.requeued = up.requeued;
+            follow.cancelled.extend(up.cancelled);
+        }
+        tx.commit().await?;
+        self.announce_follow_up(follow).await;
         if let Err(e) = self
             .services
             .workspaces
@@ -826,29 +883,45 @@ impl Engine {
         let debug_ctx = debug_state.as_ref().map(DebugState::to_context);
         let started_at = time::now();
         let node = self.registry.get(&step.node_key);
-        let outcome = match &node {
-            None => NodeOutcome::fail(format!("unknown node type `{}`", step.node_key)),
-            Some(node) => match self.node_context(&job, step, &trace, &results, debug_ctx) {
-                Err(e) => NodeOutcome::fail(format!("job data cannot be read: {e}")),
-                Ok(ctx) => {
-                    let input = if node.skips_auto_interpolation() {
-                        Ok(step.input.clone())
-                    } else {
-                        resolve_value(&step.input, &ctx.scope())
-                    };
-                    match input {
-                        Err(e) => NodeOutcome::fail(format!("could not resolve input: {e}")),
-                        Ok(input) => {
-                            let node = node.clone();
-                            // A panicking node fails its step instead of the worker.
-                            match tokio::spawn(async move { node.run(&ctx, input).await }).await {
-                                Ok(outcome) => outcome,
-                                Err(e) => NodeOutcome::fail(format!("node crashed: {e}")),
+        let outcome = if let Some(batch_id) = job.child_batch_id {
+            // The children this step waited for are done: collect them.
+            match self.collect_children(&job, batch_id).await? {
+                Some(outcome) => outcome,
+                None => return Ok(()),
+            }
+        } else {
+            match &node {
+                None => NodeOutcome::fail(format!("unknown node type `{}`", step.node_key)),
+                Some(node) => match self.node_context(&job, step, &trace, &results, debug_ctx) {
+                    Err(e) => NodeOutcome::fail(format!("job data cannot be read: {e}")),
+                    Ok(ctx) => {
+                        let input = if node.skips_auto_interpolation() {
+                            Ok(step.input.clone())
+                        } else {
+                            resolve_value(&step.input, &ctx.scope())
+                        };
+                        match input {
+                            Err(e) => NodeOutcome::fail(format!("could not resolve input: {e}")),
+                            Ok(input) => {
+                                let node = node.clone();
+                                // A panicking node fails its step instead of the worker.
+                                match tokio::spawn(async move { node.run(&ctx, input).await }).await
+                                {
+                                    Ok(outcome) => outcome,
+                                    Err(e) => NodeOutcome::fail(format!("node crashed: {e}")),
+                                }
                             }
                         }
                     }
-                }
-            },
+                },
+            }
+        };
+        // Nothing to wait for: the step finishes at once.
+        let outcome = match outcome {
+            NodeOutcome::SpawnChildren { items, .. } if items.is_empty() => {
+                NodeOutcome::next("ok", children_summary(Vec::new(), Vec::new()))
+            }
+            other => other,
         };
         let finished_at = time::now();
 
@@ -1075,6 +1148,318 @@ impl Engine {
                 self.fail_step(&job, step, results, &trace, &reason, &events, debug_state)
                     .await
             }
+            NodeOutcome::SpawnChildren {
+                workflow_id,
+                items,
+                on_item_error,
+            } => {
+                self.spawn_children(
+                    &job,
+                    step,
+                    results,
+                    &trace,
+                    (workflow_id, items, on_item_error),
+                    debug_state,
+                )
+                .await
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ for_each
+
+    /// Starts one child job per item and parks the parent in `waiting_children`,
+    /// atomically. A missing or invalid target, a cycle or a too-deep chain fails the step.
+    async fn spawn_children(
+        &self,
+        job: &JobRecord,
+        step: &WorkflowNode,
+        results: Results,
+        trace: &[NodeTraceEntry],
+        (workflow_id, items, policy): (Uuid, Vec<RRValue>, ChildErrorPolicy),
+        debug_state: Option<DebugState>,
+    ) -> Result<(), EngineError> {
+        let target = match self.workflows.get(workflow_id).await? {
+            None => None,
+            Some(row) => Some(WorkflowRecord::from_row(row)?),
+        };
+        let max_depth = self
+            .config
+            .get_i64("engine.max_event_depth")
+            .await
+            .and_then(|d| u32::try_from(d).ok())
+            .unwrap_or(DEFAULT_MAX_EVENT_DEPTH);
+        let checked = match &target {
+            None => Err(format!("target workflow {workflow_id} not found")),
+            Some(_)
+                if workflow_id == job.workflow_id
+                    || job.ancestor_workflow_ids.contains(&workflow_id) =>
+            {
+                Err(format!(
+                    "target workflow {workflow_id} is already part of this job's chain; \
+                     running it would loop"
+                ))
+            }
+            Some(_) if job.event_depth.saturating_add(1) > max_depth => Err(format!(
+                "sub-job chain too deep (more than {max_depth} levels, engine.max_event_depth)"
+            )),
+            Some(wf) => validate_workflow(&wf.definition, None, &[], &self.registry, &self.events)
+                .map_err(|issues| {
+                    format!(
+                        "target workflow `{}` is invalid: {}",
+                        wf.name,
+                        issues
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )
+                }),
+        };
+        let (workflow, entry) = match (target, checked) {
+            (Some(wf), Ok(entry)) => (wf, entry),
+            (_, Err(reason)) | (None, Ok(reason)) => {
+                return self
+                    .fail_step(job, step, results, trace, &reason, &[], debug_state)
+                    .await;
+            }
+        };
+
+        let batch_id = Uuid::now_v7();
+        let mut ancestors = job.ancestor_workflow_ids.clone();
+        ancestors.push(job.workflow_id);
+        let mut tx = caviar_storage::begin_write(self.pool()).await?;
+        let mut spawned = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let mut child: NewJob = new_job(
+                &workflow,
+                entry.clone(),
+                TriggerKind::SubJob,
+                format!("{} › {}", job.workflow_name, step.id),
+                JobLineage {
+                    correlation_id: Some(job.correlation_id),
+                    event_depth: job.event_depth + 1,
+                    ancestor_workflow_ids: ancestors.clone(),
+                },
+                item,
+            )?;
+            child.parent = Some(ChildLink {
+                parent_job_id: job.id,
+                parent_node_id: step.id.clone(),
+                item_index: index as i64,
+                batch_id,
+            });
+            JobRepo::insert_in_tx(&mut tx, &child).await?;
+            spawned.push(SpawnedJob {
+                job_id: child.id,
+                workflow_id: child.workflow_id,
+            });
+        }
+        if !JobRepo::set_waiting_children_in_tx(
+            &mut tx,
+            job.id,
+            batch_id,
+            policy.as_str(),
+            &serde_json::to_string(trace)?,
+        )
+        .await?
+        {
+            // Cancelled meanwhile: dropping the transaction discards the children too.
+            self.discard_stale_step(job);
+            return Ok(());
+        }
+        tx.commit().await?;
+        tracing::info!(job_id = %job.id, node = %step.id, children = spawned.len(), "waiting for child jobs");
+        self.sse_status(job, JobStatus::WaitingChildren);
+        self.announce_spawned(&spawned);
+        Ok(())
+    }
+
+    /// The outcome of a `for_each` step whose child batch is done, or `None` if a child
+    /// became active again meanwhile (e.g. a failed one was retried): the parent then
+    /// waits again.
+    async fn collect_children(
+        &self,
+        job: &JobRecord,
+        batch_id: Uuid,
+    ) -> Result<Option<NodeOutcome>, EngineError> {
+        let policy = job
+            .child_error_policy
+            .as_deref()
+            .and_then(ChildErrorPolicy::parse)
+            .unwrap_or(ChildErrorPolicy::FailFast);
+        let mut conn = self.pool().acquire().await?;
+        let children = JobRepo::list_children_in_tx(&mut conn, job.id, batch_id).await?;
+        drop(conn);
+        if children.iter().any(|c| c.state == ChildState::Active) {
+            let mut tx = caviar_storage::begin_write(self.pool()).await?;
+            if JobRepo::set_waiting_children_in_tx(
+                &mut tx,
+                job.id,
+                batch_id,
+                policy.as_str(),
+                &job.trace_json,
+            )
+            .await?
+            {
+                tx.commit().await?;
+                self.sse_status(job, JobStatus::WaitingChildren);
+            }
+            return Ok(None);
+        }
+        let mut results = Vec::with_capacity(children.len());
+        let mut errors = Vec::new();
+        let mut first_failure: Option<(i64, String)> = None;
+        for child in children {
+            let error = match child.state {
+                ChildState::Completed(output) => {
+                    results.push(serde_json::from_str(&output).unwrap_or(RRValue::None));
+                    continue;
+                }
+                ChildState::Failed(error) => {
+                    if first_failure.is_none() {
+                        first_failure = Some((child.item_index, error.clone()));
+                    }
+                    error
+                }
+                ChildState::Cancelled(error) => error,
+                ChildState::Active => unreachable!("checked above"),
+            };
+            results.push(RRValue::None);
+            let mut entry = RRValue::empty_map();
+            if let Some(m) = entry.as_map_mut() {
+                m.insert("index".into(), RRValue::Int(child.item_index));
+                m.insert("job_id".into(), RRValue::from(child.id.to_string()));
+                m.insert("error".into(), RRValue::from(error.as_str()));
+            }
+            errors.push(entry);
+        }
+        let summary = children_summary(results, errors);
+        if policy == ChildErrorPolicy::FailFast {
+            let failure = first_failure.or_else(|| {
+                summary
+                    .get("errors")
+                    .and_then(RRValue::as_array)
+                    .and_then(|e| e.first())
+                    .map(|e| {
+                        (
+                            e.get("index").and_then(RRValue::as_i64).unwrap_or(0),
+                            e.get("error")
+                                .and_then(RRValue::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        )
+                    })
+            });
+            if let Some((index, error)) = failure {
+                return Ok(Some(
+                    NodeOutcome::fail(format!("child job #{index} failed: {error}"))
+                        .with_output(summary),
+                ));
+            }
+        }
+        Ok(Some(NodeOutcome::next("ok", summary)))
+    }
+
+    /// A child job ended (completed, failed or cancelled) inside the caller's
+    /// transaction: under `fail_fast` a failure cancels its siblings, and once the whole
+    /// batch has ended the parent is made runnable to collect it.
+    async fn child_finished_in_tx(
+        conn: &mut sqlx::SqliteConnection,
+        link: &ChildLink,
+        failed: bool,
+    ) -> Result<ChildFollowUp, EngineError> {
+        let mut follow = ChildFollowUp::default();
+        let Some(parent) = JobRepo::get_in_tx(conn, link.parent_job_id).await? else {
+            return Ok(follow);
+        };
+        if parent.status != JobStatus::WaitingChildren
+            || parent.child_batch_id != Some(link.batch_id)
+        {
+            return Ok(follow);
+        }
+        let policy = parent
+            .child_error_policy
+            .as_deref()
+            .and_then(ChildErrorPolicy::parse)
+            .unwrap_or(ChildErrorPolicy::FailFast);
+        if failed && policy == ChildErrorPolicy::FailFast {
+            Self::cancel_children_in_tx(
+                conn,
+                parent.id,
+                Some(link.batch_id),
+                "cancelled: another child job failed (fail_fast)",
+                &mut follow,
+            )
+            .await?;
+        } else if !JobRepo::active_children_in_tx(conn, parent.id, Some(link.batch_id))
+            .await?
+            .is_empty()
+        {
+            return Ok(follow);
+        }
+        if JobRepo::requeue_parent_in_tx(conn, parent.id, link.batch_id).await? {
+            follow.requeued = Some((parent.id, parent.workflow_id, parent.is_debug()));
+        }
+        Ok(follow)
+    }
+
+    /// Cancels the live, non-failed children of `parent_id` (optionally one batch) and,
+    /// transitively, their own children.
+    async fn cancel_children_in_tx(
+        conn: &mut sqlx::SqliteConnection,
+        parent_id: Uuid,
+        batch_id: Option<Uuid>,
+        reason: &str,
+        follow: &mut ChildFollowUp,
+    ) -> Result<(), EngineError> {
+        let mut pending = JobRepo::active_children_in_tx(conn, parent_id, batch_id).await?;
+        while let Some(child) = pending.pop() {
+            if JobRepo::archive_to_history_in_tx(
+                conn,
+                child.id,
+                child.status,
+                HistoryStatus::Cancelled,
+                "null",
+                &child.trace_json,
+                Some(reason),
+            )
+            .await?
+            {
+                follow.cancelled.push((child.id, child.workflow_id));
+                pending.extend(JobRepo::active_children_in_tx(conn, child.id, None).await?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Announces (after commit) what a child's end changed: cancelled jobs are archived
+    /// and lose their workspace; a requeued parent wakes the worker.
+    async fn announce_follow_up(&self, follow: ChildFollowUp) {
+        for (job_id, workflow_id) in follow.cancelled {
+            if let Err(e) = self
+                .services
+                .workspaces
+                .open_job(job_id)
+                .delete_workspace()
+                .await
+            {
+                tracing::warn!(%job_id, error = %e, "could not delete the job workspace");
+            }
+            self.sse.send(SseEvent::JobArchived {
+                job_id,
+                workflow_id,
+                status: HistoryStatus::Cancelled,
+            });
+        }
+        if let Some((job_id, workflow_id, is_debug)) = follow.requeued {
+            self.sse.send(SseEvent::JobUpdated {
+                job_id,
+                workflow_id,
+                status: JobStatus::Ready,
+                is_debug,
+            });
+            self.dispatcher.notify_worker();
         }
     }
 
@@ -1299,6 +1684,10 @@ impl Engine {
             .dispatcher
             .dispatch_in_tx(&mut tx, &events, Some(&origin(job)))
             .await?;
+        let follow = match &job.parent {
+            Some(link) => Self::child_finished_in_tx(&mut tx, link, false).await?,
+            None => ChildFollowUp::default(),
+        };
         tx.commit().await?;
         self.sse.send(SseEvent::JobArchived {
             job_id: job.id,
@@ -1306,6 +1695,7 @@ impl Engine {
             status: HistoryStatus::Completed,
         });
         self.announce_spawned(&spawned);
+        self.announce_follow_up(follow).await;
         self.apply_retention(job.id).await;
         Ok(())
     }
@@ -1422,9 +1812,14 @@ impl Engine {
             .dispatcher
             .dispatch_in_tx(&mut tx, &events, Some(&origin(job)))
             .await?;
+        let follow = match &job.parent {
+            Some(link) => Self::child_finished_in_tx(&mut tx, link, true).await?,
+            None => ChildFollowUp::default(),
+        };
         tx.commit().await?;
         self.sse_status(job, JobStatus::Failed);
         self.announce_spawned(&spawned);
+        self.announce_follow_up(follow).await;
         Ok(())
     }
 

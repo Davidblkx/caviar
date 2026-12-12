@@ -1518,7 +1518,15 @@ export interface components {
             finished_at: string;
             /** Format: uuid */
             id: string;
+            /** Format: int64 */
+            item_index?: number | null;
             last_error?: string | null;
+            /**
+             * Format: uuid
+             * @description For a `for_each` child job: the parent job, its node and the element index.
+             */
+            parent_job_id?: string | null;
+            parent_node_id?: string | null;
             /** Format: date-time */
             started_at: string;
             status: components["schemas"]["HistoryStatus"];
@@ -1634,7 +1642,7 @@ export interface components {
          * @description State of a job still in the `jobs` table.
          * @enum {string}
          */
-        JobStatus: "ready" | "running" | "waiting_user" | "waiting_retry" | "waiting_time" | "debug_paused" | "failed";
+        JobStatus: "ready" | "running" | "waiting_user" | "waiting_retry" | "waiting_time" | "waiting_children" | "debug_paused" | "failed";
         /** @description A job still in the queue (`GET /jobs`). */
         JobSummaryDto: {
             /** Format: int32 */
@@ -1648,9 +1656,17 @@ export interface components {
             event_depth: number;
             /** Format: uuid */
             id: string;
+            /** Format: int64 */
+            item_index?: number | null;
             last_error?: string | null;
             /** Format: date-time */
             next_run_at?: string | null;
+            /**
+             * Format: uuid
+             * @description For a `for_each` child job: the parent job, its node and the element index.
+             */
+            parent_job_id?: string | null;
+            parent_node_id?: string | null;
             status: components["schemas"]["JobStatus"];
             trigger_kind: components["schemas"]["TriggerKind"];
             trigger_source: string;
@@ -1996,7 +2012,7 @@ export interface components {
          * @description What started a job.
          * @enum {string}
          */
-        TriggerKind: "manual" | "cron" | "event";
+        TriggerKind: "manual" | "cron" | "event" | "sub_job";
         /** @description The type of one field. */
         TypeFieldKind: {
             /** @enum {string} */

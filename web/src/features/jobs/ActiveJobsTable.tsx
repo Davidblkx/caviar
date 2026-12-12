@@ -6,7 +6,7 @@ import { Button, EmptyState } from "../../components/ui.tsx";
 import { relativeTime, shortId } from "../../lib/format.ts";
 import { useJobActions } from "./jobActions.ts";
 
-const CANCELLABLE = new Set(["ready", "waiting_retry", "waiting_time", "waiting_user"]);
+const CANCELLABLE = new Set(["ready", "waiting_retry", "waiting_time", "waiting_user", "waiting_children"]);
 
 export default function ActiveJobsTable({ jobs, now }: { jobs: JobSummary[]; now: number }) {
   const navigate = useNavigate();

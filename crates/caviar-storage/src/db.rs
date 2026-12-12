@@ -97,6 +97,83 @@ pub async fn connect_in_memory() -> Result<SqlitePool, StorageError> {
 mod tests {
     use super::*;
 
+    /// 0007 rebuilds `jobs` and `job_history`: existing rows keep every column, and the
+    /// widened CHECK constraints accept the new status and trigger kind.
+    #[tokio::test]
+    async fn job_tables_rebuild_keeps_rows() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().in_memory(true))
+            .await
+            .unwrap();
+        MIGRATOR.run_to(6, &pool).await.unwrap();
+        let t = "2026-01-01T00:00:00Z";
+        for sql in [
+            "INSERT INTO jobs (id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind,
+                               correlation_id, ancestor_workflows_json, status, current_node_id,
+                               results_json, debug_state_json, created_at, updated_at)
+             VALUES ('j1', 'w1', 'Wf', '{}', 'event', 'c1', '[\"w0\"]', 'waiting_user', 'n1',
+                     '{\"a\":1}', '{}', ?1, ?1)",
+            "INSERT INTO job_history (id, workflow_id, workflow_name, trigger_kind, correlation_id,
+                                      status, input_json, output_json, started_at, finished_at,
+                                      workflow_snapshot_json, results_json)
+             VALUES ('h1', 'w1', 'Wf', 'cron', 'c2', 'completed', '{}', '42', ?1, ?1, '{\"n\":1}',
+                     '{\"b\":2}')",
+        ] {
+            sqlx::query(sql).bind(t).execute(&pool).await.unwrap();
+        }
+
+        MIGRATOR.run(&pool).await.unwrap();
+
+        let job: (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT status, ancestor_workflows_json, results_json, debug_state_json,
+                        parent_job_id, child_batch_id FROM jobs WHERE id = 'j1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            job,
+            (
+                "waiting_user".into(),
+                "[\"w0\"]".into(),
+                "{\"a\":1}".into(),
+                "{}".into(),
+                None,
+                None
+            )
+        );
+        let history: (String, String, String, Option<String>) = sqlx::query_as(
+            "SELECT output_json, workflow_snapshot_json, results_json, parent_job_id
+             FROM job_history WHERE id = 'h1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            history,
+            ("42".into(), "{\"n\":1}".into(), "{\"b\":2}".into(), None)
+        );
+        sqlx::query(
+            "INSERT INTO jobs (id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind,
+                               correlation_id, status, current_node_id, parent_job_id,
+                               parent_batch_id, item_index, created_at, updated_at)
+             VALUES ('j2', 'w2', 'Child', '{}', 'sub_job', 'c1', 'waiting_children', 'n', 'j1',
+                     'b1', 0, ?1, ?1)",
+        )
+        .bind(t)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
     /// 0005 rebuilds `invoices`; rows that reference it (files, ledger links, packages)
     /// must survive, since dropping the old table with foreign keys on would cascade.
     #[tokio::test]

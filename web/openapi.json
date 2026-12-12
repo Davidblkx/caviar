@@ -5458,7 +5458,28 @@
             "type": "string",
             "format": "uuid"
           },
+          "item_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "For a `for_each` child job: the parent job, its node and the element index."
+          },
+          "parent_node_id": {
             "type": [
               "string",
               "null"
@@ -5773,6 +5794,7 @@
           "waiting_user",
           "waiting_retry",
           "waiting_time",
+          "waiting_children",
           "debug_paused",
           "failed"
         ]
@@ -5820,6 +5842,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "item_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "last_error": {
             "type": [
               "string",
@@ -5832,6 +5861,20 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "parent_job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "For a `for_each` child job: the parent job, its node and the element index."
+          },
+          "parent_node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "$ref": "#/components/schemas/JobStatus"
@@ -6934,7 +6977,8 @@
         "enum": [
           "manual",
           "cron",
-          "event"
+          "event",
+          "sub_job"
         ]
       },
       "TypeFieldKind": {

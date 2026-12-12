@@ -53,6 +53,8 @@ string_enum!(
         WaitingUser => "waiting_user",
         WaitingRetry => "waiting_retry",
         WaitingTime => "waiting_time",
+        // A `for_each` step waits for its child jobs.
+        WaitingChildren => "waiting_children",
         DebugPaused => "debug_paused",
         Failed => "failed",
     }
@@ -73,6 +75,8 @@ string_enum!(
         Manual => "manual",
         Cron => "cron",
         Event => "event",
+        // A child job spawned by a `for_each` step.
+        SubJob => "sub_job",
     }
 );
 
@@ -105,6 +109,13 @@ pub struct JobSummaryDto {
     pub last_error: Option<String>,
     /// Title of the prompt while `waiting_user`.
     pub waiting_title: Option<String>,
+    /// For a `for_each` child job: the parent job, its node and the element index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_job_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_index: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -179,6 +190,13 @@ pub struct HistoryEntryDto {
     pub correlation_id: Uuid,
     pub status: HistoryStatus,
     pub last_error: Option<String>,
+    /// For a `for_each` child job: the parent job, its node and the element index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_job_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_index: Option<i64>,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
 }

@@ -513,6 +513,7 @@ fn default_registry_has_every_builtin_node() {
             "finance_find_ledger_rows",
             "finance_lookup_category",
             "finance_update_invoice",
+            "for_each",
             "gemini",
             "openrouter",
             "package_create",

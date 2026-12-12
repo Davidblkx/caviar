@@ -1,11 +1,12 @@
-//! Flow nodes: `start`, `end`, `switch`, `emit_event`, `deduplicate`, `delay`, `transform`.
+//! Flow nodes: `start`, `end`, `switch`, `emit_event`, `deduplicate`, `delay`, `transform`,
+//! `for_each`.
 
 use async_trait::async_trait;
 use caviar_core::expr::{ExprError, eval_bool, eval_expr, parse_expr};
 use caviar_core::interpolate::{resolve_str, resolve_value};
 use caviar_core::node::{
-    EmittedEvent, Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T,
-    NodeOutcome,
+    ChildErrorPolicy, EmittedEvent, Node, NodeBranch, NodeCategory, NodeContext, NodeField,
+    NodeFieldType as T, NodeOutcome,
 };
 use caviar_core::workflow::{SWITCH_DEFAULT_BRANCH, switch_case_expression};
 use caviar_storage::dedup::DedupRepo;
@@ -14,7 +15,8 @@ use rr_value::RRValue;
 use serde::Deserialize;
 
 use crate::util::{
-    check_custom_event_name, decode, map, opt, opt_bool, opt_i64, opt_str, prev_or_empty, try_node,
+    check_custom_event_name, decode, map, opt, opt_bool, opt_i64, opt_nonempty, opt_str,
+    prev_or_empty, req_uuid, try_node,
 };
 
 fn out(name: &str, value_type: T, description: &str) -> NodeField {
@@ -611,5 +613,160 @@ mod tests {
         assert!(event_names(Some(&RRValue::from("finance.invoice.created"))).is_err());
         assert!(event_names(Some(&RRValue::Array(vec![]))).is_err());
         assert!(event_names(None).is_err());
+    }
+}
+
+// ======================================================================= for_each
+
+/// Runs a sub-workflow per array element as durable child jobs and collects the outputs.
+pub struct ForEach;
+
+/// The child job's `$input` for one element.
+///
+/// With `item_field`: `{ <item_field>: item, index, total, ...context }`. Without it a map
+/// element gets `context` merged in (its own keys win); any other element becomes
+/// `{ item, index, total, ...context }`.
+pub fn child_input(
+    item: &RRValue,
+    index: usize,
+    total: usize,
+    item_field: Option<&str>,
+    context: Option<&std::collections::BTreeMap<String, RRValue>>,
+) -> RRValue {
+    let mut out = std::collections::BTreeMap::new();
+    let wrap = |out: &mut std::collections::BTreeMap<String, RRValue>, key: &str| {
+        out.insert("index".to_owned(), RRValue::Int(index as i64));
+        out.insert("total".to_owned(), RRValue::Int(total as i64));
+        out.insert(key.to_owned(), item.clone());
+    };
+    match (item_field, item) {
+        (Some(field), _) => wrap(&mut out, field),
+        (None, RRValue::Map(fields)) => out.extend(fields.clone()),
+        (None, _) => wrap(&mut out, "item"),
+    }
+    for (key, value) in context.into_iter().flatten() {
+        out.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    RRValue::Map(out)
+}
+
+#[async_trait]
+impl Node for ForEach {
+    fn key(&self) -> &'static str {
+        "for_each"
+    }
+    fn name(&self) -> &'static str {
+        "For each"
+    }
+    fn category(&self) -> NodeCategory {
+        NodeCategory::Flow
+    }
+    fn description(&self) -> &'static str {
+        "Runs a sub-workflow for each element of an array, waits for all child jobs to \
+         finish, and collects their outputs in order."
+    }
+    fn inputs(&self) -> Vec<NodeField> {
+        vec![
+            NodeField::required("items", T::Array, "Array to iterate over"),
+            NodeField::required(
+                "workflow_id",
+                T::String,
+                "Sub-workflow run once per element (its id)",
+            ),
+            NodeField::optional(
+                "item_field",
+                T::String,
+                "Wrap each element as { <item_field>: element, index, total }",
+            ),
+            NodeField::optional(
+                "context",
+                T::Map,
+                "Extra fields merged into every child job's $input",
+            ),
+            NodeField::optional(
+                "on_item_error",
+                T::String,
+                "fail_fast (cancel the rest and fail) or collect_all (keep going)",
+            )
+            .with_default("fail_fast"),
+        ]
+    }
+    fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
+        vec![
+            NodeBranch::new("ok", "Done", "Every child job finished").with_output(vec![
+                out(
+                    "results",
+                    T::Array,
+                    "Outputs of the child jobs, in order (null if failed)",
+                ),
+                out(
+                    "errors",
+                    T::Array,
+                    "{ index, job_id, error } of failed children",
+                ),
+                out("total", T::Int, "Number of elements"),
+                out("succeeded", T::Int, "Children that completed"),
+                out("failed", T::Int, "Children that failed or were cancelled"),
+            ]),
+        ]
+    }
+    async fn run(&self, _ctx: &NodeContext, input: RRValue) -> NodeOutcome {
+        let Some(items) = opt(&input, "items").and_then(RRValue::as_array) else {
+            return NodeOutcome::fail("`items` must be an array");
+        };
+        let workflow_id = try_node!(req_uuid(&input, "workflow_id"));
+        let on_item_error = match opt_nonempty(&input, "on_item_error") {
+            None => ChildErrorPolicy::FailFast,
+            Some(p) => match ChildErrorPolicy::parse(p.trim()) {
+                Some(p) => p,
+                None => {
+                    return NodeOutcome::fail(
+                        "`on_item_error` must be `fail_fast` or `collect_all`",
+                    );
+                }
+            },
+        };
+        let item_field = opt_nonempty(&input, "item_field");
+        let context = match opt(&input, "context") {
+            None | Some(RRValue::None) => None,
+            Some(RRValue::Map(m)) => Some(m),
+            Some(_) => return NodeOutcome::fail("`context` must be a map"),
+        };
+        let total = items.len();
+        let items = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| child_input(item, i, total, item_field.as_deref(), context))
+            .collect();
+        NodeOutcome::SpawnChildren {
+            workflow_id,
+            items,
+            on_item_error,
+        }
+    }
+}
+
+#[cfg(test)]
+mod for_each_tests {
+    use rr_value::rr_value;
+
+    use super::*;
+
+    #[test]
+    fn child_inputs() {
+        let ctx = rr_value!({ currency: "EUR", id: "ctx" });
+        let ctx = ctx.as_map();
+        assert_eq!(
+            child_input(&rr_value!({ id: 1 }), 0, 2, None, ctx),
+            rr_value!({ id: 1, currency: "EUR" })
+        );
+        assert_eq!(
+            child_input(&RRValue::from("a"), 1, 2, None, ctx),
+            rr_value!({ item: "a", index: 1, total: 2, currency: "EUR", id: "ctx" })
+        );
+        assert_eq!(
+            child_input(&rr_value!({ id: 1 }), 0, 1, Some("invoice"), None),
+            rr_value!({ invoice: { id: 1 }, index: 0, total: 1 })
+        );
     }
 }

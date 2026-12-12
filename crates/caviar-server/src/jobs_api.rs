@@ -65,6 +65,9 @@ pub fn job_summary(job: &JobRecord) -> JobSummaryDto {
         next_run_at: job.next_run_at,
         last_error: job.last_error.clone(),
         waiting_title,
+        parent_job_id: job.parent.as_ref().map(|p| p.parent_job_id),
+        parent_node_id: job.parent.as_ref().map(|p| p.parent_node_id.clone()),
+        item_index: job.parent.as_ref().map(|p| p.item_index),
         created_at: job.created_at,
         updated_at: job.updated_at,
     }
@@ -80,6 +83,9 @@ fn history_entry(record: &HistoryRecord) -> HistoryEntryDto {
         correlation_id: record.correlation_id,
         status: record.status,
         last_error: record.last_error.clone(),
+        parent_job_id: record.parent.as_ref().map(|p| p.parent_job_id),
+        parent_node_id: record.parent.as_ref().map(|p| p.parent_node_id.clone()),
+        item_index: record.parent.as_ref().map(|p| p.item_index),
         started_at: record.started_at,
         finished_at: record.finished_at,
     }

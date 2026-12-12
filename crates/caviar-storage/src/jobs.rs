@@ -12,6 +12,39 @@ use uuid::Uuid;
 use crate::time::{fmt_ts, now, parse_opt_ts, parse_ts, parse_uuid};
 use crate::{SqlitePool, StorageError};
 
+/// Link from a `for_each` child job to the parent step that spawned it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildLink {
+    pub parent_job_id: Uuid,
+    /// The parent's `for_each` node.
+    pub parent_node_id: String,
+    /// Position of the element this child handles.
+    pub item_index: i64,
+    /// One spawn of the step (a retry of the step spawns a new batch).
+    pub batch_id: Uuid,
+}
+
+/// State of a child job, for collecting a batch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChildState {
+    /// Still queued, running or waiting.
+    Active,
+    /// Archived as completed with this output (JSON).
+    Completed(String),
+    /// Failed (in the dead-letter queue or archived) with this error.
+    Failed(String),
+    /// Archived as cancelled.
+    Cancelled(String),
+}
+
+/// One child job of a batch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildRecord {
+    pub id: Uuid,
+    pub item_index: i64,
+    pub state: ChildState,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewJob {
     pub id: Uuid,
@@ -28,6 +61,8 @@ pub struct NewJob {
     pub ancestor_workflow_ids: Vec<Uuid>,
     /// Present only for interactive Studio debug jobs (`None` for production jobs).
     pub debug_state_json: Option<String>,
+    /// Set for `for_each` child jobs.
+    pub parent: Option<ChildLink>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +87,12 @@ pub struct JobRecord {
     pub resume_payload_json: Option<String>,
     pub last_error: Option<String>,
     pub debug_state_json: Option<String>,
+    /// Set for `for_each` child jobs.
+    pub parent: Option<ChildLink>,
+    /// While `waiting_children`: the batch of child jobs this job waits for.
+    pub child_batch_id: Option<Uuid>,
+    /// While `waiting_children`: `fail_fast` or `collect_all`.
+    pub child_error_policy: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -80,6 +121,8 @@ pub struct HistoryRecord {
     /// Node id → last `{ branch, value }` (`{}` for jobs archived before it was kept).
     pub results_json: String,
     pub last_error: Option<String>,
+    /// Set for `for_each` child jobs.
+    pub parent: Option<ChildLink>,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
 }
@@ -107,11 +150,12 @@ const JOB_COLUMNS: &str = "id, workflow_id, workflow_name, workflow_snapshot_jso
     trigger_source, correlation_id, event_depth, ancestor_workflows_json, status, current_node_id, \
     attempt, next_run_at, \
     input_json, results_json, trace_json, waiting_prompt_json, resume_payload_json, last_error, \
-    debug_state_json, created_at, updated_at";
+    debug_state_json, parent_job_id, parent_node_id, item_index, parent_batch_id, child_batch_id, \
+    child_error_policy, created_at, updated_at";
 
 const HISTORY_COLUMNS: &str = "id, workflow_id, workflow_name, trigger_kind, trigger_source, \
     correlation_id, status, input_json, output_json, trace_json, workflow_snapshot_json, results_json, \
-    last_error, started_at, finished_at";
+    last_error, parent_job_id, parent_node_id, item_index, parent_batch_id, started_at, finished_at";
 
 fn parse_enum<T: std::str::FromStr<Err = String>>(
     column: &'static str,
@@ -122,6 +166,29 @@ fn parse_enum<T: std::str::FromStr<Err = String>>(
 
 fn non_negative(column: &'static str, value: i64) -> Result<u32, StorageError> {
     u32::try_from(value).map_err(|e| StorageError::corrupt(column, e))
+}
+
+fn opt_uuid(column: &'static str, value: Option<String>) -> Result<Option<Uuid>, StorageError> {
+    value.map(|v| parse_uuid(column, &v)).transpose()
+}
+
+fn child_link_from_row(
+    row: &SqliteRow,
+    table: &'static str,
+) -> Result<Option<ChildLink>, StorageError> {
+    let parent_job_id = opt_uuid(table, row.try_get("parent_job_id")?)?;
+    let batch_id = opt_uuid(table, row.try_get("parent_batch_id")?)?;
+    Ok(match (parent_job_id, batch_id) {
+        (Some(parent_job_id), Some(batch_id)) => Some(ChildLink {
+            parent_job_id,
+            parent_node_id: row
+                .try_get::<Option<String>, _>("parent_node_id")?
+                .unwrap_or_default(),
+            item_index: row.try_get::<Option<i64>, _>("item_index")?.unwrap_or(0),
+            batch_id,
+        }),
+        _ => None,
+    })
 }
 
 fn job_from_row(row: &SqliteRow) -> Result<JobRecord, StorageError> {
@@ -147,6 +214,9 @@ fn job_from_row(row: &SqliteRow) -> Result<JobRecord, StorageError> {
         resume_payload_json: row.try_get("resume_payload_json")?,
         last_error: row.try_get("last_error")?,
         debug_state_json: row.try_get("debug_state_json")?,
+        parent: child_link_from_row(row, "jobs.parent_job_id")?,
+        child_batch_id: opt_uuid("jobs.child_batch_id", row.try_get("child_batch_id")?)?,
+        child_error_policy: row.try_get("child_error_policy")?,
         created_at: parse_ts("jobs.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("jobs.updated_at", row.try_get("updated_at")?)?,
     })
@@ -167,6 +237,7 @@ fn history_from_row(row: &SqliteRow) -> Result<HistoryRecord, StorageError> {
         workflow_snapshot_json: row.try_get("workflow_snapshot_json")?,
         results_json: row.try_get("results_json")?,
         last_error: row.try_get("last_error")?,
+        parent: child_link_from_row(row, "job_history.parent_job_id")?,
         started_at: parse_ts("job_history.started_at", row.try_get("started_at")?)?,
         finished_at: parse_ts("job_history.finished_at", row.try_get("finished_at")?)?,
     })
@@ -202,8 +273,9 @@ impl JobRepo {
             "INSERT INTO jobs (id, workflow_id, workflow_name, workflow_snapshot_json, trigger_kind,
                                trigger_source, correlation_id, event_depth, ancestor_workflows_json,
                                status, current_node_id, attempt, input_json, debug_state_json,
+                               parent_job_id, parent_node_id, item_index, parent_batch_id,
                                created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(job.id.to_string())
         .bind(job.workflow_id.to_string())
@@ -220,6 +292,10 @@ impl JobRepo {
         .bind(&job.entry_node_id)
         .bind(&job.input_json)
         .bind(&job.debug_state_json)
+        .bind(job.parent.as_ref().map(|p| p.parent_job_id.to_string()))
+        .bind(job.parent.as_ref().map(|p| p.parent_node_id.as_str()))
+        .bind(job.parent.as_ref().map(|p| p.item_index))
+        .bind(job.parent.as_ref().map(|p| p.batch_id.to_string()))
         .bind(&ts)
         .bind(&ts)
         .execute(&mut *conn)
@@ -239,7 +315,7 @@ impl JobRepo {
     ) -> Result<bool, StorageError> {
         let res = sqlx::query(
             "UPDATE jobs SET status = 'ready', current_node_id = ?, attempt = 0, next_run_at = NULL,
-                    results_json = ?, trace_json = ?, waiting_prompt_json = NULL,
+                    results_json = ?, trace_json = ?, waiting_prompt_json = NULL, child_batch_id = NULL, child_error_policy = NULL,
                     resume_payload_json = NULL, last_error = NULL, updated_at = ?
              WHERE id = ? AND status = 'running'",
         )
@@ -264,7 +340,7 @@ impl JobRepo {
     ) -> Result<bool, StorageError> {
         let res = sqlx::query(
             "UPDATE jobs SET status = 'ready', current_node_id = ?, attempt = 0, next_run_at = NULL,
-                    results_json = ?, trace_json = ?, debug_state_json = ?,
+                    results_json = ?, trace_json = ?, debug_state_json = ?, child_batch_id = NULL, child_error_policy = NULL,
                     waiting_prompt_json = NULL, resume_payload_json = NULL, last_error = NULL,
                     updated_at = ?
              WHERE id = ? AND status = 'running'",
@@ -291,7 +367,7 @@ impl JobRepo {
         debug_state_json: &str,
     ) -> Result<bool, StorageError> {
         let res = sqlx::query(
-            "UPDATE jobs SET status = 'debug_paused', current_node_id = ?, attempt = 0,
+            "UPDATE jobs SET status = 'debug_paused', current_node_id = ?, attempt = 0, child_batch_id = NULL, child_error_policy = NULL,
                     next_run_at = NULL, results_json = ?, trace_json = ?, debug_state_json = ?,
                     waiting_prompt_json = NULL, resume_payload_json = NULL, last_error = NULL,
                     updated_at = ?
@@ -338,7 +414,7 @@ impl JobRepo {
         trace_json: &str,
     ) -> Result<bool, StorageError> {
         let res = sqlx::query(
-            "UPDATE jobs SET status = 'failed', last_error = ?, trace_json = ?, next_run_at = NULL,
+            "UPDATE jobs SET status = 'failed', last_error = ?, trace_json = ?, next_run_at = NULL, child_batch_id = NULL, child_error_policy = NULL,
                     resume_payload_json = NULL, updated_at = ?
              WHERE id = ? AND status = 'running'",
         )
@@ -361,7 +437,7 @@ impl JobRepo {
     ) -> Result<bool, StorageError> {
         let res = sqlx::query(
             "UPDATE jobs SET status = 'failed', last_error = ?, trace_json = ?,
-                    debug_state_json = ?, next_run_at = NULL, resume_payload_json = NULL,
+                    debug_state_json = ?, child_batch_id = NULL, child_error_policy = NULL, next_run_at = NULL, resume_payload_json = NULL,
                     updated_at = ?
              WHERE id = ? AND status = 'running'",
         )
@@ -390,9 +466,11 @@ impl JobRepo {
             "INSERT INTO job_history (id, workflow_id, workflow_name, trigger_kind, trigger_source,
                                       correlation_id, status, input_json, output_json, trace_json,
                                       workflow_snapshot_json, results_json,
-                                      last_error, started_at, finished_at)
+                                      last_error, parent_job_id, parent_node_id, item_index,
+                                      parent_batch_id, started_at, finished_at)
              SELECT id, workflow_id, workflow_name, trigger_kind, trigger_source, correlation_id,
-                    ?, input_json, ?, ?, workflow_snapshot_json, results_json, ?, created_at, ?
+                    ?, input_json, ?, ?, workflow_snapshot_json, results_json, ?,
+                    parent_job_id, parent_node_id, item_index, parent_batch_id, created_at, ?
              FROM jobs WHERE id = ? AND status = ?",
         )
         .bind(final_status.as_str())
@@ -412,6 +490,127 @@ impl JobRepo {
             .execute(&mut *conn)
             .await?;
         Ok(true)
+    }
+
+    /// Reads a job inside a transaction.
+    pub async fn get_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+    ) -> Result<Option<JobRecord>, StorageError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+        row.map(|r| job_from_row(&r)).transpose()
+    }
+
+    /// Parks a running job until the child batch `batch_id` is done.
+    pub async fn set_waiting_children_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        batch_id: Uuid,
+        error_policy: &str,
+        trace_json: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'waiting_children', child_batch_id = ?,
+                    child_error_policy = ?, trace_json = ?, attempt = 0, next_run_at = NULL,
+                    resume_payload_json = NULL, waiting_prompt_json = NULL, last_error = NULL,
+                    updated_at = ?
+             WHERE id = ? AND status = 'running'",
+        )
+        .bind(batch_id.to_string())
+        .bind(error_policy)
+        .bind(trace_json)
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Makes a parent waiting for `batch_id` runnable again (its step then collects the
+    /// children). `false` if it is not waiting for that batch.
+    pub async fn requeue_parent_in_tx(
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        batch_id: Uuid,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'ready', updated_at = ?
+             WHERE id = ? AND status = 'waiting_children' AND child_batch_id = ?",
+        )
+        .bind(fmt_ts(now()))
+        .bind(id.to_string())
+        .bind(batch_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Every child of a batch, live or archived, by `item_index`.
+    pub async fn list_children_in_tx(
+        conn: &mut SqliteConnection,
+        parent_job_id: Uuid,
+        batch_id: Uuid,
+    ) -> Result<Vec<ChildRecord>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, item_index, status, NULL AS output_json, last_error FROM jobs
+              WHERE parent_job_id = ?1 AND parent_batch_id = ?2
+             UNION ALL
+             SELECT id, item_index, status, output_json, last_error FROM job_history
+              WHERE parent_job_id = ?1 AND parent_batch_id = ?2
+             ORDER BY item_index, id",
+        )
+        .bind(parent_job_id.to_string())
+        .bind(batch_id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let status: String = row.try_get("status")?;
+                let error = || -> Result<String, StorageError> {
+                    Ok(row
+                        .try_get::<Option<String>, _>("last_error")?
+                        .unwrap_or_else(|| status.clone()))
+                };
+                let state = match status.as_str() {
+                    "completed" => ChildState::Completed(
+                        row.try_get::<Option<String>, _>("output_json")?
+                            .unwrap_or_else(|| "null".into()),
+                    ),
+                    "failed" => ChildState::Failed(error()?),
+                    "cancelled" => ChildState::Cancelled(error()?),
+                    _ => ChildState::Active,
+                };
+                Ok(ChildRecord {
+                    id: parse_uuid("jobs.id", row.try_get("id")?)?,
+                    item_index: row.try_get::<Option<i64>, _>("item_index")?.unwrap_or(0),
+                    state,
+                })
+            })
+            .collect()
+    }
+
+    /// Live child jobs of `parent_job_id` that have not failed (optionally of one batch).
+    pub async fn active_children_in_tx(
+        conn: &mut SqliteConnection,
+        parent_job_id: Uuid,
+        batch_id: Option<Uuid>,
+    ) -> Result<Vec<JobRecord>, StorageError> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE parent_job_id = ?1 AND status != 'failed'
+               AND (?2 IS NULL OR parent_batch_id = ?2)
+             ORDER BY item_index, id"
+        )))
+        .bind(parent_job_id.to_string())
+        .bind(batch_id.map(|b| b.to_string()))
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter().map(job_from_row).collect()
     }
 
     // ----- standalone -----
@@ -535,7 +734,7 @@ impl JobRepo {
         debug_state_json: &str,
     ) -> Result<Option<JobRecord>, StorageError> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE jobs SET status = 'ready', current_node_id = ?, workflow_snapshot_json = ?,
+            "UPDATE jobs SET status = 'ready', current_node_id = ?, workflow_snapshot_json = ?, child_batch_id = NULL, child_error_policy = NULL,
                     results_json = ?, debug_state_json = ?, attempt = 0, next_run_at = NULL,
                     waiting_prompt_json = NULL, resume_payload_json = NULL, last_error = NULL,
                     updated_at = ?
@@ -677,7 +876,7 @@ impl JobRepo {
         entry_node_id: &str,
     ) -> Result<Option<JobRecord>, StorageError> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE jobs SET status = 'ready', workflow_name = ?, workflow_snapshot_json = ?,
+            "UPDATE jobs SET status = 'ready', workflow_name = ?, workflow_snapshot_json = ?, child_batch_id = NULL, child_error_policy = NULL,
                     current_node_id = ?, results_json = '{{}}', trace_json = '[]', attempt = 0,
                     last_error = NULL, next_run_at = NULL, waiting_prompt_json = NULL,
                     resume_payload_json = NULL, updated_at = ?
@@ -769,6 +968,7 @@ mod tests {
             input_json: r#"{"x":1}"#.into(),
             ancestor_workflow_ids: Vec::new(),
             debug_state_json: None,
+            parent: None,
         }
     }
 
