@@ -51,6 +51,7 @@ import DebugRunModal from "./components/DebugRunModal.tsx";
 import DebugPanel from "./components/DebugPanel.tsx";
 import WorkflowSettingsModal, { type WorkflowMeta } from "./components/WorkflowSettingsModal.tsx";
 import { StudioContext } from "./studioContext.ts";
+import { useTypesById } from "../types/typesApi.ts";
 import { buildDebugOverlay, loadBreakpoints, saveBreakpoints } from "./debugUtils.ts";
 import {
   ON_ERROR,
@@ -203,6 +204,7 @@ function StudioEditor({
   const takenIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
   const debugOverlay = useMemo(() => buildDebugOverlay(debugJob, nodes), [debugJob, nodes]);
   const debugResults = useMemo(() => (debugJob ? asResults(debugJob.results) : undefined), [debugJob]);
+  const typesById = useTypesById();
   const studio = useMemo(
     () => ({
       catalog: catalogMap,
@@ -211,8 +213,9 @@ function StudioEditor({
       breakpoints,
       onToggleBreakpoint: toggleBreakpoint,
       debugResults,
+      typesById,
     }),
-    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults],
+    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults, typesById],
   );
 
   // ---------------------------------------------------------------- graph edits
@@ -496,7 +499,14 @@ function StudioEditor({
                   entry={catalogMap.get(selected.data.node_key)}
                   issues={issuesByNode.get(selected.id) ?? []}
                   takenIds={takenIds}
-                  scope={{ nodeId: selected.id, nodes, edges, subscribedEvents: meta.subscribed_events, events }}
+                  scope={{
+                    nodeId: selected.id,
+                    nodes,
+                    edges,
+                    subscribedEvents: meta.subscribed_events,
+                    events,
+                    inputTypeId: meta.input_type_id,
+                  }}
                   onChange={(patch) => updateNode(selected.id, patch)}
                   onRename={(to) => renameNode(selected.id, to)}
                   onRenameBranch={(from, to) => renameBranch(selected.id, from, to)}
@@ -549,11 +559,12 @@ function StudioEditor({
       {settingsOpen && (
         <WorkflowSettingsModal meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
       )}
-      {runOpen && <ManualRunModal workflowId={workflow.id} workflowName={meta.name} onClose={() => setRunOpen(false)} />}
+      {runOpen && <ManualRunModal workflowId={workflow.id} workflowName={meta.name} inputTypeId={meta.input_type_id} onClose={() => setRunOpen(false)} />}
       {debugOpen && (
         <DebugRunModal
           workflowId={workflow.id}
           workflowName={meta.name}
+          inputTypeId={meta.input_type_id}
           definition={currentDefinition}
           breakpoints={breakpoints}
           onStarted={(job) => {

@@ -3,7 +3,8 @@ import { Braces } from "lucide-react";
 import type { EventCatalogEntry, NodeField } from "../../../api/types.ts";
 import { inputClass } from "../../../components/ui.tsx";
 import { useStudio } from "../studioContext.ts";
-import { ancestorsOf, branchesFor, incoming, refPath, type StudioEdge, type StudioNode } from "../graphUtils.ts";
+import { ancestorsOf, incoming, refFieldPath, typedBranchesFor, type StudioEdge, type StudioNode } from "../graphUtils.ts";
+import { expandTypeFields } from "../../types/typeModel.ts";
 import { extractRuntimeVars } from "../debugUtils.ts";
 
 interface Variable {
@@ -24,10 +25,14 @@ export interface PickerScope {
   edges: StudioEdge[];
   subscribedEvents: string[];
   events: EventCatalogEntry[];
+  /** The workflow's input type: its fields become `$input.…` hints. */
+  inputTypeId?: string | null;
 }
 
+const NO_TYPES = new Map<string, never>();
+
 function fieldsToVars(root: string, fields: NodeField[]): Variable[] {
-  return fields.map((f) => ({ expr: refPath(root, f.name), type: f.value_type, description: f.description }));
+  return fields.map((f) => ({ expr: refFieldPath(root, f.name), type: f.value_type, description: f.description }));
 }
 
 function mergeLiveVars(base: Variable[], root: string, value: unknown): Variable[] {
@@ -58,14 +63,14 @@ function mergeLiveVars(base: Variable[], root: string, value: unknown): Variable
 
 /** Everything a node's inputs can reference, grouped as in the template docs. */
 export function useVariableGroups(scope: PickerScope): { groups: Group[]; hasLive: boolean } {
-  const { catalog, debugResults } = useStudio();
-  const { nodeId, nodes, edges, subscribedEvents, events } = scope;
+  const { catalog, debugResults, typesById = NO_TYPES } = useStudio();
+  const { nodeId, nodes, edges, subscribedEvents, events, inputTypeId } = scope;
   return useMemo(() => {
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const outputOf = (id: string, handle?: string): NodeField[] => {
       const n = byId.get(id);
       if (!n) return [];
-      const branches = branchesFor(catalog.get(n.data.node_key), n.data.input);
+      const branches = typedBranchesFor(catalog.get(n.data.node_key), n.data, typesById);
       const picked = handle ? branches.filter((b) => b.key === handle) : branches;
       const seen = new Map<string, NodeField>();
       for (const b of picked) for (const f of b.output) if (!seen.has(f.name)) seen.set(f.name, f);
@@ -99,6 +104,7 @@ export function useVariableGroups(scope: PickerScope): { groups: Group[]; hasLiv
     });
 
     const payload = new Map<string, NodeField>();
+    if (inputTypeId) for (const f of expandTypeFields(inputTypeId, typesById)) payload.set(f.name, f);
     for (const name of subscribedEvents) {
       const ev = events.find((e) => e.name === name);
       for (const f of ev?.payload_fields ?? []) if (!payload.has(f.name)) payload.set(f.name, f);
@@ -140,7 +146,7 @@ export function useVariableGroups(scope: PickerScope): { groups: Group[]; hasLiv
       });
     }
     return { groups, hasLive };
-  }, [catalog, debugResults, nodeId, nodes, edges, subscribedEvents, events]);
+  }, [catalog, debugResults, typesById, nodeId, nodes, edges, subscribedEvents, events, inputTypeId]);
 }
 
 /** A "+ Var" button: picks a reference and hands back `{{ expr }}`. */

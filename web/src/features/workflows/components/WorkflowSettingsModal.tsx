@@ -2,17 +2,18 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import type { EventCatalogEntry } from "../../../api/types.ts";
 import { Button, Field, Modal, inputClass, inputCls, textareaClass } from "../../../components/ui.tsx";
+import { useCustomTypes } from "../../types/typesApi.ts";
 
 export interface WorkflowMeta {
   name: string;
   description: string;
   cron: string;
   subscribed_events: string[];
-  /** Complex Type of the run input, kept as loaded until it can be edited here. */
+  /** Complex Type of the run input (typed run forms, `$input` variable hints). */
   input_type_id?: string | null;
 }
 
-/** Name, description and triggers (cron schedule, subscribed events). */
+/** Name, description, input type and triggers (cron schedule, subscribed events). */
 export default function WorkflowSettingsModal({
   meta,
   events,
@@ -26,6 +27,8 @@ export default function WorkflowSettingsModal({
 }) {
   const [draft, setDraft] = useState(meta);
   const [eventText, setEventText] = useState("");
+  const types = useCustomTypes();
+  const missingType = !!draft.input_type_id && !!types.data && !types.data.some((t) => t.id === draft.input_type_id);
   const listId = "caviar-event-names";
 
   const addEvent = (name: string) => {
@@ -65,6 +68,28 @@ export default function WorkflowSettingsModal({
             value={draft.description}
             onChange={(e) => setDraft({ ...draft, description: e.target.value })}
           />
+        </Field>
+        <Field
+          label="Input type"
+          hint={
+            missingType
+              ? "The selected type was deleted: choose another or None."
+              : "Shapes $input: manual and debug runs get a typed form, and nodes get $input.… variable hints."
+          }
+        >
+          <select
+            className={inputClass}
+            value={draft.input_type_id ?? ""}
+            onChange={(e) => setDraft({ ...draft, input_type_id: e.target.value || null })}
+          >
+            <option value="">None (free-form JSON)</option>
+            {missingType && <option value={draft.input_type_id ?? ""}>Deleted type</option>}
+            {(types.data ?? []).map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field
           label="Cron schedule"

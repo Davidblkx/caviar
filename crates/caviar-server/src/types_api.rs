@@ -16,15 +16,15 @@ pub const TAG: &str = "types";
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(list, create))
-        .routes(routes!(fetch, update, remove))
-        .routes(routes!(schema))
+        .routes(routes!(list_types, create_type))
+        .routes(routes!(get_type, update_type, delete_type))
+        .routes(routes!(type_schema))
 }
 
 /// Every Complex Type, by name.
 #[utoipa::path(get, path = "/types", tag = TAG,
     responses((status = 200, body = Vec<CustomTypeDto>)))]
-async fn list(
+async fn list_types(
     State(state): State<AppState>,
     _: RequireRead,
 ) -> Result<Json<Vec<CustomTypeDto>>, ApiError> {
@@ -38,7 +38,7 @@ async fn list(
         (status = 409, description = "Name already used", body = ApiErrorResponse),
         (status = 422, description = "Invalid fields, unknown reference or cycle", body = ApiErrorResponse),
     ))]
-async fn create(
+async fn create_type(
     State(state): State<AppState>,
     _: RequireFull,
     ApiJson(input): ApiJson<CustomTypeInput>,
@@ -50,7 +50,7 @@ async fn create(
 
 #[utoipa::path(get, path = "/types/{id}", tag = TAG, params(("id" = Uuid, Path)),
     responses((status = 200, body = CustomTypeDto), (status = 404, body = ApiErrorResponse)))]
-async fn fetch(
+async fn get_type(
     State(state): State<AppState>,
     _: RequireRead,
     Path(id): Path<String>,
@@ -67,7 +67,7 @@ async fn fetch(
         (status = 409, body = ApiErrorResponse),
         (status = 422, body = ApiErrorResponse),
     ))]
-async fn update(
+async fn update_type(
     State(state): State<AppState>,
     _: RequireFull,
     Path(id): Path<String>,
@@ -84,7 +84,7 @@ async fn update(
         (status = 404, body = ApiErrorResponse),
         (status = 409, description = "Nested in another type", body = ApiErrorResponse),
     ))]
-async fn remove(
+async fn delete_type(
     State(state): State<AppState>,
     _: RequireFull,
     Path(id): Path<String>,
@@ -99,7 +99,7 @@ async fn remove(
 /// LLM structured-output APIs.
 #[utoipa::path(get, path = "/types/{id}/schema", tag = TAG, params(("id" = Uuid, Path)),
     responses((status = 200, body = serde_json::Value), (status = 404, body = ApiErrorResponse)))]
-async fn schema(
+async fn type_schema(
     State(state): State<AppState>,
     _: RequireRead,
     Path(id): Path<String>,

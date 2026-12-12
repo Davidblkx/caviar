@@ -10,6 +10,7 @@ import type {
   WorkflowDefinition,
   WorkflowNode,
 } from "../../api/types.ts";
+import { expandTypeFields, type TypesById } from "../types/typeModel.ts";
 
 /** Branch every node may wire to handle a permanent failure. */
 export const ON_ERROR = "on_error";
@@ -134,7 +135,49 @@ export function branchesFor(entry: NodeCatalogEntry | undefined, input: Record<s
     );
     return entry.branches.map((b) => (b.key === "submitted" ? { ...b, output } : b));
   }
+  if (entry.key === "transform" && isObject(input.fields)) {
+    // The output is exactly the configured keys.
+    const output: NodeField[] = Object.keys(input.fields).map((name) => ({
+      name,
+      value_type: "any",
+      description: "Transform field",
+      required: false,
+    }));
+    return entry.branches.map((b) => (b.key === "ok" ? { ...b, output } : b));
+  }
   return entry.branches;
+}
+
+/** Nodes whose typed output is the parsed LLM reply under `parsed`. */
+export const LLM_NODE_KEYS = new Set(["openrouter", "gemini"]);
+
+/**
+ * [`branchesFor`] plus the fields of the node's `output_type_id`: under `parsed.` on the
+ * `ok` branch of LLM nodes, otherwise directly on the main branch (`ok`, `submitted` or
+ * the first one). Typed fields replace same-named catalog fields.
+ */
+export function typedBranchesFor(
+  entry: NodeCatalogEntry | undefined,
+  data: Pick<StudioNodeData, "input" | "output_type_id">,
+  types: TypesById,
+): NodeBranch[] {
+  const branches = branchesFor(entry, data.input);
+  const typeId = data.output_type_id;
+  if (!entry || !typeId || !types.has(typeId)) return branches;
+  const llm = LLM_NODE_KEYS.has(entry.key);
+  const typed = llm
+    ? [
+        { name: "parsed", value_type: "map" as const, description: `Reply parsed as ${types.get(typeId)?.name}`, required: false },
+        ...expandTypeFields(typeId, types, "parsed"),
+      ]
+    : expandTypeFields(typeId, types);
+  const main =
+    branches.find((b) => b.key === "ok")?.key ?? branches.find((b) => b.key === "submitted")?.key ?? branches[0]?.key;
+  return branches.map((b) => {
+    if (b.key !== main) return b;
+    const names = new Set(typed.map((f) => f.name));
+    return { ...b, output: [...b.output.filter((f) => !names.has(f.name)), ...typed] };
+  });
 }
 
 /** Whether adding `source → target` closes a loop (the server rejects cycles). */
@@ -219,6 +262,17 @@ export function autoLayout(ids: string[], edges: StudioEdge[]): Map<string, { x:
     out.set(id, { x: col * COLUMN_GAP, y: row * ROW_GAP });
   }
   return out;
+}
+
+/**
+ * A `{{ }}` reference to a dot path of identifiers (`customer.name`, from Complex Types) or
+ * to a single, possibly quoted, field.
+ */
+export function refFieldPath(root: string, field: string): string {
+  const segments = field.split(".");
+  return segments.length > 1 && segments.every((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s))
+    ? segments.reduce((acc, s) => refPath(acc, s), root)
+    : refPath(root, field);
 }
 
 /** A `{{ }}` reference to `field` of `root` (quoting segments that are not identifiers). */

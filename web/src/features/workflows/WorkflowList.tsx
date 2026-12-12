@@ -196,7 +196,7 @@ export default function WorkflowList() {
           </div>
         )}
       </div>
-      {running && <ManualRunModal workflowId={running.id} workflowName={running.name} onClose={() => setRunning(null)} />}
+      {running && <ManualRunModal workflowId={running.id} workflowName={running.name} inputTypeId={running.input_type_id} onClose={() => setRunning(null)} />}
     </>
   );
 }

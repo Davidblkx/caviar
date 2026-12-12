@@ -945,10 +945,10 @@ export interface paths {
             cookie?: never;
         };
         /** Every Complex Type, by name. */
-        get: operations["list"];
+        get: operations["list_types"];
         put?: never;
         /** Creates a type. Nested `struct` fields must refer to existing types, without cycles. */
-        post: operations["create"];
+        post: operations["create_type"];
         delete?: never;
         options?: never;
         head?: never;
@@ -962,15 +962,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["fetch"];
+        get: operations["get_type"];
         /** Replaces a type (name, description and fields). */
-        put: operations["update"];
+        put: operations["update_type"];
         post?: never;
         /**
          * Deletes a type. Refused while another type nests it; workflows using it as their input
          *     type lose it.
          */
-        delete: operations["remove"];
+        delete: operations["delete_type"];
         options?: never;
         head?: never;
         patch?: never;
@@ -987,7 +987,7 @@ export interface paths {
          * The type compiled to a self-contained JSON Schema (nested types inlined), as sent to
          *     LLM structured-output APIs.
          */
-        get: operations["schema"];
+        get: operations["type_schema"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4676,7 +4676,7 @@ export interface operations {
             };
         };
     };
-    list: {
+    list_types: {
         parameters: {
             query?: never;
             header?: never;
@@ -4695,7 +4695,7 @@ export interface operations {
             };
         };
     };
-    create: {
+    create_type: {
         parameters: {
             query?: never;
             header?: never;
@@ -4736,7 +4736,7 @@ export interface operations {
             };
         };
     };
-    fetch: {
+    get_type: {
         parameters: {
             query?: never;
             header?: never;
@@ -4765,7 +4765,7 @@ export interface operations {
             };
         };
     };
-    update: {
+    update_type: {
         parameters: {
             query?: never;
             header?: never;
@@ -4814,7 +4814,7 @@ export interface operations {
             };
         };
     };
-    remove: {
+    delete_type: {
         parameters: {
             query?: never;
             header?: never;
@@ -4850,7 +4850,7 @@ export interface operations {
             };
         };
     };
-    schema: {
+    type_schema: {
         parameters: {
             query?: never;
             header?: never;

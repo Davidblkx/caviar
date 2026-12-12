@@ -32,6 +32,11 @@ export type NodeFieldType = S["NodeFieldTypeDto"];
 export type NodeCategory = S["NodeCategoryDto"];
 export type EventCatalogEntry = S["EventCatalogEntryDto"];
 
+export type CustomType = S["CustomTypeDto"];
+export type CustomTypeInput = S["CustomTypeInput"];
+export type TypeFieldSpec = S["TypeFieldSpec"];
+export type TypeFieldKind = S["TypeFieldKind"];
+
 export type FinanceSummary = S["FinanceSummaryDto"];
 export type BudgetStatus = S["BudgetStatusDto"];
 export type Package = S["PackageDto"];

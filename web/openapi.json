@@ -3495,7 +3495,7 @@
           "types"
         ],
         "summary": "Every Complex Type, by name.",
-        "operationId": "list",
+        "operationId": "list_types",
         "responses": {
           "200": {
             "content": {
@@ -3516,7 +3516,7 @@
           "types"
         ],
         "summary": "Creates a type. Nested `struct` fields must refer to existing types, without cycles.",
-        "operationId": "create",
+        "operationId": "create_type",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3565,7 +3565,7 @@
         "tags": [
           "types"
         ],
-        "operationId": "fetch",
+        "operationId": "get_type",
         "parameters": [
           {
             "name": "id",
@@ -3603,7 +3603,7 @@
           "types"
         ],
         "summary": "Replaces a type (name, description and fields).",
-        "operationId": "update",
+        "operationId": "update_type",
         "parameters": [
           {
             "name": "id",
@@ -3669,7 +3669,7 @@
           "types"
         ],
         "summary": "Deletes a type. Refused while another type nests it; workflows using it as their input\ntype lose it.",
-        "operationId": "remove",
+        "operationId": "delete_type",
         "parameters": [
           {
             "name": "id",
@@ -3711,7 +3711,7 @@
           "types"
         ],
         "summary": "The type compiled to a self-contained JSON Schema (nested types inlined), as sent to\nLLM structured-output APIs.",
-        "operationId": "schema",
+        "operationId": "type_schema",
         "parameters": [
           {
             "name": "id",

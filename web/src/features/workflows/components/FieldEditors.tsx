@@ -230,3 +230,35 @@ function JsonEditor({
     </div>
   );
 }
+
+/** A one-line (growing) template input with a `{ } Var` picker, for structured editors. */
+export function ExpressionInput({
+  value,
+  onChange,
+  scope,
+  placeholder,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  scope: PickerScope;
+  placeholder?: string;
+  ariaLabel: string;
+}) {
+  const { ref, insert } = useInsertAtCursor(value, onChange);
+  return (
+    <div className="flex min-w-0 flex-1 items-start gap-1.5">
+      <textarea
+        ref={ref}
+        rows={value.includes("\n") || value.length > 48 ? 2 : 1}
+        className={`${textareaClass} min-h-8 resize-y py-1.5`}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        spellCheck={false}
+        aria-label={ariaLabel}
+      />
+      <VariablePickerPopover scope={scope} onInsert={insert} />
+    </div>
+  );
+}

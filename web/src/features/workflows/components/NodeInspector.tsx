@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
-import type { NodeCatalogEntry, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
+import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
+import { useCustomTypes, useTypesById } from "../../types/typesApi.ts";
 import { CATEGORY_META } from "../studioContext.ts";
-import { isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
+import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
+import AwaitInputFieldsEditor from "./AwaitInputFieldsEditor.tsx";
 import { FieldEditor } from "./FieldEditors.tsx";
+import TransformFieldsEditor from "./TransformFieldsEditor.tsx";
 import SwitchCaseEditor, { readCases } from "./SwitchCaseEditor.tsx";
 import type { PickerScope } from "./VariablePickerPopover.tsx";
 
@@ -32,6 +35,8 @@ export default function NodeInspector({
   onRenameBranch: (from: string, to: string) => void;
   onDelete: () => void;
 }) {
+  const types = useCustomTypes();
+  const typesById = useTypesById();
   const meta = entry ? CATEGORY_META[entry.category] : null;
   const Icon = meta?.icon;
   const setInput = (name: string, value: unknown) => {
@@ -92,6 +97,13 @@ export default function NodeInspector({
         </label>
       </div>
 
+      <OutputTypeField
+        value={node.data.output_type_id ?? null}
+        types={types.data ?? []}
+        llm={LLM_NODE_KEYS.has(node.data.node_key)}
+        onChange={(output_type_id) => onChange({ output_type_id })}
+      />
+
       {entry && entry.inputs.length > 0 && (
         <section className="flex flex-col gap-3">
           <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Inputs</h3>
@@ -104,6 +116,47 @@ export default function NodeInspector({
                 onRenameBranch={onRenameBranch}
                 scope={scope}
               />
+            ) : entry.key === "transform" && field.name === "fields" ? (
+              <StructuredOrRaw
+                key={`${node.id}:fields:${node.data.output_type_id ?? ""}`}
+                field={field}
+                value={node.data.input.fields}
+                onChange={(v) => setInput("fields", v)}
+                scope={scope}
+                hint="output key → template or expression"
+              >
+                <TransformFieldsEditor
+                  value={node.data.input.fields}
+                  onChange={(v) => setInput("fields", v)}
+                  scope={scope}
+                  outputTypeId={node.data.output_type_id}
+                  typesById={typesById}
+                />
+              </StructuredOrRaw>
+            ) : entry.key === "await_input" && field.name === "fields" ? (
+              <StructuredOrRaw
+                key={`${node.id}:fields`}
+                field={field}
+                value={node.data.input.fields}
+                onChange={(v) => setInput("fields", v)}
+                scope={scope}
+                hint="Form shown in Action Needed"
+              >
+                <AwaitInputFieldsEditor
+                  value={node.data.input.fields}
+                  onChange={(v) => setInput("fields", v)}
+                  scope={scope}
+                  types={types.data ?? []}
+                  boundTypeId={node.data.output_type_id}
+                  onBindType={(output_type_id, fields) =>
+                    onChange(
+                      fields
+                        ? { output_type_id, input: { ...node.data.input, fields } }
+                        : { output_type_id },
+                    )
+                  }
+                />
+              </StructuredOrRaw>
             ) : (
               <FieldEditor
                 key={`${node.id}:${field.name}`}
@@ -129,6 +182,84 @@ export default function NodeInspector({
       <Button variant="ghost" icon={Trash2} onClick={onDelete} className="self-start text-accent-red">
         Delete node
       </Button>
+    </div>
+  );
+}
+
+/** The node's optional Complex Type output, for downstream variable hints. */
+function OutputTypeField({
+  value,
+  types,
+  llm,
+  onChange,
+}: {
+  value: string | null;
+  types: { id: string; name: string }[];
+  llm: boolean;
+  onChange: (id: string | null) => void;
+}) {
+  const missing = !!value && types.length > 0 && !types.some((t) => t.id === value);
+  return (
+    <label className="flex flex-col gap-1 text-[12px]">
+      <span className="text-muted">Output type</span>
+      <select className={inputClass} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">None</option>
+        {missing && <option value={value ?? ""}>Deleted type</option>}
+        {types.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name}
+          </option>
+        ))}
+      </select>
+      <span className="text-[11px] leading-snug text-muted">
+        {missing
+          ? "This type was deleted: choose another or None."
+          : llm
+            ? "Describes the parsed reply: downstream nodes get parsed.… hints."
+            : "Describes the output: downstream nodes get its fields as variable hints."}
+      </span>
+    </label>
+  );
+}
+
+/** A structured editor with a switch to the plain JSON editor. */
+function StructuredOrRaw({
+  field,
+  value,
+  onChange,
+  scope,
+  hint,
+  children,
+}: {
+  field: NodeField;
+  value: unknown;
+  onChange: (v: unknown) => void;
+  scope: PickerScope;
+  hint: string;
+  children: React.ReactNode;
+}) {
+  const [raw, setRaw] = useState(false);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-[12px] text-bright" title={field.description}>
+          {field.name}
+          {field.required && <span className="text-accent-red"> *</span>}
+          <span className="ml-1.5 text-[10px] text-muted">{hint}</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setRaw((r) => !r)}
+          className="rounded px-1 font-mono text-[10px] text-muted hover:bg-hover hover:text-bright"
+        >
+          {raw ? "fields" : "raw JSON"}
+        </button>
+      </div>
+      {raw ? (
+        <FieldEditor field={{ ...field, description: "" }} value={value} onChange={onChange} scope={scope} />
+      ) : (
+        children
+      )}
     </div>
   );
 }

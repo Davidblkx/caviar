@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
+import type { CustomType, NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
 import { GitBranch, Package, Plug, UserCheck, Wallet, type LucideIcon } from "lucide-react";
 
 export interface StudioContextValue {
@@ -15,6 +15,8 @@ export interface StudioContextValue {
   onToggleBreakpoint?: (nodeId: string) => void;
   /** Observed runtime node outputs from an active Studio debug session. */
   debugResults?: NodeResults;
+  /** Global Complex Types by id, for typed outputs and `$input` hints. */
+  typesById?: Map<string, CustomType>;
 }
 
 export interface NodeOverlay {

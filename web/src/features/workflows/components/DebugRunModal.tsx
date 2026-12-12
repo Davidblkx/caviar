@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { Bug } from "lucide-react";
-import { api, call, errorMessage, filesForm, postForm } from "../../../api/client.ts";
+import { api, call, filesForm, postForm } from "../../../api/client.ts";
 import type { DebugJob, StartDebugRequest, WorkflowDefinition } from "../../../api/types.ts";
-import { Button, ErrorBanner, Field, Modal, textareaClass } from "../../../components/ui.tsx";
+import { Button, ErrorBanner, Modal } from "../../../components/ui.tsx";
 import FileDropZone from "../../../components/FileDropZone.tsx";
+import { useRunInput } from "../../types/RunInputEditor.tsx";
 
 /** Starts an interactive Studio debug session against the current (possibly unsaved) graph. */
 export default function DebugRunModal({
   workflowId,
   workflowName,
+  inputTypeId,
   definition,
   breakpoints,
   onStarted,
@@ -16,12 +18,13 @@ export default function DebugRunModal({
 }: {
   workflowId: string;
   workflowName: string;
+  inputTypeId?: string | null;
   definition: WorkflowDefinition;
   breakpoints: Set<string>;
   onStarted: (job: DebugJob) => void;
   onClose: () => void;
 }) {
-  const [json, setJson] = useState("{\n  \n}");
+  const { input, error: inputError, editor } = useRunInput(inputTypeId, 6);
   const [files, setFiles] = useState<File[]>([]);
   const [bypassDedup, setBypassDedup] = useState(true);
   const [suppressEvents, setSuppressEvents] = useState(true);
@@ -30,25 +33,12 @@ export default function DebugRunModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
-  let parsed: unknown = {};
-  let jsonError: string | null = null;
-  if (json.trim()) {
-    try {
-      parsed = JSON.parse(json);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        jsonError = "Input must be a JSON object";
-      }
-    } catch (e) {
-      jsonError = errorMessage(e);
-    }
-  }
-
   async function start() {
     setBusy(true);
     setError(null);
     try {
       const options: StartDebugRequest = {
-        input: parsed as Record<string, unknown>,
+        input,
         definition,
         breakpoints: [...breakpoints].sort(),
         step_mode: stepMode,
@@ -75,7 +65,7 @@ export default function DebugRunModal({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" icon={Bug} busy={busy} disabled={!!jsonError} onClick={() => void start()}>
+          <Button variant="primary" icon={Bug} busy={busy} disabled={!!inputError} onClick={() => void start()}>
             Start debug run
           </Button>
         </>
@@ -136,14 +126,7 @@ export default function DebugRunModal({
           </label>
         </div>
 
-        <Field label="Input ($input)" hint="JSON object available to every node as {{$input.…}}." error={jsonError}>
-          <textarea
-            className={`${textareaClass} h-28`}
-            value={json}
-            onChange={(e) => setJson(e.target.value)}
-            spellCheck={false}
-          />
-        </Field>
+        {editor}
         <div className="flex flex-col gap-1 text-[13px]">
           <span className="text-muted">Files ($input.files)</span>
           <FileDropZone files={files} onChange={setFiles} />

@@ -9,6 +9,7 @@ import JobsPage from "./pages/JobsPage.tsx";
 import FinancePage from "./pages/FinancePage.tsx";
 import PackagesPage from "./pages/PackagesPage.tsx";
 import SettingsPage from "./pages/SettingsPage.tsx";
+import TypesPage from "./pages/TypesPage.tsx";
 import LoginPage from "./pages/LoginPage.tsx";
 import { Spinner } from "./components/ui.tsx";
 
@@ -24,6 +25,7 @@ export default function App() {
           <Route index element={<DashboardPage />} />
           <Route path="action-needed" element={<ActionNeededPage />} />
           <Route path="workflows/*" element={<WorkflowsPage />} />
+          <Route path="types" element={<TypesPage />} />
           <Route path="jobs" element={<JobsPage />} />
           <Route
             path="jobs/:id"

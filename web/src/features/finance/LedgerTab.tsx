@@ -248,7 +248,7 @@ function CsvImportButton() {
       <Button icon={FileUp} disabled={!chosen} onClick={() => setOpen(true)} className="rounded-l-none border-l-0">
         Import CSV
       </Button>
-      {open && chosen && <ManualRunModal workflowId={chosen.id} workflowName={chosen.name} onClose={() => setOpen(false)} />}
+      {open && chosen && <ManualRunModal workflowId={chosen.id} workflowName={chosen.name} inputTypeId={chosen.input_type_id} onClose={() => setOpen(false)} />}
     </div>
   );
 }
