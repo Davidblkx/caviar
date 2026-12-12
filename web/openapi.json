@@ -5314,7 +5314,7 @@
       },
       "InvoiceInput": {
         "type": "object",
-        "description": "Body of `POST` and `PUT` (full replacement). Status is derived from payments, except\n`cancelled`.",
+        "description": "Body of `POST` and `PUT` (full replacement). `paid` / `partially_paid` follow from linked\nledger rows; only `undefined`, `unpaid` and `cancelled` can be set by hand.",
         "required": [
           "provider",
           "amount_cents",
@@ -5325,9 +5325,6 @@
           "amount_cents": {
             "type": "integer",
             "format": "int64"
-          },
-          "cancelled": {
-            "type": "boolean"
           },
           "category_id": {
             "type": [
@@ -5370,6 +5367,17 @@
               "null"
             ]
           },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvoiceStatus",
+                "description": "Manual status: `undefined`, `unpaid` or `cancelled`. `None` defaults to `undefined`\non create and keeps the current status on update. Rejected while payments are linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "user_id": {
             "type": [
               "string",
@@ -5381,8 +5389,9 @@
       },
       "InvoiceStatus": {
         "type": "string",
-        "description": "`overdue` is derived: an unpaid invoice whose due date has passed.",
+        "description": "`undefined` is the default until a payment is linked (`paid` / `partially_paid`) or\nthe user marks it `unpaid` (\"Not Paid\"). `overdue` is derived: an `unpaid` invoice\nwhose due date has passed.",
         "enum": [
+          "undefined",
           "unpaid",
           "partially_paid",
           "paid",

@@ -97,7 +97,7 @@ fn invoice_output() -> Vec<NodeField> {
         NodeField::required(
             "status",
             T::String,
-            "unpaid, partially_paid, paid, overdue or cancelled",
+            "undefined, unpaid, partially_paid, paid, overdue or cancelled",
         ),
         NodeField::optional("category_id", T::String, "Category"),
         NodeField::optional("user_id", T::String, "Finance user"),
@@ -199,7 +199,7 @@ impl Node for CreateInvoice {
             category_id: try_node!(opt_uuid(&input, "category_id")),
             user_id: try_node!(opt_uuid(&input, "user_id")),
             file_ids: try_node!(opt_uuids(&input, "file_ids")).unwrap_or_default(),
-            cancelled: false,
+            status: None,
         };
         let dto = try_domain!(ctx.domain.finance.create_invoice(invoice, &mutation).await);
         NodeOutcome::next("ok", to_rr(&dto))
@@ -215,8 +215,8 @@ impl Node for UpdateInvoice {
         "finance_update_invoice",
         "Update invoice",
         "Changes the given fields of an invoice; others are kept. `status` may be \
-         `cancelled` or `unpaid` (to reopen): payments are recorded with \
-         `finance_consolidate_invoice`."
+         `undefined`, `unpaid` (Not Paid) or `cancelled`, and only while no payment is \
+         linked: payments are recorded with `finance_consolidate_invoice`."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -225,7 +225,7 @@ impl Node for UpdateInvoice {
             field("amount_cents", T::Int, "Total in cents"),
             field("invoice_date", T::String, "YYYY-MM-DD"),
             field("due_date", T::String, "YYYY-MM-DD"),
-            field("status", T::String, "`cancelled` or `unpaid`"),
+            field("status", T::String, "`undefined`, `unpaid` or `cancelled`"),
             field("category_id", T::String, "Category (\"\" clears)"),
             field("user_id", T::String, "Finance user (\"\" clears)"),
             field("description", T::String, "Description"),
@@ -250,13 +250,14 @@ impl Node for UpdateInvoice {
             Err(DomainError::NotFound(_)) => return not_found(id),
             Err(e) => return crate::util::domain_failure(e),
         };
-        let cancelled = match try_node!(opt_enum::<InvoiceStatus>(&input, "status")) {
-            None => current.status == InvoiceStatus::Cancelled,
-            Some(InvoiceStatus::Cancelled) => true,
-            Some(InvoiceStatus::Unpaid) => false,
+        let status = match try_node!(opt_enum::<InvoiceStatus>(&input, "status")) {
+            None => None,
+            Some(
+                s @ (InvoiceStatus::Undefined | InvoiceStatus::Unpaid | InvoiceStatus::Cancelled),
+            ) => Some(s),
             Some(other) => {
                 return NodeOutcome::fail(format!(
-                    "status `{}` cannot be set directly: use `cancelled` or `unpaid`",
+                    "status `{}` cannot be set directly: use `undefined`, `unpaid` or `cancelled`",
                     other.as_str()
                 ));
             }
@@ -284,7 +285,7 @@ impl Node for UpdateInvoice {
             category_id: try_node!(uuid_or("category_id", current.category_id)),
             user_id: try_node!(uuid_or("user_id", current.user_id)),
             file_ids: try_node!(opt_uuids(&input, "file_ids")).unwrap_or(current.file_ids),
-            cancelled,
+            status,
         };
         match finance.update_invoice(id, update, &mutation).await {
             Ok(dto) => NodeOutcome::next("ok", to_rr(&dto)),
@@ -310,7 +311,7 @@ impl Node for FindInvoices {
             field(
                 "status",
                 T::String,
-                "unpaid, partially_paid, paid, overdue or cancelled",
+                "undefined, unpaid, partially_paid, paid, overdue or cancelled",
             ),
             field(
                 "provider",

@@ -97,6 +97,89 @@ pub async fn connect_in_memory() -> Result<SqlitePool, StorageError> {
 mod tests {
     use super::*;
 
+    /// 0005 rebuilds `invoices`; rows that reference it (files, ledger links, packages)
+    /// must survive, since dropping the old table with foreign keys on would cascade.
+    #[tokio::test]
+    async fn invoice_rebuild_keeps_referencing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("caviar.db"))
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        MIGRATOR.run_to(4, &pool).await.unwrap();
+        let t = "2026-01-01T00:00:00Z";
+        for sql in [
+            "INSERT INTO stored_files VALUES ('f1', 'a.pdf', 'a.pdf', 'application/pdf', 1, 'x', ?1)",
+            "INSERT INTO accounts (id, name, created_at, updated_at) VALUES ('a1', 'Main', ?1, ?1)",
+            "INSERT INTO invoices (id, provider, amount_cents, invoice_date, due_date, status,
+                                   created_at, updated_at)
+             VALUES ('i1', 'EDP', 100, '2026-01-01', '2026-01-31', 'paid', ?1, ?1),
+                    ('i2', 'Gas', 200, '2026-01-01', '2026-01-31', 'unpaid', ?1, ?1)",
+            "INSERT INTO invoice_files VALUES ('i1', 'f1')",
+            "INSERT INTO ledger_rows (id, kind, amount_cents, date, account_id, created_at,
+                                      updated_at)
+             VALUES ('r1', 'expense', 100, '2026-01-02', 'a1', ?1, ?1)",
+            "INSERT INTO invoice_ledger_links VALUES ('i1', 'r1', 100, ?1)",
+            "INSERT INTO packages (id, description, provider, status, invoice_id, created_at,
+                                   updated_at)
+             VALUES ('p1', 'Box', 'CTT', 'ordered', 'i1', ?1, ?1)",
+        ] {
+            sqlx::query(sql).bind(t).execute(&pool).await.unwrap();
+        }
+
+        MIGRATOR.run(&pool).await.unwrap();
+
+        let count = |sql: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(count("SELECT COUNT(*) FROM invoice_files").await, 1);
+        assert_eq!(count("SELECT COUNT(*) FROM invoice_ledger_links").await, 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM packages WHERE invoice_id = 'i1'").await,
+            1
+        );
+        let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM invoices ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(statuses, ["paid", "unpaid"], "existing statuses are kept");
+        sqlx::query(
+            "INSERT INTO invoices (id, provider, amount_cents, invoice_date, due_date, status,
+                                   created_at, updated_at)
+             VALUES ('i3', 'New', 1, '2026-01-01', '2026-01-01', 'undefined', ?1, ?1)",
+        )
+        .bind(t)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Foreign keys are enforced again, and still point at the rebuilt table.
+        assert_eq!(count("PRAGMA foreign_keys").await, 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM pragma_foreign_key_check").await,
+            0
+        );
+        sqlx::query("DELETE FROM invoices WHERE id = 'i1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM invoice_files").await, 0);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM packages WHERE invoice_id IS NULL").await,
+            1
+        );
+    }
+
     /// Two writers that each read, pause, then write: on a real (multi-connection) pool a
     /// deferred transaction fails with SQLITE_BUSY_SNAPSHOT; `begin_write` serializes them.
     #[tokio::test]

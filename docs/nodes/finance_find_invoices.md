@@ -6,7 +6,7 @@ Queries invoices in Caviar Finance by status, provider substring, user, category
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `status` | `string` | No | Any | One of `"unpaid"`, `"partially_paid"`, `"paid"`, `"overdue"`, `"cancelled"`. |
+| `status` | `string` | No | Any | One of `"undefined"`, `"unpaid"` (Not Paid), `"partially_paid"`, `"paid"`, `"overdue"`, `"cancelled"`. |
 | `provider` | `string` | No | Any | Case-insensitive substring match against `provider`. |
 | `user_id` | `string` | No | Any | Filter by finance user UUID. |
 | `category_id` | `string` | No | Any | Filter by category UUID. |
@@ -38,19 +38,21 @@ Each item in `invoices` has the standard invoice shape (`id`, `provider`, `refer
 
 Wire `ok` → `openrouter` (to format a clean summary) → `telegram`, or directly to `emit_event` (`split_array: true`) for per-invoice alerts. Leave `empty` unconnected.
 
-### 2. Find an unpaid invoice matching an incoming bank transaction
+### 2. Find an open invoice matching an incoming bank transaction
 
 Triggered by `finance.ledger_row.created` (`$input` is the new ledger row):
 
 ```json
 {
-  "status": "unpaid",
+  "status": "undefined",
   "provider": "{{$input.merchant}}",
   "min_amount_cents": "{{$input.amount_cents}}",
   "max_amount_cents": "{{$input.amount_cents}}",
   "limit": 5
 }
 ```
+
+New invoices are `undefined` until a payment is linked, so this finds the ones still waiting for their statement. Invoices someone marked **Not Paid** are `unpaid` (or `overdue` once past due): add a second lookup with those statuses if you use them.
 
 Wire `ok` → `switch` (`$count == 1`) → `finance_consolidate_invoice` (match mode) to auto-reconcile exact matches!
 
@@ -66,5 +68,6 @@ Wire `ok` → `switch` (`$count == 1`) → `finance_consolidate_invoice` (match 
 
 ## Tips
 
-- Remember `status: "overdue"` is computed dynamically from unpaid/partially paid invoices whose `due_date` is before today.
+- Invoice status lifecycle: new invoices are `undefined`; linking ledger rows makes them `paid` / `partially_paid`, and unlinking every payment returns them to `undefined`. `unpaid` (**Not Paid**) is only set by hand (UI or `finance_update_invoice`).
+- `status: "overdue"` is computed dynamically from `unpaid` invoices whose `due_date` is before today; `undefined` invoices never become overdue.
 - Combine `min_amount_cents` and `max_amount_cents` with the same value to match an exact amount.

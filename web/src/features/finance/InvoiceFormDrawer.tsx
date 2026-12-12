@@ -3,6 +3,7 @@ import { FileText, X } from "lucide-react";
 import { api, call, postForm, filesForm } from "../../api/client.ts";
 import Drawer from "../../components/Drawer.tsx";
 import FileDropZone from "../../components/FileDropZone.tsx";
+import { statusLabel } from "../../components/StatusBadge.tsx";
 import { Button, Field, inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
 import { formatBytes } from "../../lib/format.ts";
 import { UserSelect } from "./common.tsx";
@@ -14,11 +15,23 @@ import {
   type Category,
   type FinanceUser,
   type Invoice,
+  type InvoiceStatus,
   type StoredFile,
 } from "./financeData.ts";
 import { centsToDecimalInput, parseDecimalToCents } from "./moneyUtils.ts";
 
 const ACCEPT = [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv"];
+
+/** Statuses a person sets by hand; the others follow from payments and the due date. */
+const MANUAL_STATUSES = ["undefined", "unpaid", "cancelled"] as const satisfies readonly InvoiceStatus[];
+type ManualStatus = (typeof MANUAL_STATUSES)[number];
+
+/** The manual status behind a stored one (an overdue invoice was set to Not Paid). */
+function manualStatus(status: InvoiceStatus | undefined): ManualStatus {
+  if (status === "cancelled") return "cancelled";
+  if (status === "unpaid" || status === "overdue") return "unpaid";
+  return "undefined";
+}
 
 export default function InvoiceFormDrawer({
   invoice,
@@ -43,7 +56,7 @@ export default function InvoiceFormDrawer({
     due_date: invoice?.due_date ?? "",
     category_id: invoice?.category_id ?? null,
     user_id: invoice?.user_id ?? null,
-    cancelled: invoice?.status === "cancelled",
+    status: manualStatus(invoice?.status),
   });
   const [fileIds, setFileIds] = useState<string[]>(invoice?.file_ids ?? []);
   const [newFiles, setNewFiles] = useState<File[]>([]);
@@ -83,7 +96,8 @@ export default function InvoiceFormDrawer({
           due_date: f.due_date,
           category_id: f.category_id,
           user_id: f.user_id,
-          cancelled: f.cancelled,
+          // Linked payments decide the status; it can only be set while none is linked.
+          ...(paidSomething ? {} : { status: f.status }),
           file_ids: [...fileIds, ...uploaded.map((u) => u.id)],
         };
         return invoice
@@ -143,12 +157,20 @@ export default function InvoiceFormDrawer({
           </Field>
           <Field label="For"><UserSelect users={users} value={f.user_id} onChange={(user_id) => setF({ ...f, user_id })} /></Field>
         </div>
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={f.cancelled} onChange={(e) => setF({ ...f, cancelled: e.target.checked })} className="size-4 accent-[var(--accent-blue)]" disabled={paidSomething && !f.cancelled} />
-          Cancelled
-          {paidSomething && !f.cancelled && <span className="text-xs text-muted">(unlink its payments first)</span>}
-        </label>
-        <p className="text-xs text-muted">Paid, partially paid and overdue follow from linked payments and the due date.</p>
+        <Field
+          label="Status"
+          hint="Paid and partially paid follow from linked ledger statements; Overdue applies to Not Paid invoices past due date."
+        >
+          {paidSomething ? (
+            <select className={inputClass} disabled value="">
+              <option value="">{statusLabel(invoice?.status ?? "paid")} (unlink its payments to change)</option>
+            </select>
+          ) : (
+            <select className={inputClass} value={f.status} onChange={(e) => setF({ ...f, status: e.target.value as ManualStatus })}>
+              {MANUAL_STATUSES.map((s) => <option key={s} value={s}>{statusLabel(s)}</option>)}
+            </select>
+          )}
+        </Field>
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-[13px] text-muted">Attachments</legend>
           {fileIds.length > 0 && (

@@ -325,7 +325,7 @@ function LinkedPayments({ invoices }: { invoices: Invoice[] }) {
                   busy={busy === key}
                   className="hover:text-accent-red"
                   onClick={() =>
-                    window.confirm("Unlink this payment? The ledger entry stays; the invoice goes back to unpaid for that amount.") &&
+                    window.confirm("Unlink this payment? The ledger entry stays; the invoice goes back to partially paid, or to Undefined once nothing is linked.") &&
                     void run(
                       key,
                       () =>

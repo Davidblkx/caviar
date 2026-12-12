@@ -644,7 +644,8 @@ const INVOICE_SELECT: &str = "SELECT i.*,
            WHERE l.invoice_id = i.id ORDER BY r.date, r.id) a) AS allocations_json
     FROM invoices i";
 
-/// Reads an invoice, reporting an unpaid one past its due date as `overdue`.
+/// Reads an invoice, reporting an `unpaid` one past its due date as `overdue` (never an
+/// `undefined` one).
 fn invoice(row: &SqliteRow, today: NaiveDate) -> Res<InvoiceDto> {
     let due_date = date(row, "due_date")?;
     let mut status: InvoiceStatus = parse_enum(row, "status")?;
@@ -746,19 +747,15 @@ async fn set_invoice_files(conn: &mut Conn, id: Uuid, files: &[Uuid]) -> Res<()>
     Ok(())
 }
 
-/// Inserts an invoice as `unpaid` (or `cancelled`); call [`recompute_invoice_status`] after
-/// linking payments.
+/// Inserts an invoice with its manual status (default `undefined`); call
+/// [`recompute_invoice_status`] after linking payments.
 pub async fn insert_invoice(
     conn: &mut Conn,
     input: &InvoiceInput,
     now: DateTime<Utc>,
 ) -> Res<Uuid> {
     let id = Uuid::now_v7();
-    let status = if input.cancelled {
-        "cancelled"
-    } else {
-        "unpaid"
-    };
+    let status = input.status.unwrap_or(InvoiceStatus::Undefined).as_str();
     sqlx::query(
         "INSERT INTO invoices (id, provider, reference, description, amount_cents, currency,
                                invoice_date, due_date, status, category_id, user_id, created_at,
@@ -784,8 +781,8 @@ pub async fn insert_invoice(
     Ok(id)
 }
 
-/// Replaces an invoice's fields. Cancelling sets `cancelled`; un-cancelling resets it to
-/// `unpaid`, to be recomputed from its payments.
+/// Replaces an invoice's fields. A given manual status replaces the stored one; `None`
+/// keeps it. Call [`recompute_invoice_status`] afterwards.
 pub async fn update_invoice(
     conn: &mut Conn,
     id: Uuid,
@@ -795,9 +792,7 @@ pub async fn update_invoice(
     let res = sqlx::query(
         "UPDATE invoices SET provider = ?, reference = ?, description = ?, amount_cents = ?,
                 currency = ?, invoice_date = ?, due_date = ?, category_id = ?, user_id = ?,
-                status = CASE WHEN ? THEN 'cancelled'
-                              WHEN status = 'cancelled' THEN 'unpaid'
-                              ELSE status END,
+                status = COALESCE(?, status),
                 updated_at = ?
          WHERE id = ?",
     )
@@ -810,7 +805,7 @@ pub async fn update_invoice(
     .bind(fmt_date(input.due_date))
     .bind(opt_str(input.category_id))
     .bind(opt_str(input.user_id))
-    .bind(input.cancelled)
+    .bind(input.status.map(InvoiceStatus::as_str))
     .bind(fmt_ts(now))
     .bind(id.to_string())
     .execute(&mut *conn)
@@ -827,7 +822,9 @@ pub async fn delete_invoice(conn: &mut Conn, id: Uuid) -> Res<bool> {
 }
 
 /// Derives an invoice's stored status from its payments (cancelled invoices are left
-/// alone) and keeps `paid_at` in step. Returns `(old, new)` stored statuses.
+/// alone) and keeps `paid_at` in step. Without payments, a manual `unpaid` is kept and
+/// anything else (including a just-unlinked `paid`) becomes `undefined`. Returns
+/// `(old, new)` stored statuses.
 pub async fn recompute_invoice_status(
     conn: &mut Conn,
     id: Uuid,
@@ -855,8 +852,10 @@ pub async fn recompute_invoice_status(
         InvoiceStatus::Paid
     } else if paid > 0 {
         InvoiceStatus::PartiallyPaid
-    } else {
+    } else if matches!(old, InvoiceStatus::Unpaid | InvoiceStatus::Overdue) {
         InvoiceStatus::Unpaid
+    } else {
+        InvoiceStatus::Undefined
     };
     let paid_at: Option<String> = row.try_get("paid_at")?;
     let new_paid_at = match (new, paid_at) {
@@ -1105,7 +1104,8 @@ pub async fn ledger_totals(
     Ok((row.try_get("income")?, row.try_get("expense")?))
 }
 
-/// `(open count, outstanding cents, overdue count)` over unpaid and partially paid invoices.
+/// `(open count, outstanding cents, overdue count)` over undefined, unpaid and partially
+/// paid invoices; only `unpaid` ones past due count as overdue.
 pub async fn open_invoice_stats(
     conn: &mut Conn,
     today: NaiveDate,
@@ -1118,7 +1118,7 @@ pub async fn open_invoice_stats(
                      WHERE l.invoice_id = i.id), 0), 0)), 0) AS outstanding,
                 COALESCE(SUM(CASE WHEN i.status IN ('unpaid', 'overdue') AND i.due_date < ?1
                              THEN 1 ELSE 0 END), 0) AS overdue_count
-         FROM invoices i WHERE i.status IN ('unpaid', 'partially_paid', 'overdue')
+         FROM invoices i WHERE i.status IN ('undefined', 'unpaid', 'partially_paid', 'overdue')
            AND (?2 IS NULL OR i.user_id = ?2) AND (?3 = 0 OR i.user_id IS NULL)",
     )
     .bind(fmt_date(today))

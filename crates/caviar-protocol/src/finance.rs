@@ -38,8 +38,11 @@ macro_rules! str_enum {
 str_enum!(MatchMode { Exact => "exact", Contains => "contains" });
 str_enum!(BudgetFrequency { Daily => "daily", Weekly => "weekly", Monthly => "monthly", Yearly => "yearly" });
 str_enum!(
-    /// `overdue` is derived: an unpaid invoice whose due date has passed.
+    /// `undefined` is the default until a payment is linked (`paid` / `partially_paid`) or
+    /// the user marks it `unpaid` ("Not Paid"). `overdue` is derived: an `unpaid` invoice
+    /// whose due date has passed.
     InvoiceStatus {
+        Undefined => "undefined",
         Unpaid => "unpaid",
         PartiallyPaid => "partially_paid",
         Paid => "paid",
@@ -259,8 +262,8 @@ pub struct InvoiceAllocationDto {
     pub description: String,
 }
 
-/// Body of `POST` and `PUT` (full replacement). Status is derived from payments, except
-/// `cancelled`.
+/// Body of `POST` and `PUT` (full replacement). `paid` / `partially_paid` follow from linked
+/// ledger rows; only `undefined`, `unpaid` and `cancelled` can be set by hand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct InvoiceInput {
     pub provider: String,
@@ -280,8 +283,10 @@ pub struct InvoiceInput {
     pub user_id: Option<Uuid>,
     #[serde(default)]
     pub file_ids: Vec<Uuid>,
+    /// Manual status: `undefined`, `unpaid` or `cancelled`. `None` defaults to `undefined`
+    /// on create and keeps the current status on update. Rejected while payments are linked.
     #[serde(default)]
-    pub cancelled: bool,
+    pub status: Option<InvoiceStatus>,
 }
 
 #[derive(
@@ -476,7 +481,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(input.currency, "EUR");
-        assert!(!input.cancelled && input.file_ids.is_empty());
+        assert!(input.status.is_none() && input.file_ids.is_empty());
+        assert_eq!(
+            "undefined".parse::<InvoiceStatus>().unwrap(),
+            InvoiceStatus::Undefined
+        );
         let card: CreditCardInput =
             serde_json::from_value(serde_json::json!({ "name": "Visa" })).unwrap();
         assert!(card.physical);

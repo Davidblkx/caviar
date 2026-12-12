@@ -55,7 +55,7 @@ fn invoice_fields() -> Vec<NodeField> {
         f(
             "status",
             String,
-            "unpaid, partially_paid, paid, overdue or cancelled",
+            "undefined, unpaid, partially_paid, paid, overdue or cancelled",
         ),
         opt("category_id", String, "Category id"),
         opt("user_id", String, "Household member id (null = shared)"),

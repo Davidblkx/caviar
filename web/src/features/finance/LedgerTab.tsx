@@ -169,7 +169,7 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
                           className="hover:text-accent-red"
                           aria-label={`Delete ${r.description}`}
                           onClick={() =>
-                            confirmDelete(r.linked_invoice_ids.length ? "this entry (its invoices go back to unpaid)" : "this entry") &&
+                            confirmDelete(r.linked_invoice_ids.length ? "this entry (its invoices lose that payment)" : "this entry") &&
                             void run(r.id, () => call(api.DELETE("/api/v1/finance/ledger/{id}", { params: { path: { id: r.id } } })), "Entry deleted")
                           }
                         />

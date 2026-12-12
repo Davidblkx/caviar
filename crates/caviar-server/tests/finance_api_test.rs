@@ -208,14 +208,14 @@ async fn crud_for_every_entity() {
     // Invoices
     let invoice = api.invoice("Water Co", 2500).await;
     let inv = invoice["id"].as_str().unwrap();
-    assert_eq!(invoice["status"], "unpaid");
+    assert_eq!(invoice["status"], "undefined");
     let fetched = api.get(&format!("{f}/invoices/{inv}")).await;
     assert_eq!(fetched, invoice);
     let edited = api
         .put(
             &format!("{f}/invoices/{inv}"),
             json!({ "provider": "Water Co", "amount_cents": 2600, "invoice_date": "2099-01-01",
-                    "due_date": "2099-01-31", "cancelled": true }),
+                    "due_date": "2099-01-31", "status": "cancelled" }),
         )
         .await;
     assert_eq!(
@@ -236,9 +236,63 @@ async fn crud_for_every_entity() {
             json!({ "provider": "Gas", "amount_cents": 900, "invoice_date": "2020-01-01", "due_date": "2020-01-31" }),
         )
         .await;
-    assert_eq!(past["status"], "overdue");
-    let overdue = api.get(&format!("{f}/invoices?status=overdue")).await;
-    assert_eq!(overdue.as_array().unwrap().len(), 1);
+    // `undefined` never becomes overdue; a manual "Not Paid" (`unpaid`) past due does.
+    assert_eq!(past["status"], "undefined");
+    let past_id = past["id"].as_str().unwrap();
+    let count = |q: &'static str| {
+        let api = &api;
+        async move {
+            api.get(&format!("{f}/invoices?status={q}"))
+                .await
+                .as_array()
+                .unwrap()
+                .len()
+        }
+    };
+    assert_eq!((count("overdue").await, count("undefined").await), (0, 1));
+    let not_paid = api
+        .put(
+            &format!("{f}/invoices/{past_id}"),
+            json!({ "provider": "Gas", "amount_cents": 900, "invoice_date": "2020-01-01",
+                    "due_date": "2020-01-31", "status": "unpaid" }),
+        )
+        .await;
+    assert_eq!(not_paid["status"], "overdue");
+    assert_eq!((count("overdue").await, count("undefined").await), (1, 0));
+    // Editing other fields keeps the manual status.
+    let renamed = api
+        .put(
+            &format!("{f}/invoices/{past_id}"),
+            json!({ "provider": "Gas & Co", "amount_cents": 900, "invoice_date": "2020-01-01",
+                    "due_date": "2020-01-31" }),
+        )
+        .await;
+    assert_eq!(renamed["status"], "overdue");
+    // Derived statuses cannot be set by hand.
+    for derived in ["paid", "partially_paid", "overdue"] {
+        let (status, _) = api
+            .call(
+                Method::POST,
+                &format!("{f}/invoices"),
+                Some(
+                    json!({ "provider": "x", "amount_cents": 1, "invoice_date": "2099-01-01",
+                             "due_date": "2099-01-01", "status": derived }),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{derived}");
+        let (status, _) = api
+            .call(
+                Method::PUT,
+                &format!("{f}/invoices/{past_id}"),
+                Some(
+                    json!({ "provider": "Gas", "amount_cents": 900, "invoice_date": "2020-01-01",
+                             "due_date": "2020-01-31", "status": derived }),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{derived}");
+    }
 
     // Ledger
     let row = api
@@ -463,6 +517,19 @@ async fn invoice_consolidation() {
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "already paid");
+    // While payments are linked, the status cannot be changed by hand.
+    for manual in ["undefined", "unpaid", "cancelled"] {
+        let (status, body) = api
+            .call(
+                Method::PUT,
+                &format!("{f}/invoices/{inv_id}"),
+                Some(json!({ "provider": "Internet", "amount_cents": 3999,
+                             "invoice_date": inv["invoice_date"], "due_date": inv["due_date"],
+                             "status": manual })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{manual}: {body}");
+    }
 
     // N:1 — one bank debit pays two EV charging invoices.
     let ev1 = api.invoice("EV charging", 1200).await["id"]
@@ -520,7 +587,7 @@ async fn invoice_consolidation() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(
         api.get(&format!("{f}/invoices/{ev3}")).await["status"],
-        "unpaid"
+        "undefined"
     );
     assert_eq!(
         api.get(&format!("{f}/ledger/{debit_id}")).await["allocated_cents"],
@@ -535,7 +602,7 @@ async fn invoice_consolidation() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // Unlink reverts the status.
+    // Unlinking the last payment reverts the status to `undefined`.
     let (status, body) = api
         .call(
             Method::DELETE,
@@ -546,7 +613,7 @@ async fn invoice_consolidation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         (body["status"].as_str(), body["paid_at"].is_null()),
-        (Some("unpaid"), true)
+        (Some("undefined"), true)
     );
     assert_eq!(
         api.delete(&format!("{f}/reconciliations/{ev2}/{debit_id}"))

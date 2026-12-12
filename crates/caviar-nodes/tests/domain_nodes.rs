@@ -58,7 +58,7 @@ async fn invoice_nodes_find_update_and_consolidate() {
     .await;
     assert_eq!(
         (water["currency"].as_str(), water["status"].as_str()),
-        (Some("USD"), Some("unpaid"))
+        (Some("USD"), Some("undefined"))
     );
     assert_eq!(water["invoice_date"], "2099-03-01");
     let (_, power) = step(

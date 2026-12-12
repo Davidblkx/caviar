@@ -528,6 +528,15 @@ impl FinanceService {
     }
 
     fn clean_invoice(input: InvoiceInput) -> Res<InvoiceInput> {
+        if let Some(
+            status @ (InvoiceStatus::Paid | InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue),
+        ) = input.status
+        {
+            return Err(FinanceError::Invalid(format!(
+                "status `{}` is derived automatically: set undefined, unpaid or cancelled",
+                status.as_str()
+            )));
+        }
         if input.due_date < input.invoice_date {
             return Err(FinanceError::Invalid(
                 "due_date must not be before invoice_date".into(),
@@ -584,6 +593,15 @@ impl FinanceService {
         let today = self.today().await;
         let now = time::now();
         let mut tx = self.begin().await?;
+        if input.status.is_some() {
+            let current = Self::load_invoice(&mut tx, id, today).await?;
+            // Payments decide the status: unlink them before setting one by hand.
+            if current.paid_cents > 0 {
+                return Err(FinanceError::Conflict(
+                    "cannot manually change status of an invoice with linked payments".into(),
+                ));
+            }
+        }
         if !db::update_invoice(&mut tx, id, &input, now).await? {
             return Err(FinanceError::NotFound("invoice"));
         }

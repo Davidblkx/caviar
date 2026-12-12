@@ -71,4 +71,4 @@ Omitting `amount_cents` automatically pays the invoice's full remaining balance 
 ## Tips & Gotchas
 
 - **Over-allocation guard**: Caviar rejects allocations that exceed an invoice's remaining balance or the ledger row's unallocated amount.
-- **Already-paid invoices**: Trying to match an invoice with `0` remaining balance fails the step—filter with `status: "unpaid"` (or `partially_paid`) in `finance_find_invoices` first.
+- **Already-paid invoices**: Trying to match an invoice with `0` remaining balance fails the step—filter with `status: "undefined"` (or `unpaid` / `partially_paid`) in `finance_find_invoices` first.

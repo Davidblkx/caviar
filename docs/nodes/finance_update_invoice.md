@@ -2,7 +2,7 @@
 
 Updates only the fields you provide on an existing invoice; omitted fields stay unchanged. Emits `finance.invoice.updated` (unless `emit_events` is `false` or suppressed in Debug mode).
 
-To record payments, use [`finance_consolidate_invoice`](finance_consolidate_invoice.md)—`status` here only accepts `"cancelled"` or `"unpaid"` (to reopen a cancelled invoice).
+To record payments, use [`finance_consolidate_invoice`](finance_consolidate_invoice.md)—`status` here only accepts `"undefined"`, `"unpaid"` (Not Paid) or `"cancelled"`, and only while the invoice has no linked payment (otherwise the step fails with a conflict).
 
 ## Inputs
 
@@ -13,7 +13,7 @@ To record payments, use [`finance_consolidate_invoice`](finance_consolidate_invo
 | `amount_cents` | `int` | No | Keep existing | Updated total in cents. |
 | `invoice_date` | `string` | No | Keep existing | `YYYY-MM-DD`. |
 | `due_date` | `string` | No | Keep existing | `YYYY-MM-DD`. |
-| `status` | `string` | No | Keep existing | `"cancelled"` or `"unpaid"` (reopen). Setting `paid`/`partially_paid`/`overdue` directly is rejected. |
+| `status` | `string` | No | Keep existing | `"undefined"`, `"unpaid"` (Not Paid; becomes `overdue` past the due date) or `"cancelled"`. Setting `paid`/`partially_paid`/`overdue` directly is rejected, as is any change while payments are linked. |
 | `category_id` | `string` | No | Keep existing | Category UUID, or `""` to clear. |
 | `user_id` | `string` | No | Keep existing | Finance user UUID, or `""` to make shared. |
 | `description` | `string` | No | Keep existing | Updated description. |

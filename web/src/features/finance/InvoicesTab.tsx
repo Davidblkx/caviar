@@ -4,10 +4,10 @@ import { useSearchParams } from "react-router-dom";
 import { Link2, Paperclip, Pencil, Plus, Trash2, Wallet } from "lucide-react";
 import { api, call } from "../../api/client.ts";
 import MoneyText from "../../components/MoneyText.tsx";
-import StatusBadge from "../../components/StatusBadge.tsx";
+import StatusBadge, { statusLabel } from "../../components/StatusBadge.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
 import { useDebounced } from "../../lib/hooks.ts";
-import { formatDate, humanize } from "../../lib/format.ts";
+import { formatDate } from "../../lib/format.ts";
 import ConsolidationDrawer from "./ConsolidationDrawer.tsx";
 import FilesModal from "./FilesModal.tsx";
 import InvoiceFormDrawer from "./InvoiceFormDrawer.tsx";
@@ -26,7 +26,7 @@ import {
   type Owner,
 } from "./financeData.ts";
 
-const STATUSES: InvoiceStatus[] = ["unpaid", "partially_paid", "overdue", "paid", "cancelled"];
+const STATUSES: InvoiceStatus[] = ["undefined", "unpaid", "partially_paid", "overdue", "paid", "cancelled"];
 const PAGE = 100;
 
 export default function InvoicesTab({ owner }: { owner: Owner }) {
@@ -101,7 +101,7 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
               aria-pressed={status === s}
               className={`h-7 rounded-full border px-3 text-[12px] ${status === s ? "border-accent-blue bg-accent-blue/15 text-bright" : "border-subtle text-muted hover:text-bright"}`}
             >
-              {s ? humanize(s) : "All"}
+              {s ? statusLabel(s) : "All"}
             </button>
           ))}
         </div>

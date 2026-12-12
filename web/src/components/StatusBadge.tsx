@@ -20,6 +20,7 @@ const TONES: Record<string, Tone> = {
   inactive: "muted",
   invalid: "red",
   // invoices
+  undefined: "muted",
   unpaid: "amber",
   partially_paid: "cyan",
   paid: "green",
@@ -42,6 +43,15 @@ const CLASSES: Record<Tone, string> = {
   muted: "bg-elevated text-muted border-subtle",
 };
 
+/** Labels that differ from the humanized status. */
+const LABELS: Record<string, string> = {
+  debug_paused: "Paused",
+  unpaid: "Not Paid",
+};
+
+/** Human label for a status, as shown in badges, filters and selects. */
+export const statusLabel = (status: string) => LABELS[status] ?? humanize(status);
+
 export default function StatusBadge({ status, label }: { status: string; label?: string }) {
   const tone = TONES[status] ?? "muted";
   return (
@@ -49,7 +59,7 @@ export default function StatusBadge({ status, label }: { status: string; label?:
       className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[11px] font-medium whitespace-nowrap ${CLASSES[tone]}`}
     >
       {status === "running" && <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />}
-      {label ?? (status === "debug_paused" ? "Paused" : humanize(status))}
+      {label ?? statusLabel(status)}
     </span>
   );
 }

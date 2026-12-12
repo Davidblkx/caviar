@@ -1500,13 +1500,12 @@ export interface components {
             user_id?: string | null;
         };
         /**
-         * @description Body of `POST` and `PUT` (full replacement). Status is derived from payments, except
-         *     `cancelled`.
+         * @description Body of `POST` and `PUT` (full replacement). `paid` / `partially_paid` follow from linked
+         *     ledger rows; only `undefined`, `unpaid` and `cancelled` can be set by hand.
          */
         InvoiceInput: {
             /** Format: int64 */
             amount_cents: number;
-            cancelled?: boolean;
             /**
              * Format: uuid
              * @description `None` → resolved from provider mappings.
@@ -1521,14 +1520,17 @@ export interface components {
             invoice_date: string;
             provider: string;
             reference?: string | null;
+            status?: components["schemas"]["InvoiceStatus"] | null;
             /** Format: uuid */
             user_id?: string | null;
         };
         /**
-         * @description `overdue` is derived: an unpaid invoice whose due date has passed.
+         * @description `undefined` is the default until a payment is linked (`paid` / `partially_paid`) or
+         *     the user marks it `unpaid` ("Not Paid"). `overdue` is derived: an `unpaid` invoice
+         *     whose due date has passed.
          * @enum {string}
          */
-        InvoiceStatus: "unpaid" | "partially_paid" | "paid" | "overdue" | "cancelled";
+        InvoiceStatus: "undefined" | "unpaid" | "partially_paid" | "paid" | "overdue" | "cancelled";
         /** @description `GET /jobs/{id}`: the job with its data. */
         JobDetailDto: {
             input: unknown;

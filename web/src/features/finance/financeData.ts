@@ -174,6 +174,7 @@ export const fileUrl = (id: string) => `/api/v1/files/${id}`;
 export const remainingCents = (i: Invoice) => Math.max(0, i.amount_cents - i.paid_cents);
 
 /** Invoices that can still take payments. */
+/** Still to be paid or reconciled: undefined, not paid, partially paid or overdue. */
 export const isOpen = (i: Invoice) => i.status !== "paid" && i.status !== "cancelled";
 
 /** Today as `YYYY-MM-DD` in local time. */

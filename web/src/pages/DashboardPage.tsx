@@ -44,7 +44,7 @@ export default function DashboardPage() {
             icon={Receipt}
             label={
               summary.data
-                ? `${summary.data.unpaid_invoices_count} unpaid · ${summary.data.overdue_invoices_count} overdue`
+                ? `${summary.data.unpaid_invoices_count} open · ${summary.data.overdue_invoices_count} overdue`
                 : "Unpaid invoices"
             }
             value={
