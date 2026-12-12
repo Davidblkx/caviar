@@ -64,6 +64,9 @@ pub struct WorkflowNode {
     pub retry_override: Option<RetryPolicy>,
     #[serde(default)]
     pub ui: NodeUiPosition,
+    /// Complex Type describing this node's output (a hint for Studio and LLM nodes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_type_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -83,6 +86,8 @@ pub struct WorkflowRecord {
     pub validation_errors: Vec<ValidationIssue>,
     pub cron: Option<String>,
     pub subscribed_events: Vec<String>,
+    /// Complex Type of the run input (`$input`).
+    pub input_type_id: Option<Uuid>,
     pub definition: WorkflowDefinition,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -99,6 +104,7 @@ impl WorkflowRecord {
             validation_errors: row.validation_errors,
             cron: row.cron,
             subscribed_events: row.subscribed_events,
+            input_type_id: row.input_type_id,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -113,6 +119,7 @@ impl WorkflowRecord {
             validation_errors: self.validation_errors.clone(),
             cron: self.cron.clone(),
             subscribed_events: self.subscribed_events.clone(),
+            input_type_id: self.input_type_id,
             definition_json: serde_json::to_string(&self.definition)?,
             created_at: self.created_at,
             updated_at: self.updated_at,

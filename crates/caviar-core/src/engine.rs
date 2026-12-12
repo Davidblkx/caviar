@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::config::ConfigStore;
+use crate::custom_types::CustomTypeService;
 use crate::debug::DebugState;
 use crate::domain::DomainServices;
 use crate::event_bus::{
@@ -148,6 +149,7 @@ impl Engine {
                 dispatcher.clone(),
                 deps.sse.clone(),
             )),
+            types: Arc::new(CustomTypeService::new(deps.db.clone(), deps.sse.clone())),
         });
         Self {
             jobs: JobRepo::new(deps.db.clone()),

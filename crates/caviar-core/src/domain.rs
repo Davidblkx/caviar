@@ -10,6 +10,7 @@ use rr_value::RRValue;
 use serde::Serialize;
 use sqlx::{Sqlite, Transaction};
 
+use crate::custom_types::CustomTypeService;
 use crate::event_bus::{EngineError, EventDispatcher, EventOrigin};
 use crate::finance::FinanceService;
 use crate::node::EmittedEvent;
@@ -120,6 +121,7 @@ pub async fn commit_with_events(
 pub struct DomainServices {
     pub finance: Arc<FinanceService>,
     pub packages: Arc<PackageService>,
+    pub types: Arc<CustomTypeService>,
 }
 
 impl MutationCtx {

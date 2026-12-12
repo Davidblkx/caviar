@@ -22,6 +22,7 @@ async fn subscribe(app: &TestApp, event: &str) -> Uuid {
         validation_errors: vec![],
         cron: None,
         subscribed_events: vec![event.into()],
+        input_type_id: None,
         definition,
         created_at: now,
         updated_at: now,

@@ -269,6 +269,7 @@ impl Harness {
             validation_errors: vec![],
             cron: None,
             subscribed_events: events.iter().map(|e| e.to_string()).collect(),
+            input_type_id: None,
             definition: def(nodes),
             created_at: now,
             updated_at: now,
@@ -360,6 +361,7 @@ fn n(id: &str, key: &str, input: RRValue, branches: &[(&str, &str)]) -> Workflow
             .collect(),
         retry_override: None,
         ui: NodeUiPosition::default(),
+        output_type_id: None,
     }
 }
 

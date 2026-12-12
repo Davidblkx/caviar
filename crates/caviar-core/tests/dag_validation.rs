@@ -113,6 +113,7 @@ fn node(id: &str, key: &str, input: RRValue, branches: &[(&str, &str)]) -> (Stri
                 .collect(),
             retry_override: None,
             ui: NodeUiPosition::default(),
+            output_type_id: None,
         },
     )
 }
@@ -356,6 +357,7 @@ async fn startup_audit_invalidates_broken_active_workflows() {
         validation_errors: vec![],
         cron: None,
         subscribed_events: vec![],
+        input_type_id: None,
         definition,
         created_at: now,
         updated_at: now,

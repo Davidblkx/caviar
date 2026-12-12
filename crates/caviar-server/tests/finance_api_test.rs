@@ -823,6 +823,7 @@ async fn creating_invoice_starts_subscribed_workflow() {
         validation_errors: vec![],
         cron: None,
         subscribed_events: vec!["finance.invoice.created".into()],
+        input_type_id: None,
         definition,
         created_at: now,
         updated_at: now,

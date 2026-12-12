@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod packages;
 pub mod proton;
 pub mod sse;
+pub mod types;
 pub mod workflows;
 
 /// Response body of `GET /healthz`.

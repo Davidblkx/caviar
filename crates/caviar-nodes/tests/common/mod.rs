@@ -53,6 +53,7 @@ pub fn node(id: &str, key: &str, input: Value, branches: &[(&str, &str)]) -> Wor
             .collect(),
         retry_override: None,
         ui: NodeUiPosition::default(),
+        output_type_id: None,
     }
 }
 
@@ -99,6 +100,7 @@ impl Harness {
             validation_errors: vec![],
             cron: None,
             subscribed_events: events.iter().map(|e| e.to_string()).collect(),
+            input_type_id: None,
             definition: WorkflowDefinition {
                 entry_node_id: None,
                 nodes: nodes.into_iter().map(|n| (n.id.clone(), n)).collect(),

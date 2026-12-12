@@ -4,6 +4,7 @@
 //! builds never need a `DATABASE_URL` or an offline `.sqlx` cache.
 
 pub mod auth;
+pub mod custom_types;
 pub mod db;
 pub mod dedup;
 pub mod files;

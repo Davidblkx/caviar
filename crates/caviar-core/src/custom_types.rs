@@ -1,0 +1,707 @@
+//! Complex Types ("structs"): validation, cycle detection, the JSON Schema compiler and
+//! conversion to `await_input` form fields.
+//!
+//! Types are global (shared by every workflow) and may nest other types through
+//! `struct` fields, directly or as array items. References must exist and must never form
+//! a cycle, so every type compiles to a finite, self-contained JSON Schema (usable as an
+//! LLM structured-output schema such as Gemini's `responseJsonSchema`).
+
+use std::collections::{HashMap, HashSet};
+
+use caviar_protocol::sse::SseEvent;
+use caviar_protocol::types::{CustomTypeDto, CustomTypeInput, TypeFieldKind, TypeFieldSpec};
+use caviar_storage::custom_types as db;
+use caviar_storage::{SqlitePool, begin_write, time};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use crate::domain::DomainError;
+use crate::node::{PromptFieldType, PromptInputField};
+use crate::sse::SseHub;
+
+/// `domain.changed` name broadcast when types change.
+pub const DOMAIN: &str = "types";
+/// Longest type name.
+pub const MAX_NAME_LEN: usize = 64;
+/// Deepest nesting the schema compiler follows (cycles are rejected before that).
+pub const MAX_SCHEMA_DEPTH: usize = 16;
+
+type Res<T> = Result<T, DomainError>;
+
+fn invalid(message: impl Into<String>) -> DomainError {
+    DomainError::Invalid(message.into())
+}
+
+fn is_type_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_NAME_LEN
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_field_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The struct type ids a field kind refers to (through arrays, too).
+fn referenced_type(kind: &TypeFieldKind) -> Option<Uuid> {
+    match kind {
+        TypeFieldKind::Struct { type_id } => Some(*type_id),
+        TypeFieldKind::Array { items } => referenced_type(items),
+        _ => None,
+    }
+}
+
+fn references(fields: &[TypeFieldSpec]) -> impl Iterator<Item = Uuid> + '_ {
+    fields.iter().filter_map(|f| referenced_type(&f.field_type))
+}
+
+/// Trims names and descriptions; checks names, fields and enums. References and cycles
+/// need the other types: see [`validate_custom_type`].
+fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
+    let name = input.name.trim().to_owned();
+    if !is_type_name(&name) {
+        return Err(invalid(format!(
+            "type name `{name}` must be 1–{MAX_NAME_LEN} letters, digits, `_` or `-`"
+        )));
+    }
+    if input.fields.is_empty() {
+        return Err(invalid("a type needs at least one field"));
+    }
+    let mut seen = HashSet::new();
+    let mut fields = Vec::with_capacity(input.fields.len());
+    for field in input.fields {
+        let field_name = field.name.trim().to_owned();
+        if !is_field_name(&field_name) {
+            return Err(invalid(format!(
+                "field name `{field_name}` must match [a-zA-Z_][a-zA-Z0-9_]*"
+            )));
+        }
+        if !seen.insert(field_name.clone()) {
+            return Err(invalid(format!("field `{field_name}` is defined twice")));
+        }
+        check_kind(&field_name, &field.field_type)?;
+        fields.push(TypeFieldSpec {
+            name: field_name,
+            description: field.description.trim().to_owned(),
+            ..field
+        });
+    }
+    Ok(CustomTypeInput {
+        name,
+        description: input.description.trim().to_owned(),
+        fields,
+    })
+}
+
+fn check_kind(field: &str, kind: &TypeFieldKind) -> Res<()> {
+    match kind {
+        TypeFieldKind::Enum { values } => {
+            if values.is_empty() {
+                return Err(invalid(format!(
+                    "enum field `{field}` needs at least one value"
+                )));
+            }
+            let mut seen = HashSet::new();
+            for value in values {
+                if value.trim().is_empty() {
+                    return Err(invalid(format!("enum field `{field}` has an empty value")));
+                }
+                if !seen.insert(value) {
+                    return Err(invalid(format!(
+                        "enum field `{field}` lists `{value}` twice"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        TypeFieldKind::Array { items } => check_kind(field, items),
+        _ => Ok(()),
+    }
+}
+
+/// Checks a type against all the others: unique name, existing struct references and no
+/// reference cycle. `types` holds every stored type; `candidate` replaces the stored one
+/// with the same id (or is new).
+pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) -> Res<()> {
+    if let Some(other) = types
+        .iter()
+        .find(|t| t.id != candidate.id && t.name == candidate.name)
+    {
+        return Err(DomainError::Conflict(format!(
+            "a type named `{}` already exists",
+            other.name
+        )));
+    }
+    let mut by_id: HashMap<Uuid, &CustomTypeDto> = types.iter().map(|t| (t.id, t)).collect();
+    by_id.insert(candidate.id, candidate);
+    for field in &candidate.fields {
+        if let Some(type_id) = referenced_type(&field.field_type)
+            && !by_id.contains_key(&type_id)
+        {
+            return Err(invalid(format!(
+                "field `{}` refers to unknown type {type_id}",
+                field.name
+            )));
+        }
+    }
+    // Stored types are acyclic, so any new cycle goes through the candidate.
+    if let Some(path) = find_cycle(candidate.id, &by_id) {
+        return Err(invalid(format!(
+            "types cannot contain themselves: {}",
+            path.join(" → ")
+        )));
+    }
+    Ok(())
+}
+
+/// Names along a reference cycle reachable from `start` (e.g. `A → B → A`), if any.
+fn find_cycle(start: Uuid, by_id: &HashMap<Uuid, &CustomTypeDto>) -> Option<Vec<String>> {
+    fn visit(
+        id: Uuid,
+        by_id: &HashMap<Uuid, &CustomTypeDto>,
+        path: &mut Vec<Uuid>,
+        done: &mut HashSet<Uuid>,
+    ) -> Option<Vec<Uuid>> {
+        if let Some(pos) = path.iter().position(|p| *p == id) {
+            let mut cycle = path[pos..].to_vec();
+            cycle.push(id);
+            return Some(cycle);
+        }
+        if !done.insert(id) {
+            return None;
+        }
+        let ty = by_id.get(&id)?;
+        path.push(id);
+        for next in references(&ty.fields) {
+            if let Some(cycle) = visit(next, by_id, path, done) {
+                return Some(cycle);
+            }
+        }
+        path.pop();
+        None
+    }
+    let cycle = visit(start, by_id, &mut Vec::new(), &mut HashSet::new())?;
+    Some(
+        cycle
+            .into_iter()
+            .map(|id| {
+                by_id
+                    .get(&id)
+                    .map_or_else(|| id.to_string(), |t| t.name.clone())
+            })
+            .collect(),
+    )
+}
+
+/// Compiles a type into a self-contained JSON Schema: nested types are inlined, objects
+/// list `required` fields and forbid other properties, and descriptions are kept.
+pub fn compile_type_to_json_schema(
+    root_id: Uuid,
+    types_by_id: &HashMap<Uuid, CustomTypeDto>,
+) -> Res<Value> {
+    compile_struct(root_id, types_by_id, 0)
+}
+
+fn compile_struct(id: Uuid, types: &HashMap<Uuid, CustomTypeDto>, depth: usize) -> Res<Value> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(invalid(format!(
+            "types are nested more than {MAX_SCHEMA_DEPTH} levels deep"
+        )));
+    }
+    let ty = types
+        .get(&id)
+        .ok_or_else(|| invalid(format!("unknown type {id}")))?;
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for field in &ty.fields {
+        let mut schema = compile_kind(&field.field_type, types, depth)?;
+        if !field.description.is_empty() {
+            schema["description"] = json!(field.description);
+        }
+        properties.insert(field.name.clone(), schema);
+        if field.required {
+            required.push(json!(field.name));
+        }
+    }
+    let mut schema = json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    });
+    if !ty.description.is_empty() {
+        schema["description"] = json!(ty.description);
+    }
+    Ok(schema)
+}
+
+fn compile_kind(
+    kind: &TypeFieldKind,
+    types: &HashMap<Uuid, CustomTypeDto>,
+    depth: usize,
+) -> Res<Value> {
+    Ok(match kind {
+        TypeFieldKind::String => json!({ "type": "string" }),
+        TypeFieldKind::Integer => json!({ "type": "integer" }),
+        TypeFieldKind::Number => json!({ "type": "number" }),
+        TypeFieldKind::Boolean => json!({ "type": "boolean" }),
+        TypeFieldKind::Enum { values } => json!({ "type": "string", "enum": values }),
+        TypeFieldKind::Array { items } => {
+            json!({ "type": "array", "items": compile_kind(items, types, depth)? })
+        }
+        TypeFieldKind::Struct { type_id } => compile_struct(*type_id, types, depth + 1)?,
+    })
+}
+
+/// `"due_date"` → `"Due date"`.
+fn label_of(name: &str) -> String {
+    let spaced = name.replace('_', " ");
+    let spaced = spaced.trim();
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => name.to_owned(),
+    }
+}
+
+/// `await_input` form fields for a type's top-level scalar and enum fields (arrays and
+/// nested types have no form control and are skipped).
+pub fn to_prompt_input_fields(ty: &CustomTypeDto) -> Vec<PromptInputField> {
+    ty.fields
+        .iter()
+        .filter_map(|field| {
+            let (field_type, options) = match &field.field_type {
+                TypeFieldKind::String => (PromptFieldType::Text, Vec::new()),
+                TypeFieldKind::Integer | TypeFieldKind::Number => {
+                    (PromptFieldType::Number, Vec::new())
+                }
+                TypeFieldKind::Boolean => (PromptFieldType::Bool, Vec::new()),
+                TypeFieldKind::Enum { values } => (PromptFieldType::Select, values.clone()),
+                TypeFieldKind::Array { .. } | TypeFieldKind::Struct { .. } => return None,
+            };
+            Some(PromptInputField {
+                name: field.name.clone(),
+                label: label_of(&field.name),
+                field_type,
+                required: field.required,
+                options,
+                default: None,
+            })
+        })
+        .collect()
+}
+
+/// CRUD for Complex Types, shared by the REST API and workflow nodes.
+pub struct CustomTypeService {
+    pool: SqlitePool,
+    sse: SseHub,
+}
+
+impl std::fmt::Debug for CustomTypeService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomTypeService").finish_non_exhaustive()
+    }
+}
+
+impl CustomTypeService {
+    pub fn new(pool: SqlitePool, sse: SseHub) -> Self {
+        Self { pool, sse }
+    }
+
+    fn changed(&self) {
+        self.sse.send(SseEvent::DomainChanged {
+            domain: DOMAIN.into(),
+        });
+    }
+
+    pub async fn list(&self) -> Res<Vec<CustomTypeDto>> {
+        Ok(db::list(&mut *self.pool.acquire().await?).await?)
+    }
+
+    pub async fn get(&self, id: Uuid) -> Res<CustomTypeDto> {
+        db::get(&mut *self.pool.acquire().await?, id)
+            .await?
+            .ok_or(DomainError::NotFound("type"))
+    }
+
+    pub async fn get_by_name(&self, name: &str) -> Res<CustomTypeDto> {
+        db::get_by_name(&mut *self.pool.acquire().await?, name)
+            .await?
+            .ok_or(DomainError::NotFound("type"))
+    }
+
+    /// Whether a type with this id exists.
+    pub async fn exists(&self, id: Uuid) -> Res<bool> {
+        Ok(db::get(&mut *self.pool.acquire().await?, id)
+            .await?
+            .is_some())
+    }
+
+    /// Every type by id, as [`compile_type_to_json_schema`] needs them.
+    pub async fn types_by_id(&self) -> Res<HashMap<Uuid, CustomTypeDto>> {
+        Ok(self.list().await?.into_iter().map(|t| (t.id, t)).collect())
+    }
+
+    /// The compiled JSON Schema of a type.
+    pub async fn json_schema(&self, id: Uuid) -> Res<Value> {
+        let types = self.types_by_id().await?;
+        if !types.contains_key(&id) {
+            return Err(DomainError::NotFound("type"));
+        }
+        compile_type_to_json_schema(id, &types)
+    }
+
+    pub async fn create(&self, input: CustomTypeInput) -> Res<CustomTypeDto> {
+        let input = clean(input)?;
+        let now = time::now();
+        let id = Uuid::now_v7();
+        let mut tx = begin_write(&self.pool).await?;
+        let all = db::list(&mut tx).await?;
+        validate_custom_type(&candidate(id, &input, now), &all)?;
+        let dto = db::create(&mut tx, id, &input, now).await?;
+        tx.commit().await?;
+        self.changed();
+        Ok(dto)
+    }
+
+    /// Replaces a type. Workflows and other types keep referring to it by id.
+    pub async fn update(&self, id: Uuid, input: CustomTypeInput) -> Res<CustomTypeDto> {
+        let input = clean(input)?;
+        let now = time::now();
+        let mut tx = begin_write(&self.pool).await?;
+        let all = db::list(&mut tx).await?;
+        if !all.iter().any(|t| t.id == id) {
+            return Err(DomainError::NotFound("type"));
+        }
+        validate_custom_type(&candidate(id, &input, now), &all)?;
+        let dto = db::update(&mut tx, id, &input, now)
+            .await?
+            .ok_or(DomainError::NotFound("type"))?;
+        tx.commit().await?;
+        self.changed();
+        Ok(dto)
+    }
+
+    /// Deletes a type unless another type nests it. Workflows using it as their input type
+    /// lose that type.
+    pub async fn delete(&self, id: Uuid) -> Res<()> {
+        let mut tx = begin_write(&self.pool).await?;
+        let all = db::list(&mut tx).await?;
+        let users: Vec<&str> = all
+            .iter()
+            .filter(|t| t.id != id && references(&t.fields).any(|r| r == id))
+            .map(|t| t.name.as_str())
+            .collect();
+        if !users.is_empty() {
+            return Err(DomainError::Conflict(format!(
+                "type is referenced by another type: {}",
+                users.join(", ")
+            )));
+        }
+        if !db::delete(&mut tx, id).await? {
+            return Err(DomainError::NotFound("type"));
+        }
+        tx.commit().await?;
+        self.changed();
+        Ok(())
+    }
+}
+
+fn candidate(
+    id: Uuid,
+    input: &CustomTypeInput,
+    now: chrono::DateTime<chrono::Utc>,
+) -> CustomTypeDto {
+    CustomTypeDto {
+        id,
+        name: input.name.clone(),
+        description: input.description.clone(),
+        fields: input.fields.clone(),
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(name: &str, required: bool, field_type: TypeFieldKind) -> TypeFieldSpec {
+        TypeFieldSpec {
+            name: name.into(),
+            description: String::new(),
+            required,
+            field_type,
+        }
+    }
+
+    fn ty(name: &str, fields: Vec<TypeFieldSpec>) -> CustomTypeDto {
+        candidate(
+            Uuid::now_v7(),
+            &CustomTypeInput {
+                name: name.into(),
+                description: String::new(),
+                fields,
+            },
+            time::now(),
+        )
+    }
+
+    fn nest(type_id: Uuid) -> TypeFieldKind {
+        TypeFieldKind::Struct { type_id }
+    }
+
+    fn input(name: &str, fields: Vec<TypeFieldSpec>) -> CustomTypeInput {
+        CustomTypeInput {
+            name: name.into(),
+            description: String::new(),
+            fields,
+        }
+    }
+
+    #[test]
+    fn clean_checks_names_fields_and_enums() {
+        let ok = clean(input(
+            " Invoice-v2 ",
+            vec![field(" total ", true, TypeFieldKind::Integer)],
+        ))
+        .unwrap();
+        assert_eq!(
+            (ok.name.as_str(), ok.fields[0].name.as_str()),
+            ("Invoice-v2", "total")
+        );
+
+        let one = || vec![field("a", false, TypeFieldKind::String)];
+        let bad = [
+            input("", one()),
+            input("has space", one()),
+            input(&"x".repeat(MAX_NAME_LEN + 1), one()),
+            input("NoFields", vec![]),
+            input("T", vec![field("1st", false, TypeFieldKind::String)]),
+            input("T", vec![field("a-b", false, TypeFieldKind::String)]),
+            input(
+                "T",
+                vec![
+                    field("a", false, TypeFieldKind::String),
+                    field("a", false, TypeFieldKind::Integer),
+                ],
+            ),
+            input(
+                "T",
+                vec![field("e", false, TypeFieldKind::Enum { values: vec![] })],
+            ),
+            input(
+                "T",
+                vec![field(
+                    "e",
+                    false,
+                    TypeFieldKind::Enum {
+                        values: vec!["x".into(), " ".into()],
+                    },
+                )],
+            ),
+            input(
+                "T",
+                vec![field(
+                    "e",
+                    false,
+                    TypeFieldKind::Array {
+                        items: Box::new(TypeFieldKind::Enum {
+                            values: vec!["x".into(), "x".into()],
+                        }),
+                    },
+                )],
+            ),
+        ];
+        for case in bad {
+            assert!(
+                matches!(clean(case.clone()), Err(DomainError::Invalid(_))),
+                "{case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn references_must_exist_and_never_cycle() {
+        let leaf = ty("Leaf", vec![field("x", false, TypeFieldKind::String)]);
+        let mid = ty("Mid", vec![field("leaf", false, nest(leaf.id))]);
+        let all = vec![leaf.clone(), mid.clone()];
+
+        let unknown = ty("Bad", vec![field("x", false, nest(Uuid::now_v7()))]);
+        assert!(matches!(
+            validate_custom_type(&unknown, &all),
+            Err(DomainError::Invalid(m)) if m.contains("unknown type")
+        ));
+        let dup = ty("Leaf", vec![field("x", false, TypeFieldKind::String)]);
+        assert!(matches!(
+            validate_custom_type(&dup, &all),
+            Err(DomainError::Conflict(_))
+        ));
+
+        // A → A, directly and through an array.
+        let mut selfish = leaf.clone();
+        selfish.fields = vec![field(
+            "kids",
+            false,
+            TypeFieldKind::Array {
+                items: Box::new(nest(leaf.id)),
+            },
+        )];
+        assert!(matches!(
+            validate_custom_type(&selfish, &all),
+            Err(DomainError::Invalid(m)) if m.contains("Leaf → Leaf")
+        ));
+        // Leaf → Mid → Leaf.
+        let mut transitive = leaf.clone();
+        transitive.fields = vec![field("mid", false, nest(mid.id))];
+        assert!(matches!(
+            validate_custom_type(&transitive, &all),
+            Err(DomainError::Invalid(m)) if m.contains("Leaf → Mid → Leaf")
+        ));
+        // Two fields pointing at the same type is not a cycle.
+        let diamond = ty(
+            "Top",
+            vec![
+                field("a", false, nest(mid.id)),
+                field("b", false, nest(leaf.id)),
+            ],
+        );
+        validate_custom_type(&diamond, &all).unwrap();
+    }
+
+    #[test]
+    fn compiles_to_json_schema() {
+        let mut line = ty(
+            "Line",
+            vec![
+                field("label", true, TypeFieldKind::String),
+                field("cents", true, TypeFieldKind::Integer),
+            ],
+        );
+        line.description = "One invoice line".into();
+        let mut provider = field("provider", true, TypeFieldKind::String);
+        provider.description = "Who issued it".into();
+        let invoice = ty(
+            "Invoice",
+            vec![
+                provider,
+                field("vat", false, TypeFieldKind::Number),
+                field("paid", false, TypeFieldKind::Boolean),
+                field(
+                    "kind",
+                    true,
+                    TypeFieldKind::Enum {
+                        values: vec!["energy".into(), "water".into()],
+                    },
+                ),
+                field(
+                    "tags",
+                    false,
+                    TypeFieldKind::Array {
+                        items: Box::new(TypeFieldKind::String),
+                    },
+                ),
+                field(
+                    "lines",
+                    false,
+                    TypeFieldKind::Array {
+                        items: Box::new(nest(line.id)),
+                    },
+                ),
+                field("main_line", false, nest(line.id)),
+            ],
+        );
+        let types: HashMap<_, _> = [line.clone(), invoice.clone()]
+            .into_iter()
+            .map(|t| (t.id, t))
+            .collect();
+        let line_schema = json!({
+            "type": "object",
+            "description": "One invoice line",
+            "properties": { "label": { "type": "string" }, "cents": { "type": "integer" } },
+            "required": ["label", "cents"],
+            "additionalProperties": false,
+        });
+        assert_eq!(
+            compile_type_to_json_schema(invoice.id, &types).unwrap(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string", "description": "Who issued it" },
+                    "vat": { "type": "number" },
+                    "paid": { "type": "boolean" },
+                    "kind": { "type": "string", "enum": ["energy", "water"] },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "lines": { "type": "array", "items": line_schema },
+                    "main_line": line_schema,
+                },
+                "required": ["provider", "kind"],
+                "additionalProperties": false,
+            })
+        );
+        assert!(compile_type_to_json_schema(Uuid::now_v7(), &types).is_err());
+
+        // A stored cycle (never accepted, but possible in a corrupt database) stops at the
+        // depth guard instead of recursing forever.
+        let mut looped = ty("Loop", vec![]);
+        looped.fields = vec![field("again", false, nest(looped.id))];
+        let types = HashMap::from([(looped.id, looped.clone())]);
+        assert!(matches!(
+            compile_type_to_json_schema(looped.id, &types),
+            Err(DomainError::Invalid(m)) if m.contains("levels deep")
+        ));
+    }
+
+    #[test]
+    fn prompt_fields_cover_top_level_scalars() {
+        let t = ty(
+            "Form",
+            vec![
+                field("provider_name", true, TypeFieldKind::String),
+                field("amount", false, TypeFieldKind::Number),
+                field("count", false, TypeFieldKind::Integer),
+                field("paid", false, TypeFieldKind::Boolean),
+                field(
+                    "kind",
+                    true,
+                    TypeFieldKind::Enum {
+                        values: vec!["a".into(), "b".into()],
+                    },
+                ),
+                field(
+                    "tags",
+                    false,
+                    TypeFieldKind::Array {
+                        items: Box::new(TypeFieldKind::String),
+                    },
+                ),
+                field("nested", false, nest(Uuid::now_v7())),
+            ],
+        );
+        let fields = to_prompt_input_fields(&t);
+        let summary: Vec<_> = fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.label.as_str(), f.field_type, f.required))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "provider_name",
+                    "Provider name",
+                    PromptFieldType::Text,
+                    true
+                ),
+                ("amount", "Amount", PromptFieldType::Number, false),
+                ("count", "Count", PromptFieldType::Number, false),
+                ("paid", "Paid", PromptFieldType::Bool, false),
+                ("kind", "Kind", PromptFieldType::Select, true),
+            ]
+        );
+        assert_eq!(fields[4].options, ["a", "b"]);
+    }
+}

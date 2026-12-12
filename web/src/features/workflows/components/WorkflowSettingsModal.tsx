@@ -8,6 +8,8 @@ export interface WorkflowMeta {
   description: string;
   cron: string;
   subscribed_events: string[];
+  /** Complex Type of the run input, kept as loaded until it can be edited here. */
+  input_type_id?: string | null;
 }
 
 /** Name, description and triggers (cron schedule, subscribed events). */

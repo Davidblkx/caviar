@@ -20,6 +20,7 @@ function inputOf(wf: Workflow): WorkflowInput {
     status: wf.status === "invalid" ? "inactive" : wf.status,
     cron: wf.cron ?? null,
     subscribed_events: wf.subscribed_events,
+    input_type_id: wf.input_type_id ?? null,
     definition: wf.definition,
   };
 }

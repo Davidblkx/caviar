@@ -3489,6 +3489,260 @@
         }
       }
     },
+    "/api/v1/types": {
+      "get": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Every Complex Type, by name.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomTypeDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Creates a type. Nested `struct` fields must refer to existing types, without cycles.",
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomTypeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomTypeDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Name already used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid fields, unknown reference or cycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/types/{id}": {
+      "get": {
+        "tags": [
+          "types"
+        ],
+        "operationId": "fetch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomTypeDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Replaces a type (name, description and fields).",
+        "operationId": "update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomTypeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomTypeDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Deletes a type. Refused while another type nests it; workflows using it as their input\ntype lose it.",
+        "operationId": "remove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nested in another type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/types/{id}/schema": {
+      "get": {
+        "tags": [
+          "types"
+        ],
+        "summary": "The type compiled to a self-contained JSON Schema (nested types inlined), as sent to\nLLM structured-output APIs.",
+        "operationId": "schema",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workflows": {
       "get": {
         "tags": [
@@ -4673,6 +4927,66 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CustomTypeDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "fields",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypeFieldSpec"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CustomTypeInput": {
+        "type": "object",
+        "description": "Body of `POST /types` and `PUT /types/{id}` (full replacement).",
+        "required": [
+          "name",
+          "fields"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypeFieldSpec"
+            }
+          },
+          "name": {
+            "type": "string",
+            "description": "Letters, digits, `_` and `-`; at most 64 characters; unique."
           }
         }
       },
@@ -6623,6 +6937,151 @@
           "event"
         ]
       },
+      "TypeFieldKind": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "string"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "integer"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "boolean"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A string restricted to `values`.",
+            "required": [
+              "values",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "enum"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A list whose elements all have the `items` type.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "$ref": "#/components/schemas/TypeFieldKind"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "array"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Another Complex Type, nested (cycles are rejected).",
+            "required": [
+              "type_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "struct"
+                ]
+              },
+              "type_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "description": "The type of one field."
+      },
+      "TypeFieldSpec": {
+        "type": "object",
+        "description": "One field of a Complex Type.",
+        "required": [
+          "name",
+          "field_type"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "field_type": {
+            "$ref": "#/components/schemas/TypeFieldKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "Identifier: `[a-zA-Z_][a-zA-Z0-9_]*`."
+          },
+          "required": {
+            "type": "boolean"
+          }
+        }
+      },
       "UpdateConfigRequest": {
         "type": "object",
         "description": "`PUT /api/v1/config` body. Send `\"**HIDDEN**\"` to keep a secret, `\"\"` to clear it.",
@@ -6790,6 +7249,14 @@
             "type": "string",
             "format": "uuid"
           },
+          "input_type_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Complex Type of the run input (`$input`)."
+          },
           "name": {
             "type": "string"
           },
@@ -6833,6 +7300,14 @@
           },
           "description": {
             "type": "string"
+          },
+          "input_type_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Complex Type of the run input (`$input`); must exist."
           },
           "name": {
             "type": "string"
@@ -6883,6 +7358,14 @@
           "node_key": {
             "type": "string",
             "description": "Catalog key, e.g. `switch` or `openrouter`."
+          },
+          "output_type_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Complex Type describing this node's output (a hint for Studio and LLM nodes)."
           },
           "retry_override": {
             "oneOf": [
@@ -6939,6 +7422,14 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "input_type_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Complex Type of the run input (`$input`)."
           },
           "name": {
             "type": "string"
@@ -7045,6 +7536,9 @@
     },
     {
       "name": "debug"
+    },
+    {
+      "name": "types"
     },
     {
       "name": "finance"

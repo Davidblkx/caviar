@@ -191,6 +191,9 @@ pub struct WorkflowNodeDto {
     pub retry_override: Option<RetryPolicyDto>,
     #[serde(default)]
     pub ui: NodeUiPositionDto,
+    /// Complex Type describing this node's output (a hint for Studio and LLM nodes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_type_id: Option<Uuid>,
 }
 
 fn empty_object() -> serde_json::Value {
@@ -217,6 +220,9 @@ pub struct WorkflowSummaryDto {
     pub validation_errors: Vec<ValidationIssue>,
     pub cron: Option<String>,
     pub subscribed_events: Vec<String>,
+    /// Complex Type of the run input (`$input`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type_id: Option<Uuid>,
     pub node_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -232,6 +238,9 @@ pub struct WorkflowDto {
     pub validation_errors: Vec<ValidationIssue>,
     pub cron: Option<String>,
     pub subscribed_events: Vec<String>,
+    /// Complex Type of the run input (`$input`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type_id: Option<Uuid>,
     pub definition: WorkflowDefinitionDto,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -251,6 +260,9 @@ pub struct WorkflowInput {
     pub cron: Option<String>,
     #[serde(default)]
     pub subscribed_events: Vec<String>,
+    /// Complex Type of the run input (`$input`); must exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type_id: Option<Uuid>,
     #[serde(default)]
     pub definition: WorkflowDefinitionDto,
 }

@@ -327,6 +327,7 @@ mod tests {
             branches: BTreeMap::new(),
             retry_override: None,
             ui: NodeUiPosition::default(),
+            output_type_id: None,
         }
     }
 

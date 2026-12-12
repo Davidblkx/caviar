@@ -61,6 +61,7 @@ fn summary(record: &WorkflowRecord) -> WorkflowSummaryDto {
         validation_errors: record.validation_errors.clone(),
         cron: record.cron.clone(),
         subscribed_events: record.subscribed_events.clone(),
+        input_type_id: record.input_type_id,
         node_count: record.definition.nodes.len() as u32,
         created_at: record.created_at,
         updated_at: record.updated_at,
@@ -76,6 +77,7 @@ fn workflow_dto(record: &WorkflowRecord) -> Result<WorkflowDto, ApiError> {
         validation_errors: record.validation_errors.clone(),
         cron: record.cron.clone(),
         subscribed_events: record.subscribed_events.clone(),
+        input_type_id: record.input_type_id,
         definition: definition_to_dto(&record.definition)?,
         created_at: record.created_at,
         updated_at: record.updated_at,
@@ -100,6 +102,17 @@ async fn load(state: &AppState, id: Uuid) -> Result<WorkflowRecord, ApiError> {
         .await?
         .ok_or_else(|| ApiError::not_found("Workflow not found"))?;
     WorkflowRecord::from_row(row).map_err(ApiError::internal)
+}
+
+/// A workflow's input type must be a stored Complex Type.
+async fn check_input_type(state: &AppState, input: &WorkflowInput) -> Result<(), ApiError> {
+    match input.input_type_id {
+        Some(id) if !state.types.exists(id).await? => Err(ApiError::unprocessable(
+            "invalid_input",
+            format!("`input_type_id` refers to unknown type {id}"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Builds the record to store. A workflow may only be `active` when it is valid; drafts
@@ -133,6 +146,7 @@ fn build_record(
             .map(|e| e.trim().to_owned())
             .filter(|e| !e.is_empty())
             .collect(),
+        input_type_id: input.input_type_id,
         definition: definition_from_dto(&input.definition)?,
         created_at,
         updated_at: caviar_storage::time::now(),
@@ -176,6 +190,7 @@ async fn create_workflow(
     ApiJson(input): ApiJson<WorkflowInput>,
 ) -> Result<(StatusCode, Json<WorkflowDto>), ApiError> {
     let now = caviar_storage::time::now();
+    check_input_type(&state, &input).await?;
     let record = build_record(&state, Uuid::now_v7(), input, now)?;
     repo(&state)
         .create(&record.to_row().map_err(ApiError::internal)?)
@@ -211,6 +226,7 @@ async fn update_workflow(
     ApiJson(input): ApiJson<WorkflowInput>,
 ) -> Result<Json<WorkflowDto>, ApiError> {
     let current = load(&state, parse_id(&id)?).await?;
+    check_input_type(&state, &input).await?;
     let record = build_record(&state, current.id, input, current.created_at)?;
     if !repo(&state)
         .update(&record.to_row().map_err(ApiError::internal)?)

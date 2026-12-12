@@ -937,6 +937,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every Complex Type, by name. */
+        get: operations["list"];
+        put?: never;
+        /** Creates a type. Nested `struct` fields must refer to existing types, without cycles. */
+        post: operations["create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/types/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["fetch"];
+        /** Replaces a type (name, description and fields). */
+        put: operations["update"];
+        post?: never;
+        /**
+         * Deletes a type. Refused while another type nests it; workflows using it as their input
+         *     type lose it.
+         */
+        delete: operations["remove"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/types/{id}/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The type compiled to a self-contained JSON Schema (nested types inlined), as sent to
+         *     LLM structured-output APIs.
+         */
+        get: operations["schema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows": {
         parameters: {
             query?: never;
@@ -1286,6 +1345,24 @@ export interface components {
             /** Format: uuid */
             user_id?: string | null;
             valid_until?: string | null;
+        };
+        CustomTypeDto: {
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            fields: components["schemas"]["TypeFieldSpec"][];
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Body of `POST /types` and `PUT /types/{id}` (full replacement). */
+        CustomTypeInput: {
+            description?: string;
+            fields: components["schemas"]["TypeFieldSpec"][];
+            /** @description Letters, digits, `_` and `-`; at most 64 characters; unique. */
+            name: string;
         };
         /**
          * @description How to advance a paused (or failed) debug job.
@@ -1920,6 +1997,41 @@ export interface components {
          * @enum {string}
          */
         TriggerKind: "manual" | "cron" | "event";
+        /** @description The type of one field. */
+        TypeFieldKind: {
+            /** @enum {string} */
+            kind: "string";
+        } | {
+            /** @enum {string} */
+            kind: "integer";
+        } | {
+            /** @enum {string} */
+            kind: "number";
+        } | {
+            /** @enum {string} */
+            kind: "boolean";
+        } | {
+            /** @enum {string} */
+            kind: "enum";
+            values: string[];
+        } | {
+            items: components["schemas"]["TypeFieldKind"];
+            /** @enum {string} */
+            kind: "array";
+        } | {
+            /** @enum {string} */
+            kind: "struct";
+            /** Format: uuid */
+            type_id: string;
+        };
+        /** @description One field of a Complex Type. */
+        TypeFieldSpec: {
+            description?: string;
+            field_type: components["schemas"]["TypeFieldKind"];
+            /** @description Identifier: `[a-zA-Z_][a-zA-Z0-9_]*`. */
+            name: string;
+            required?: boolean;
+        };
         /** @description `PUT /api/v1/config` body. Send `"**HIDDEN**"` to keep a secret, `""` to clear it. */
         UpdateConfigRequest: {
             values: unknown;
@@ -1977,6 +2089,11 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            /**
+             * Format: uuid
+             * @description Complex Type of the run input (`$input`).
+             */
+            input_type_id?: string | null;
             name: string;
             status: components["schemas"]["WorkflowStatus"];
             subscribed_events: string[];
@@ -1993,6 +2110,11 @@ export interface components {
             cron?: string | null;
             definition?: components["schemas"]["WorkflowDefinitionDto"];
             description?: string;
+            /**
+             * Format: uuid
+             * @description Complex Type of the run input (`$input`); must exist.
+             */
+            input_type_id?: string | null;
             name: string;
             status?: components["schemas"]["WorkflowStatus"];
             subscribed_events?: string[];
@@ -2011,6 +2133,11 @@ export interface components {
             label?: string;
             /** @description Catalog key, e.g. `switch` or `openrouter`. */
             node_key: string;
+            /**
+             * Format: uuid
+             * @description Complex Type describing this node's output (a hint for Studio and LLM nodes).
+             */
+            output_type_id?: string | null;
             retry_override?: components["schemas"]["RetryPolicyDto"] | null;
             ui?: components["schemas"]["NodeUiPositionDto"];
         };
@@ -2027,6 +2154,11 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            /**
+             * Format: uuid
+             * @description Complex Type of the run input (`$input`).
+             */
+            input_type_id?: string | null;
             name: string;
             /** Format: int32 */
             node_count: number;
@@ -4533,6 +4665,209 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"][];
+                };
+            };
+        };
+    };
+    create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomTypeInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"];
+                };
+            };
+            /** @description Name already used */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Invalid fields, unknown reference or cycle */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    fetch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomTypeInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Nested in another type */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    schema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             404: {
                 headers: {

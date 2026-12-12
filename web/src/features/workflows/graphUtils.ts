@@ -21,6 +21,8 @@ export interface StudioNodeData extends Record<string, unknown> {
   label?: string;
   input: Record<string, unknown>;
   retry_override?: RetryPolicy | null;
+  /** Complex Type describing the node's output. */
+  output_type_id?: string | null;
 }
 
 export type StudioNode = Node<StudioNodeData, "caviar">;
@@ -65,6 +67,7 @@ export function fromDefinition(def: WorkflowDefinition): { nodes: StudioNode[]; 
       label: n.label ?? undefined,
       input: isObject(n.input) ? { ...n.input } : {},
       retry_override: n.retry_override ?? null,
+      output_type_id: n.output_type_id ?? null,
     },
   }));
   return { nodes, edges };
@@ -90,6 +93,7 @@ export function toDefinition(
     };
     if (n.data.label) node.label = n.data.label;
     if (n.data.retry_override) node.retry_override = n.data.retry_override;
+    if (n.data.output_type_id) node.output_type_id = n.data.output_type_id;
     out[n.id] = node;
   }
   const entry = entryNodeId && out[entryNodeId] ? entryNodeId : null;

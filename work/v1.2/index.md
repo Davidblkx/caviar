@@ -28,7 +28,7 @@ To avoid migration numbering conflicts across parallel work, migrations are pre-
 | 01 | [01-bugfixes-cents-and-action-overflow.md](./01-bugfixes-cents-and-action-overflow.md) | — | Bugfixes (`to_cents`, Action Needed overflow) | ✅ |
 | 02 | [02-llm-json-fallback-and-failed-output.md](./02-llm-json-fallback-and-failed-output.md) | — | LLM JSON extraction fallback & failed step output UI | ✅ |
 | 03 | [03-invoice-undefined-status.md](./03-invoice-undefined-status.md) | — | Finance invoice status lifecycle (`undefined` / `Not Paid`) | ✅ |
-| 04 | [04-complex-types-backend-and-api.md](./04-complex-types-backend-and-api.md) | — | Global Complex Types storage, JSON Schema compiler & REST API | |
+| 04 | [04-complex-types-backend-and-api.md](./04-complex-types-backend-and-api.md) | — | Global Complex Types storage, JSON Schema compiler & REST API | ✅ |
 | 05 | [05-complex-types-ui-and-studio-integration.md](./05-complex-types-ui-and-studio-integration.md) | 04 | Types CRUD UI, typed Manual Run form, Transform/AwaitInput & Variable Picker hints | |
 | 06 | [06-gemini-node.md](./06-gemini-node.md) | 02, 04 | Gemini REST API node with Structured Output & Settings config | |
 | 07 | [07-expression-array-helpers.md](./07-expression-array-helpers.md) | — | Inline array helper functions in expression engine | |

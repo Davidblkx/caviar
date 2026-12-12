@@ -96,6 +96,7 @@ async fn all_tables_exist() {
         "budgets",
         "categories",
         "credit_cards",
+        "custom_types",
         "dedup_keys",
         "invoice_files",
         "invoice_ledger_links",

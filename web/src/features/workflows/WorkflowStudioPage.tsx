@@ -119,6 +119,7 @@ function StudioEditor({
     description: workflow.description,
     cron: workflow.cron ?? "",
     subscribed_events: workflow.subscribed_events,
+    input_type_id: workflow.input_type_id ?? null,
   });
   const [status, setStatus] = useState<WorkflowStatus>(workflow.status);
   const [entryNodeId, setEntryNodeId] = useState<string | null>(workflow.definition.entry_node_id ?? null);
@@ -172,6 +173,7 @@ function StudioEditor({
       status: status === "invalid" ? "inactive" : status,
       cron: meta.cron.trim() || null,
       subscribed_events: meta.subscribed_events,
+      input_type_id: meta.input_type_id ?? null,
       definition: currentDefinition,
     }),
     [meta, status, currentDefinition],

@@ -18,6 +18,8 @@ pub struct WorkflowRow {
     pub validation_errors: Vec<ValidationIssue>,
     pub cron: Option<String>,
     pub subscribed_events: Vec<String>,
+    /// Complex Type of the run input.
+    pub input_type_id: Option<Uuid>,
     /// Serialized `WorkflowDefinition`.
     pub definition_json: String,
     pub created_at: DateTime<Utc>,
@@ -25,7 +27,8 @@ pub struct WorkflowRow {
 }
 
 const COLUMNS: &str = "id, name, description, status, validation_errors_json, cron, \
-                       subscribed_events_json, definition_json, created_at, updated_at";
+                       subscribed_events_json, input_type_id, definition_json, created_at, \
+                       updated_at";
 
 fn errors_json(errors: &[ValidationIssue]) -> Result<Option<String>, StorageError> {
     if errors.is_empty() {
@@ -40,6 +43,7 @@ fn from_row(row: &SqliteRow) -> Result<WorkflowRow, StorageError> {
     let status: &str = row.try_get("status")?;
     let errors: Option<String> = row.try_get("validation_errors_json")?;
     let events: String = row.try_get("subscribed_events_json")?;
+    let input_type_id: Option<&str> = row.try_get("input_type_id")?;
     Ok(WorkflowRow {
         id: parse_uuid("workflows.id", row.try_get("id")?)?,
         name: row.try_get("name")?,
@@ -55,6 +59,9 @@ fn from_row(row: &SqliteRow) -> Result<WorkflowRow, StorageError> {
         cron: row.try_get("cron")?,
         subscribed_events: serde_json::from_str(&events)
             .map_err(|e| StorageError::corrupt("workflows.subscribed_events_json", e))?,
+        input_type_id: input_type_id
+            .map(|id| parse_uuid("workflows.input_type_id", id))
+            .transpose()?,
         definition_json: row.try_get("definition_json")?,
         created_at: parse_ts("workflows.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("workflows.updated_at", row.try_get("updated_at")?)?,
@@ -105,8 +112,9 @@ impl WorkflowRepo {
     pub async fn create(&self, wf: &WorkflowRow) -> Result<(), StorageError> {
         sqlx::query(
             "INSERT INTO workflows (id, name, description, status, validation_errors_json, cron,
-                                    subscribed_events_json, definition_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    subscribed_events_json, input_type_id, definition_json,
+                                    created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(wf.id.to_string())
         .bind(&wf.name)
@@ -115,6 +123,7 @@ impl WorkflowRepo {
         .bind(errors_json(&wf.validation_errors)?)
         .bind(&wf.cron)
         .bind(events_json(&wf.subscribed_events)?)
+        .bind(wf.input_type_id.map(|id| id.to_string()))
         .bind(&wf.definition_json)
         .bind(fmt_ts(wf.created_at))
         .bind(fmt_ts(wf.updated_at))
@@ -127,7 +136,8 @@ impl WorkflowRepo {
     pub async fn update(&self, wf: &WorkflowRow) -> Result<bool, StorageError> {
         let res = sqlx::query(
             "UPDATE workflows SET name = ?, description = ?, status = ?, validation_errors_json = ?,
-                    cron = ?, subscribed_events_json = ?, definition_json = ?, updated_at = ?
+                    cron = ?, subscribed_events_json = ?, input_type_id = ?, definition_json = ?,
+                    updated_at = ?
              WHERE id = ?",
         )
         .bind(&wf.name)
@@ -136,6 +146,7 @@ impl WorkflowRepo {
         .bind(errors_json(&wf.validation_errors)?)
         .bind(&wf.cron)
         .bind(events_json(&wf.subscribed_events)?)
+        .bind(wf.input_type_id.map(|id| id.to_string()))
         .bind(&wf.definition_json)
         .bind(fmt_ts(wf.updated_at))
         .bind(wf.id.to_string())
@@ -226,6 +237,7 @@ mod tests {
             validation_errors: Vec::new(),
             cron: cron.map(str::to_owned),
             subscribed_events: events.iter().map(|e| e.to_string()).collect(),
+            input_type_id: None,
             definition_json: r#"{"nodes":{}}"#.into(),
             created_at: now,
             updated_at: now,
