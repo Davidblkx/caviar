@@ -510,9 +510,9 @@ pub fn core_config_schema() -> Vec<ConfigFieldSchema> {
             "Gemini",
             "nodes.gemini.default_model",
             "Default model",
-            "Gemini model used when the node leaves model blank (e.g. gemini-2.5-flash).",
+            "Gemini model used when the node leaves model blank (e.g. gemini-3.5-flash-lite).",
             T::String,
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
         ),
         // Telegram
         ConfigFieldSchema::new(
@@ -647,7 +647,7 @@ mod tests {
                 .get_string("nodes.gemini.default_model")
                 .await
                 .as_deref(),
-            Some("gemini-2.5-flash")
+            Some("gemini-3.5-flash-lite")
         );
     }
 

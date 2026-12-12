@@ -12,7 +12,7 @@ Configure your API key and default model in **Settings → Gemini** (`nodes.gemi
 |---|---|---|---|---|
 | `prompt` | `string` | Yes | — | User prompt (supports `{{ ... }}` templates). |
 | `system_prompt` | `string` | No | — | System instructions (`systemInstruction`). |
-| `model` | `string` | No | `nodes.gemini.default_model` | Model id (e.g. `"gemini-2.5-flash"`, `"gemini-2.5-pro"`). |
+| `model` | `string` | No | `nodes.gemini.default_model` | Model id (e.g. `"gemini-3.5-flash-lite"`). |
 | `output_type_id` | `string` | No | — | Complex Type enforced as the reply's JSON Schema. Implies `expect_json`. Choose it from the dropdown in the Studio inspector. |
 | `expect_json` | `bool` | No | `false` | Request `application/json` and parse the reply into `parsed`. Invalid JSON triggers an automatic retry. |
 | `temperature` | `float` | No | Model default | Sampling temperature (use `0` for deterministic extraction). |
@@ -23,7 +23,7 @@ Configure your API key and default model in **Settings → Gemini** (`nodes.gemi
 
 | Branch | Label | When taken | Output |
 |---|---|---|---|
-| `ok` | Reply | Gemini answered (and the JSON parsed, when requested) | `{ "text": "...", "parsed": { ... }, "model": "gemini-2.5-flash", "usage": { "prompt_tokens": 310, "candidates_tokens": 52, "total_tokens": 362 } }` |
+| `ok` | Reply | Gemini answered (and the JSON parsed, when requested) | `{ "text": "...", "parsed": { ... }, "model": "gemini-3.5-flash-lite", "usage": { "prompt_tokens": 310, "candidates_tokens": 52, "total_tokens": 362 } }` |
 
 > `parsed` is present only with `output_type_id` or `expect_json: true`.
 
