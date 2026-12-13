@@ -39,9 +39,11 @@ type JsonObject = Record<string, unknown>;
 
 const isPlainObject = (v: unknown): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** True if `value` is a non-empty plain object or a non-empty array of plain objects. */
+/** True if `value` is a non-empty plain object or a non-empty array of plain objects (at least one non-empty). */
 export function canInferTypeFromValue(value: unknown): boolean {
-  if (Array.isArray(value)) return value.length > 0 && value.every(isPlainObject);
+  if (Array.isArray(value)) {
+    return value.length > 0 && value.every(isPlainObject) && value.some((o) => Object.keys(o).length > 0);
+  }
   return isPlainObject(value) && Object.keys(value).length > 0;
 }
 

@@ -228,9 +228,9 @@ function DraftCard({
 }) {
   const skipped = !active.has(draft.clientId) && draft.reuseTypeId === null;
   const name = draft.name.trim();
-  const nameTaken =
-    [...typesById.values()].some((t) => t.name === name) ||
-    drafts.some((o) => o.clientId !== draft.clientId && active.has(o.clientId) && o.name.trim() === name);
+  const nameExists = [...typesById.values()].some((t) => t.name === name);
+  const nameDuplicated = drafts.some((o) => o.clientId !== draft.clientId && active.has(o.clientId) && o.name.trim() === name);
+  const nameTaken = nameExists || nameDuplicated;
   const nameInvalid = !TYPE_NAME_RE.test(name);
 
   // Struct targets: other drafts of this import, then existing types.
@@ -295,7 +295,11 @@ function DraftCard({
         )}
       </header>
       {nameTaken && !reusing && !skipped && (
-        <p className="text-[11px] text-accent-red">A type named "{name}" already exists: rename it or reuse that type.</p>
+        <p className="text-[11px] text-accent-red">
+          {nameExists
+            ? `A type named "${name}" already exists: rename it or reuse that type.`
+            : `"${name}" is used by another type in this import: pick a distinct name.`}
+        </p>
       )}
       {skipped ? (
         <p className="text-[12px] text-muted">Skipped (no type being created uses it).</p>
