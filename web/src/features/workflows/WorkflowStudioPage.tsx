@@ -17,6 +17,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  Braces,
   Bug,
   CheckCircle2,
   PanelLeft,
@@ -50,6 +51,7 @@ import ManualRunModal from "./components/ManualRunModal.tsx";
 import DebugRunModal from "./components/DebugRunModal.tsx";
 import DebugPanel from "./components/DebugPanel.tsx";
 import WorkflowSettingsModal, { type WorkflowMeta } from "./components/WorkflowSettingsModal.tsx";
+import StudioTypesDrawer from "./components/StudioTypesDrawer.tsx";
 import { StudioContext } from "./studioContext.ts";
 import { useTypesById } from "../types/typesApi.ts";
 import { buildDebugOverlay, loadBreakpoints, saveBreakpoints } from "./debugUtils.ts";
@@ -132,6 +134,7 @@ function StudioEditor({
   const togglePalette = () => (wide ? setPaletteWide((o) => !o) : setPaletteNarrow((o) => !o));
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [typesDrawerOpen, setTypesDrawerOpen] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [debugJobId, setDebugJobId] = useState<string | null>(null);
@@ -202,6 +205,17 @@ function StudioEditor({
 
   const selected = nodes.find((n) => n.selected) ?? null;
   const takenIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
+  // Types this workflow refers to, pinned on top of the Types drawer.
+  const usedTypeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (meta.input_type_id) ids.add(meta.input_type_id);
+    for (const n of nodes) {
+      if (n.data.output_type_id) ids.add(n.data.output_type_id);
+      const geminiType = n.data.node_key === "gemini" ? n.data.input.output_type_id : undefined;
+      if (typeof geminiType === "string" && geminiType) ids.add(geminiType);
+    }
+    return ids;
+  }, [meta.input_type_id, nodes]);
   const debugOverlay = useMemo(() => buildDebugOverlay(debugJob, nodes), [debugJob, nodes]);
   const debugResults = useMemo(() => (debugJob ? asResults(debugJob.results) : undefined), [debugJob]);
   const typesById = useTypesById();
@@ -420,6 +434,9 @@ function StudioEditor({
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <Button size="sm" variant="ghost" icon={PanelLeft} onClick={togglePalette} aria-label="Toggle node palette" />
             <Button size="sm" variant="ghost" icon={PanelRight} onClick={() => setInspectorOpen((o) => !o)} aria-label="Toggle inspector" />
+            <Button size="sm" icon={Braces} onClick={() => setTypesDrawerOpen((o) => !o)} title="Complex Types">
+              <span className={LABEL}>Types</span>
+            </Button>
             <Button size="sm" icon={Settings2} onClick={() => setSettingsOpen(true)} title="Settings">
               <span className={LABEL}>Settings</span>
             </Button>
@@ -557,6 +574,7 @@ function StudioEditor({
         )}
       </div>
 
+      {typesDrawerOpen && <StudioTypesDrawer usedTypeIds={usedTypeIds} onClose={() => setTypesDrawerOpen(false)} />}
       {settingsOpen && (
         <WorkflowSettingsModal meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
       )}

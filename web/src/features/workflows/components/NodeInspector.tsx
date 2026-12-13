@@ -4,6 +4,7 @@ import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue } from "
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { Link } from "react-router-dom";
 import { useWorkflows } from "../../../api/queries.ts";
+import TypePicker from "../../types/TypePicker.tsx";
 import { useCustomTypes, useTypesById } from "../../types/typesApi.ts";
 import { CATEGORY_META } from "../studioContext.ts";
 import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
@@ -347,22 +348,14 @@ function OutputTypeField({
   const templated = !!value && value.includes("{{");
   const missing = !!value && !templated && types.length > 0 && !types.some((t) => t.id === value);
   return (
-    <label className="flex flex-col gap-1 text-[12px]">
+    <div className="flex flex-col gap-1 text-[12px]">
       {!hideLabel && <span className="text-muted">Output type</span>}
-      <select
-        className={inputClass}
-        value={templated ? "" : value ?? ""}
-        onChange={(e) => onChange(e.target.value || null)}
-        aria-label={hideLabel ? "Output type" : undefined}
-      >
-        <option value="">{templated ? `Template: ${value}` : "None"}</option>
-        {missing && <option value={value ?? ""}>Deleted type</option>}
-        {types.map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.name}
-          </option>
-        ))}
-      </select>
+      <TypePicker
+        value={templated ? null : value}
+        onChange={onChange}
+        emptyLabel={templated ? `Template: ${value}` : "None"}
+        ariaLabel="Output type"
+      />
       <span className="text-[11px] leading-snug text-muted">
         {missing
           ? "This type was deleted: choose another or None."
@@ -370,7 +363,7 @@ function OutputTypeField({
             ? "Describes the parsed reply: downstream nodes get parsed.… hints."
             : "Describes the output: downstream nodes get its fields as variable hints."}
       </span>
-    </label>
+    </div>
   );
 }
 

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import type { EventCatalogEntry } from "../../../api/types.ts";
 import { Button, Field, Modal, inputClass, inputCls, textareaClass } from "../../../components/ui.tsx";
+import TypePicker from "../../types/TypePicker.tsx";
 import { useCustomTypes } from "../../types/typesApi.ts";
 
 export interface WorkflowMeta {
@@ -77,19 +78,12 @@ export default function WorkflowSettingsModal({
               : "Shapes $input: manual and debug runs get a typed form, and nodes get $input.… variable hints."
           }
         >
-          <select
-            className={inputClass}
-            value={draft.input_type_id ?? ""}
-            onChange={(e) => setDraft({ ...draft, input_type_id: e.target.value || null })}
-          >
-            <option value="">None (free-form JSON)</option>
-            {missingType && <option value={draft.input_type_id ?? ""}>Deleted type</option>}
-            {(types.data ?? []).map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
+          <TypePicker
+            value={draft.input_type_id ?? null}
+            onChange={(input_type_id) => setDraft((d) => ({ ...d, input_type_id }))}
+            emptyLabel="None (free-form JSON)"
+            ariaLabel="Input type"
+          />
         </Field>
         <Field
           label="Cron schedule"
