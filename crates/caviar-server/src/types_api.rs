@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use caviar_protocol::ApiErrorResponse;
-use caviar_protocol::types::{CustomTypeDto, CustomTypeInput};
+use caviar_protocol::types::{BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -17,6 +17,7 @@ pub const TAG: &str = "types";
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_types, create_type))
+        .routes(routes!(batch_create_types))
         .routes(routes!(get_type, update_type, delete_type))
         .routes(routes!(type_schema))
 }
@@ -46,6 +47,24 @@ async fn create_type(
     let dto = state.types.create(input).await?;
     tracing::info!(type_id = %dto.id, name = %dto.name, "custom type created");
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// Creates several types atomically. Items may nest each other through their placeholder
+/// `client_id`; the response lists the created types in request order.
+#[utoipa::path(post, path = "/types/batch", tag = TAG, request_body = BatchCreateTypesRequest,
+    responses(
+        (status = 201, body = Vec<CustomTypeDto>),
+        (status = 409, description = "Name already used or duplicated in batch", body = ApiErrorResponse),
+        (status = 422, description = "Invalid fields, unknown reference or cycle", body = ApiErrorResponse),
+    ))]
+async fn batch_create_types(
+    State(state): State<AppState>,
+    _: RequireFull,
+    ApiJson(req): ApiJson<BatchCreateTypesRequest>,
+) -> Result<(StatusCode, Json<Vec<CustomTypeDto>>), ApiError> {
+    let created = state.types.create_batch(req).await?;
+    tracing::info!(count = created.len(), "custom types batch created");
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 #[utoipa::path(get, path = "/types/{id}", tag = TAG, params(("id" = Uuid, Path)),

@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, call } from "../../api/client.ts";
-import type { CustomType, CustomTypeInput } from "../../api/types.ts";
+import type { BatchCreateTypesRequest, CustomType, CustomTypeInput } from "../../api/types.ts";
 
 export function useCustomTypes() {
   return useQuery({
@@ -28,6 +28,15 @@ export function useCreateCustomType() {
   const onSettled = useInvalidateTypes();
   return useMutation({
     mutationFn: (body: CustomTypeInput) => call(api.POST("/api/v1/types", { body })),
+    onSettled,
+  });
+}
+
+/** Creates several (possibly nested) types atomically; `created[i]` matches `items[i]`. */
+export function useBatchCreateCustomTypes() {
+  const onSettled = useInvalidateTypes();
+  return useMutation({
+    mutationFn: (body: BatchCreateTypesRequest) => call(api.POST("/api/v1/types/batch", { body })),
     onSettled,
   });
 }

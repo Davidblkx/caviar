@@ -3603,6 +3603,59 @@
         }
       }
     },
+    "/api/v1/types/batch": {
+      "post": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Creates several types atomically. Items may nest each other through their placeholder\n`client_id`; the response lists the created types in request order.",
+        "operationId": "batch_create_types",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchCreateTypesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomTypeDto"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Name already used or duplicated in batch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid fields, unknown reference or cycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/types/{id}": {
       "get": {
         "tags": [
@@ -4408,6 +4461,41 @@
           "scope": {
             "$ref": "#/components/schemas/TokenScope",
             "description": "Effective scope. Browser sessions report `full` (they can also reach the\nsession-only endpoints)."
+          }
+        }
+      },
+      "BatchCreateTypeItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CustomTypeInput"
+          },
+          {
+            "type": "object",
+            "required": [
+              "client_id"
+            ],
+            "properties": {
+              "client_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "description": "One type inside a batch creation request.\n\n`client_id` is a placeholder chosen by the caller, unique within the batch. Other items\nof the same batch may refer to it through `struct` fields; the server allocates a fresh\nid for every created type and rewrites those references before persisting."
+      },
+      "BatchCreateTypesRequest": {
+        "type": "object",
+        "description": "Body of `POST /types/batch`: types created together, atomically.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchCreateTypeItem"
+            }
           }
         }
       },

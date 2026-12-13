@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 
 use caviar_protocol::sse::SseEvent;
-use caviar_protocol::types::{CustomTypeDto, CustomTypeInput, TypeFieldKind, TypeFieldSpec};
+use caviar_protocol::types::{
+    BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput, TypeFieldKind, TypeFieldSpec,
+};
 use caviar_storage::custom_types as db;
 use caviar_storage::{SqlitePool, begin_write, time};
 use serde_json::{Map, Value, json};
@@ -25,6 +27,8 @@ pub const DOMAIN: &str = "types";
 pub const MAX_NAME_LEN: usize = 64;
 /// Deepest nesting the schema compiler follows (cycles are rejected before that).
 pub const MAX_SCHEMA_DEPTH: usize = 16;
+/// Most types one batch may create.
+pub const MAX_BATCH_LEN: usize = 64;
 
 type Res<T> = Result<T, DomainError>;
 
@@ -156,6 +160,63 @@ pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) 
         )));
     }
     Ok(())
+}
+
+/// Checks a batch of new types against the stored ones and each other: names unique
+/// (within the batch and against stored types), every reference known and no cycle.
+pub fn validate_batch(batch: &[CustomTypeDto], existing: &[CustomTypeDto]) -> Res<()> {
+    let mut names = HashSet::new();
+    for ty in batch {
+        if !names.insert(ty.name.as_str()) {
+            return Err(DomainError::Conflict(format!(
+                "duplicate type name `{}` in batch",
+                ty.name
+            )));
+        }
+        if existing.iter().any(|t| t.name == ty.name) {
+            return Err(DomainError::Conflict(format!(
+                "a type named `{}` already exists",
+                ty.name
+            )));
+        }
+    }
+    let by_id: HashMap<Uuid, &CustomTypeDto> =
+        existing.iter().chain(batch).map(|t| (t.id, t)).collect();
+    for ty in batch {
+        for field in &ty.fields {
+            if let Some(type_id) = referenced_type(&field.field_type)
+                && !by_id.contains_key(&type_id)
+            {
+                return Err(invalid(format!(
+                    "field `{}.{}` refers to unknown type {type_id}",
+                    ty.name, field.name
+                )));
+            }
+        }
+    }
+    // Stored types are acyclic, so any new cycle goes through a batch type.
+    for ty in batch {
+        if let Some(path) = find_cycle(ty.id, &by_id) {
+            return Err(invalid(format!(
+                "types cannot contain themselves: {}",
+                path.join(" → ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Replaces `struct` references found in `ids` (through arrays, too).
+fn remap_kind(kind: &mut TypeFieldKind, ids: &HashMap<Uuid, Uuid>) {
+    match kind {
+        TypeFieldKind::Struct { type_id } => {
+            if let Some(new_id) = ids.get(type_id) {
+                *type_id = *new_id;
+            }
+        }
+        TypeFieldKind::Array { items } => remap_kind(items, ids),
+        _ => {}
+    }
 }
 
 /// Names along a reference cycle reachable from `start` (e.g. `A → B → A`), if any.
@@ -368,6 +429,50 @@ impl CustomTypeService {
         Ok(dto)
     }
 
+    /// Creates several types at once, in one transaction: items may nest each other by
+    /// `client_id`, which is replaced by a fresh server id. Returns the created types in
+    /// request order; nothing is stored when any item is rejected.
+    pub async fn create_batch(&self, req: BatchCreateTypesRequest) -> Res<Vec<CustomTypeDto>> {
+        if req.items.is_empty() {
+            return Err(invalid("batch must contain at least one type"));
+        }
+        if req.items.len() > MAX_BATCH_LEN {
+            return Err(invalid(format!(
+                "batch may contain at most {MAX_BATCH_LEN} types"
+            )));
+        }
+        let mut ids = HashMap::with_capacity(req.items.len());
+        for item in &req.items {
+            if ids.insert(item.client_id, Uuid::now_v7()).is_some() {
+                return Err(invalid("duplicate client_id in batch"));
+            }
+        }
+        let now = time::now();
+        let mut batch = Vec::with_capacity(req.items.len());
+        for item in req.items {
+            let mut input = clean(item.input)?;
+            for field in &mut input.fields {
+                remap_kind(&mut field.field_type, &ids);
+            }
+            batch.push(candidate(ids[&item.client_id], &input, now));
+        }
+        let mut tx = begin_write(&self.pool).await?;
+        let all = db::list(&mut tx).await?;
+        validate_batch(&batch, &all)?;
+        let mut created = Vec::with_capacity(batch.len());
+        for ty in batch {
+            let input = CustomTypeInput {
+                name: ty.name,
+                description: ty.description,
+                fields: ty.fields,
+            };
+            created.push(db::create(&mut tx, ty.id, &input, now).await?);
+        }
+        tx.commit().await?;
+        self.changed();
+        Ok(created)
+    }
+
     /// Replaces a type. Workflows and other types keep referring to it by id.
     pub async fn update(&self, id: Uuid, input: CustomTypeInput) -> Res<CustomTypeDto> {
         let input = clean(input)?;
@@ -571,6 +676,73 @@ mod tests {
             ],
         );
         validate_custom_type(&diamond, &all).unwrap();
+    }
+
+    #[test]
+    fn batches_check_names_references_and_cycles() {
+        let stored = ty("Stored", vec![field("x", false, TypeFieldKind::String)]);
+        let existing = vec![stored.clone()];
+        let leaf = ty("Leaf", vec![field("x", false, TypeFieldKind::String)]);
+        let root = ty(
+            "Root",
+            vec![
+                field(
+                    "leaves",
+                    false,
+                    TypeFieldKind::Array {
+                        items: Box::new(nest(leaf.id)),
+                    },
+                ),
+                field("stored", false, nest(stored.id)),
+            ],
+        );
+        validate_batch(&[root.clone(), leaf.clone()], &existing).unwrap();
+
+        let dup = ty("Leaf", vec![field("y", false, TypeFieldKind::String)]);
+        assert!(matches!(
+            validate_batch(&[leaf.clone(), dup], &existing),
+            Err(DomainError::Conflict(m)) if m.contains("in batch")
+        ));
+        let taken = ty("Stored", vec![field("y", false, TypeFieldKind::String)]);
+        assert!(matches!(
+            validate_batch(&[taken], &existing),
+            Err(DomainError::Conflict(m)) if m.contains("already exists")
+        ));
+        let unknown = ty("Bad", vec![field("x", false, nest(Uuid::now_v7()))]);
+        assert!(matches!(
+            validate_batch(&[unknown], &existing),
+            Err(DomainError::Invalid(m)) if m.contains("unknown type")
+        ));
+
+        // A → B → A and A → A inside the batch.
+        let mut a = ty("A", vec![]);
+        let b = ty("B", vec![field("a", false, nest(a.id))]);
+        a.fields = vec![field("b", false, nest(b.id))];
+        assert!(matches!(
+            validate_batch(&[a.clone(), b], &existing),
+            Err(DomainError::Invalid(m)) if m.contains("themselves")
+        ));
+        a.fields = vec![field("me", false, nest(a.id))];
+        assert!(matches!(
+            validate_batch(&[a], &existing),
+            Err(DomainError::Invalid(m)) if m.contains("A → A")
+        ));
+    }
+
+    #[test]
+    fn remaps_nested_references() {
+        let (from, to, other) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let ids = HashMap::from([(from, to)]);
+        let mut kind = TypeFieldKind::Array {
+            items: Box::new(TypeFieldKind::Array {
+                items: Box::new(nest(from)),
+            }),
+        };
+        remap_kind(&mut kind, &ids);
+        assert_eq!(referenced_type(&kind), Some(to));
+        let mut kept = nest(other);
+        remap_kind(&mut kept, &ids);
+        assert_eq!(kept, nest(other));
     }
 
     #[test]

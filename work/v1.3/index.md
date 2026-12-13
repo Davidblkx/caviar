@@ -1,0 +1,50 @@
+# Caviar v1.3 Implementation Plan
+
+This folder contains the self-contained implementation tasks for **v1.3: Complex Types Ergonomics** (JSON-to-Type import and in-Studio type authoring). Each task file is designed to be handed directly to an implementation agent with exact file paths, DTO shapes, architectural decisions, and verification steps.
+
+## Architectural Decisions Locked In
+
+- **Atomic Batch Creation (`POST /api/v1/types/batch`)**: Importing a nested JSON object often produces multiple interdependent Complex Types (a root type plus 1+ inner structs). Rather than firing sequential `POST /api/v1/types` calls from the browser (which risks partial/orphan writes on failure), a single batch endpoint accepts items tagged with client-generated placeholder `client_id` UUIDs, allocates real server UUIDs, rewrites internal `Struct { type_id }` references, validates names/references/cycles across the combined graph, and commits everything in one SQLite transaction. **No database migration is required.**
+- **Pure Client-Side JSON Inference**: JSON-to-type analysis lives in a pure TypeScript module (`web/src/features/types/jsonInfer.ts`) with zero React dependencies. It accepts either a single JSON object or an array of sample objects (merging keys across elements and marking keys absent in some elements as optional), extracts nested structs with suggested PascalCase names, flags ambiguous inferences (`null`, empty arrays, sanitized keys), and supports substituting any inferred inner type with an existing global `CustomType`.
+- **In-Studio Type Authoring (No Tab Switching)**: Rather than building a separate split-screen editor, Studio reuses `TypeFormDrawer` and `JsonImportDrawer` through three lightweight entry points:
+  1. A shared `TypePicker` component (with `+ New`, `From JSON`, and `Edit` actions) used in `NodeInspector` and `WorkflowSettingsModal`.
+  2. A **"Types"** slide-over drawer in the Studio toolbar pinning types used in the current workflow at the top.
+  3. **"Create type"** shortcuts directly on JSON outputs in Job History (`JobDetailPage`) and Studio Debug (`DebugPanel`).
+
+## SQLite Migration Allocation
+
+None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
+
+## Task Execution Order & Dependencies
+
+| # | Task File | Depends On | Area | Done |
+|---|---|---|---|---|
+| 01 | [01-types-batch-create-api.md](./01-types-batch-create-api.md) | — | Backend `POST /api/v1/types/batch` atomic endpoint, OpenAPI regen & `useBatchCreateCustomTypes` hook | ☑ |
+| 02 | [02-json-type-inference-engine.md](./02-json-type-inference-engine.md) | 01 | Pure TypeScript JSON → Complex Type drafts inference & batch payload builder (`jsonInfer.ts`) | ☐ |
+| 03 | [03-json-import-drawer-and-types-page.md](./03-json-import-drawer-and-types-page.md) | 01, 02 | `JsonImportDrawer` (paste JSON → review/rename/reuse inner types → save) & Types page button | ☐ |
+| 04 | [04-inline-types-in-workflow-studio.md](./04-inline-types-in-workflow-studio.md) | 03 | Reusable `TypePicker` (`+ New`, `From JSON`, `Edit`) in NodeInspector & WorkflowSettingsModal + Studio `Types` drawer | ☐ |
+| 05 | [05-create-type-from-output-shortcuts.md](./05-create-type-from-output-shortcuts.md) | 03 | 1-click "Create type" button on node/job JSON outputs in `JobDetailPage` and Studio `DebugPanel` | ☐ |
+
+## Implementation Notes (deviations from the task files)
+
+- **Task 01 — server ids use `Uuid::now_v7()`, not `new_v4()`**: matches `CustomTypeService::create`, so batch-created types sort and look exactly like individually created ones.
+- **Task 01 — batch validation is a pure `validate_batch(batch, existing)` function** (next to `validate_custom_type`) rather than inline in the service, so names/references/cycles are unit-tested without a database; atomicity and ordering are covered by the HTTP integration test `batch_creates_nested_types_atomically` in `crates/caviar-server/tests/types_api_test.rs`. An existing-name collision returns the same `a type named `X` already exists` message as single create.
+- **Task 01 — `#[serde(flatten)]` kept**: utoipa renders `BatchCreateTypeItem` as `CustomTypeInput & { client_id }`, which is clean in `schema.d.ts`.
+
+## Standard Verification Checklist (Every Task)
+
+Every task must pass before being considered complete:
+
+```bash
+# Backend checks (Rust Edition 2024, unsafe_code = "forbid")
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Whenever API DTOs or routes change:
+cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json
+cd web && npm run gen:api
+
+# Frontend checks (whenever web/ files change):
+cd web && npm run typecheck && npm run lint && npm run build
+```

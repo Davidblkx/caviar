@@ -285,3 +285,127 @@ async fn node_output_type_round_trips_in_definition() {
             .is_none()
     );
 }
+
+fn list_names(list: &Value) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn batch_creates_nested_types_atomically() {
+    let api = Api::new().await;
+    let stored = api
+        .create(json!({ "name": "Address", "fields": [string("city")] }))
+        .await;
+    let (root, child, grandchild) = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+    );
+    let created = api
+        .expect(
+            Method::POST,
+            "/api/v1/types/batch",
+            Some(json!({ "items": [
+                { "client_id": root, "name": "Order", "fields": [
+                    { "name": "customer", "required": true,
+                      "field_type": { "kind": "struct", "type_id": child } },
+                    { "name": "ship_to", "field_type": { "kind": "struct", "type_id": stored["id"] } }
+                ] },
+                { "client_id": child, "name": "Customer", "fields": [
+                    string("name"),
+                    { "name": "lines", "field_type": { "kind": "array",
+                      "items": { "kind": "struct", "type_id": grandchild } } }
+                ] },
+                { "client_id": grandchild, "name": "Line", "fields": [string("sku")] }
+            ] })),
+            StatusCode::CREATED,
+        )
+        .await;
+    let created = created.as_array().unwrap();
+    assert_eq!(list_names(&json!(created)), ["Order", "Customer", "Line"]);
+    let ids: Vec<&str> = created.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert!(!ids.contains(&root) && !ids.contains(&child) && !ids.contains(&grandchild));
+    assert_eq!(created[0]["fields"][0]["field_type"]["type_id"], ids[1]);
+    assert_eq!(
+        created[0]["fields"][1]["field_type"]["type_id"],
+        stored["id"]
+    );
+    assert_eq!(
+        created[1]["fields"][1]["field_type"]["items"]["type_id"],
+        ids[2]
+    );
+    let schema = api
+        .expect(
+            Method::GET,
+            &format!("/api/v1/types/{}/schema", ids[0]),
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        schema["properties"]["customer"]["properties"]["lines"]["items"]["properties"]["sku"]["type"],
+        "string"
+    );
+
+    // Rejected batches store nothing.
+    let a = "44444444-4444-4444-8444-444444444444";
+    let b = "55555555-5555-4555-8555-555555555555";
+    let struct_of =
+        |id: &str| json!({ "name": "x", "field_type": { "kind": "struct", "type_id": id } });
+    let cases = [
+        // The second item collides with a stored name.
+        (
+            json!({ "items": [
+                { "client_id": a, "name": "Fresh", "fields": [string("x")] },
+                { "client_id": b, "name": "Address", "fields": [string("x")] }
+            ] }),
+            StatusCode::CONFLICT,
+        ),
+        // Duplicate names inside the batch.
+        (
+            json!({ "items": [
+                { "client_id": a, "name": "Fresh", "fields": [string("x")] },
+                { "client_id": b, "name": "Fresh", "fields": [string("y")] }
+            ] }),
+            StatusCode::CONFLICT,
+        ),
+        // A → B → A.
+        (
+            json!({ "items": [
+                { "client_id": a, "name": "Fresh", "fields": [struct_of(b)] },
+                { "client_id": b, "name": "Other", "fields": [struct_of(a)] }
+            ] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        // Duplicate client_id.
+        (
+            json!({ "items": [
+                { "client_id": a, "name": "Fresh", "fields": [string("x")] },
+                { "client_id": a, "name": "Other", "fields": [string("x")] }
+            ] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        // Unknown reference.
+        (
+            json!({ "items": [
+                { "client_id": a, "name": "Fresh", "fields": [struct_of(b)] }
+            ] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (json!({ "items": [] }), StatusCode::UNPROCESSABLE_ENTITY),
+    ];
+    for (body, status) in cases {
+        let (got, res) = api
+            .call(Method::POST, "/api/v1/types/batch", Some(body.clone()))
+            .await;
+        assert_eq!(got, status, "{body}: {res}");
+    }
+    let list = api
+        .expect(Method::GET, "/api/v1/types", None, StatusCode::OK)
+        .await;
+    assert_eq!(list_names(&list), ["Address", "Customer", "Line", "Order"]);
+}

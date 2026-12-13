@@ -59,6 +59,24 @@ pub struct CustomTypeInput {
     pub fields: Vec<TypeFieldSpec>,
 }
 
+/// One type inside a batch creation request.
+///
+/// `client_id` is a placeholder chosen by the caller, unique within the batch. Other items
+/// of the same batch may refer to it through `struct` fields; the server allocates a fresh
+/// id for every created type and rewrites those references before persisting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BatchCreateTypeItem {
+    pub client_id: Uuid,
+    #[serde(flatten)]
+    pub input: CustomTypeInput,
+}
+
+/// Body of `POST /types/batch`: types created together, atomically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BatchCreateTypesRequest {
+    pub items: Vec<BatchCreateTypeItem>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -975,6 +975,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/types/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Creates several types atomically. Items may nest each other through their placeholder
+         *     `client_id`; the response lists the created types in request order.
+         */
+        post: operations["batch_create_types"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/types/{id}": {
         parameters: {
             query?: never;
@@ -1201,6 +1221,21 @@ export interface components {
              *     session-only endpoints).
              */
             scope: components["schemas"]["TokenScope"];
+        };
+        /**
+         * @description One type inside a batch creation request.
+         *
+         *     `client_id` is a placeholder chosen by the caller, unique within the batch. Other items
+         *     of the same batch may refer to it through `struct` fields; the server allocates a fresh
+         *     id for every created type and rewrites those references before persisting.
+         */
+        BatchCreateTypeItem: components["schemas"]["CustomTypeInput"] & {
+            /** Format: uuid */
+            client_id: string;
+        };
+        /** @description Body of `POST /types/batch`: types created together, atomically. */
+        BatchCreateTypesRequest: {
+            items: components["schemas"]["BatchCreateTypeItem"][];
         };
         BudgetDto: {
             /** Format: int64 */
@@ -4814,6 +4849,47 @@ export interface operations {
                 };
             };
             /** @description Name already used */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Invalid fields, unknown reference or cycle */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    batch_create_types: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchCreateTypesRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"][];
+                };
+            };
+            /** @description Name already used or duplicated in batch */
             409: {
                 headers: {
                     [name: string]: unknown;
