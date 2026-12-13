@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { AlertTriangle, Loader2, X, type LucideIcon } from "lucide-react";
 import { errorMessage } from "../api/client.ts";
+import { useOverlayLayer } from "./overlay.ts";
 
 type Variant = "primary" | "secondary" | "danger" | "success" | "ghost";
 
@@ -164,14 +165,11 @@ export function Modal({
 }) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
+  useOverlayLayer(onClose);
+  // Focus once on open (not on every parent re-render).
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
     panel.current?.focus();
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"

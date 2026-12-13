@@ -295,7 +295,7 @@ function KindOptions({
 }
 
 /** Comma-separated enum values, keeping the text as typed. */
-function EnumValuesInput({ values, onChange }: { values: string[]; onChange: (values: string[]) => void }) {
+export function EnumValuesInput({ values, onChange }: { values: string[]; onChange: (values: string[]) => void }) {
   const [text, setText] = useState(values.join(", "));
   return (
     <input

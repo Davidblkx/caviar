@@ -21,7 +21,7 @@ None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
 |---|---|---|---|---|
 | 01 | [01-types-batch-create-api.md](./01-types-batch-create-api.md) | — | Backend `POST /api/v1/types/batch` atomic endpoint, OpenAPI regen & `useBatchCreateCustomTypes` hook | ☑ |
 | 02 | [02-json-type-inference-engine.md](./02-json-type-inference-engine.md) | 01 | Pure TypeScript JSON → Complex Type drafts inference & batch payload builder (`jsonInfer.ts`) | ☑ |
-| 03 | [03-json-import-drawer-and-types-page.md](./03-json-import-drawer-and-types-page.md) | 01, 02 | `JsonImportDrawer` (paste JSON → review/rename/reuse inner types → save) & Types page button | ☐ |
+| 03 | [03-json-import-drawer-and-types-page.md](./03-json-import-drawer-and-types-page.md) | 01, 02 | `JsonImportDrawer` (paste JSON → review/rename/reuse inner types → save) & Types page button | ☑ |
 | 04 | [04-inline-types-in-workflow-studio.md](./04-inline-types-in-workflow-studio.md) | 03 | Reusable `TypePicker` (`+ New`, `From JSON`, `Edit`) in NodeInspector & WorkflowSettingsModal + Studio `Types` drawer | ☐ |
 | 05 | [05-create-type-from-output-shortcuts.md](./05-create-type-from-output-shortcuts.md) | 03 | 1-click "Create type" button on node/job JSON outputs in `JobDetailPage` and Studio `DebugPanel` | ☐ |
 
@@ -35,6 +35,9 @@ None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
 - **Task 02 — `validateDrafts` also checks unknown struct targets and draft-to-draft cycles**, since Task 03 lets users repoint struct fields between drafts; the server would reject these with 422 anyway, but this reports them per card before submitting.
 - **Task 02 — all suggested names, including the root's, are de-duplicated** against existing types (`Order` → `Order2`), so re-importing the same output (Task 05) never starts with a name collision. `suggestRootName` does not append `Output` when the hint already ends in `Input`/`Output` (Task 05 passes `${workflow}_input`).
 - **Task 02 — `canInferTypeFromValue` was added here** (planned for Task 05) since it shares `isPlainObject` with the root-shape checks.
+- **Task 03 — `Drawer` now renders through a portal and registers an overlay layer** (`web/src/components/overlay.ts`, also used by `Modal`): Escape closes only the topmost drawer/modal, `submit` no longer bubbles (through the React tree) into an outer drawer's form, and focus moves into a drawer/modal only when it opens. Before, every overlay listened for Escape globally and re-focused its first input whenever its parent re-rendered with a new inline `onClose` — harmless with one overlay, but it breaks the drawer-over-modal and drawer-over-drawer stacking Task 04 needs (Escape would close the settings modal *and* the type editor; a nested `<form>` would submit its parent).
+- **Task 03 — `JsonImportDrawer` waits for the types list before inferring** (shows a spinner), so suggested names are de-duplicated against existing types even when opened from a page that had not loaded them yet (Job History).
+- **Task 03 — the review step allows adding fields, and struct fields can point at any other draft or existing type**; "Back to JSON" → "Analyze" keeps edits unless the JSON or root name changed. Skipped inner drafts are shown dimmed rather than hidden.
 
 ## Standard Verification Checklist (Every Task)
 

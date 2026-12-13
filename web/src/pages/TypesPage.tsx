@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Braces, Pencil, Plus, Trash2 } from "lucide-react";
 import { errorMessage } from "../api/client.ts";
 import type { CustomType, CustomTypeInput } from "../api/types.ts";
 import PageHeader from "../components/PageHeader.tsx";
 import { useToast } from "../components/Toast.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner } from "../components/ui.tsx";
+import JsonImportDrawer from "../features/types/JsonImportDrawer.tsx";
 import TypeFormDrawer from "../features/types/TypeFormDrawer.tsx";
 import { kindLabel } from "../features/types/typeModel.ts";
 import {
@@ -24,6 +25,7 @@ export default function TypesPage() {
   const remove = useDeleteCustomType();
   const toast = useToast();
   const [editing, setEditing] = useState<CustomType | "new" | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const saving = create.isPending || update.isPending;
   const saveError = editing === "new" ? create.error : update.error;
@@ -53,9 +55,14 @@ export default function TypesPage() {
       <PageHeader
         title="Types"
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => open("new")}>
-            New type
-          </Button>
+          <>
+            <Button icon={Braces} onClick={() => setImporting(true)}>
+              Import from JSON
+            </Button>
+            <Button variant="primary" icon={Plus} onClick={() => open("new")}>
+              New type
+            </Button>
+          </>
         }
       />
       <div className="flex flex-col gap-3 p-6">
@@ -134,6 +141,7 @@ export default function TypesPage() {
           onClose={() => setEditing(null)}
         />
       )}
+      {importing && <JsonImportDrawer onClose={() => setImporting(false)} />}
     </>
   );
 }

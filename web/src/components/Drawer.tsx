@@ -1,9 +1,12 @@
 import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { useOverlayLayer } from "./overlay.ts";
 
 /**
  * Side panel form: slides over the right edge, full width on narrow screens. Escape or a
- * backdrop click closes it; the body is a form so Enter submits.
+ * backdrop click closes it; the body is a form so Enter submits. Rendered into `document.body`
+ * so it can open from inside a modal or another drawer (Escape then closes only this one).
  */
 export default function Drawer({
   title,
@@ -22,19 +25,18 @@ export default function Drawer({
 }) {
   const titleId = useId();
   const panel = useRef<HTMLFormElement>(null);
+  useOverlayLayer(onClose);
+  // Focus once on open (not on every parent re-render).
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
     panel.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // React events bubble through portals: keep an outer drawer's form from submitting too.
+    e.stopPropagation();
     onSubmit?.();
   };
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/50"
       onMouseDown={(e) => {
@@ -61,6 +63,7 @@ export default function Drawer({
         <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>
         {footer && <footer className="flex shrink-0 justify-end gap-2 border-t border-subtle px-4 py-3">{footer}</footer>}
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 }

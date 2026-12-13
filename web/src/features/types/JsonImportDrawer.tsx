@@ -1,0 +1,468 @@
+import { useMemo, useState } from "react";
+import { AlertTriangle, ArrowLeft, Braces, Plus, Trash2 } from "lucide-react";
+import type { CustomType, TypeFieldKind } from "../../api/types.ts";
+import Drawer from "../../components/Drawer.tsx";
+import { useToast } from "../../components/Toast.tsx";
+import { Button, ErrorBanner, Field, Spinner, inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
+import {
+  activeDraftIds,
+  buildBatchPayload,
+  inferTypesFromJson,
+  newClientId,
+  validateDrafts,
+  type DraftField,
+  type InferredTypeDraft,
+} from "./jsonInfer.ts";
+import { EnumValuesInput } from "./TypeFormDrawer.tsx";
+import { KINDS, TYPE_NAME_RE, blankKind, type Kind, type TypesById } from "./typeModel.ts";
+import { useBatchCreateCustomTypes, useCustomTypes, useTypesById } from "./typesApi.ts";
+
+export interface JsonImportDrawerProps {
+  /** Pre-filled JSON text (e.g. from a node's output in Job History or Studio Debug). */
+  initialJson?: string;
+  /** Suggested root type name (e.g. "ParseInvoiceOutput"). */
+  initialRootName?: string;
+  /** Called after the batch is created; `created[0]` is always the root type. */
+  onCreated?: (created: CustomType[]) => void;
+  onClose: () => void;
+}
+
+const PLACEHOLDER = `{
+  "provider": "ACME Energy",
+  "total_cents": 4210,
+  "lines": [{ "label": "Power", "cents": 4210 }]
+}`;
+
+/**
+ * Paste JSON → review the inferred root type and nested types → create them all at once.
+ * Opens straight on the review step when `initialJson` infers cleanly.
+ */
+export default function JsonImportDrawer(props: JsonImportDrawerProps) {
+  const types = useCustomTypes();
+  const typesById = useTypesById();
+  // Wait for the existing types so suggested names avoid them from the start.
+  if (!types.data && !types.error) {
+    return (
+      <Drawer title="Import type from JSON" onClose={props.onClose} width="max-w-3xl">
+        <Spinner />
+      </Drawer>
+    );
+  }
+  return <ImportForm {...props} typesById={typesById} />;
+}
+
+type Step = "input" | "review";
+
+function ImportForm({
+  initialJson,
+  initialRootName,
+  onCreated,
+  onClose,
+  typesById,
+}: JsonImportDrawerProps & { typesById: TypesById }) {
+  const toast = useToast();
+  const batch = useBatchCreateCustomTypes();
+  const [rawJson, setRawJson] = useState(initialJson ?? "");
+  const [rootName, setRootName] = useState(initialRootName ?? "");
+  // Inference runs once on open for pre-filled JSON, then on "Analyze".
+  const [initial] = useState(() =>
+    initialJson ? inferTypesFromJson(initialJson, initialRootName ?? "ImportedType", typesById) : null,
+  );
+  const [step, setStep] = useState<Step>(initial?.ok ? "review" : "input");
+  const [inputError, setInputError] = useState<string | null>(initial && !initial.ok ? initial.error : null);
+  const [drafts, setDrafts] = useState<InferredTypeDraft[]>(initial?.ok ? initial.drafts : []);
+  // What the current drafts were inferred from: re-analyzing unchanged input keeps edits.
+  const [analyzed, setAnalyzed] = useState(initial?.ok ? `${initialRootName ?? ""}\n${initialJson}` : null);
+  const [touched, setTouched] = useState(false);
+
+  const active = useMemo(() => activeDraftIds(drafts), [drafts]);
+  const errors = useMemo(() => validateDrafts(drafts, typesById), [drafts, typesById]);
+  const existing = useMemo(
+    () => [...typesById.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    [typesById],
+  );
+  const toCreate = drafts.filter((d) => active.has(d.clientId));
+
+  const analyze = () => {
+    const key = `${rootName}\n${rawJson}`;
+    if (key === analyzed && drafts.length > 0) {
+      setStep("review");
+      return;
+    }
+    const result = inferTypesFromJson(rawJson, rootName || "ImportedType", typesById);
+    if (!result.ok) {
+      setInputError(result.error);
+      return;
+    }
+    setInputError(null);
+    setDrafts(result.drafts);
+    setAnalyzed(key);
+    setTouched(false);
+    setStep("review");
+  };
+
+  const create = () => {
+    setTouched(true);
+    if (Object.keys(errors).length > 0 || toCreate.length === 0) return;
+    batch.mutate(buildBatchPayload(drafts), {
+      onSuccess: (created) => {
+        const [root] = created;
+        if (root) {
+          const extra = created.length > 1 ? ` (+${created.length - 1} inner)` : "";
+          toast({ kind: "success", message: `Created ${root.name}${extra}` });
+        }
+        onCreated?.(created);
+        onClose();
+      },
+    });
+  };
+
+  const updateDraft = (clientId: string, patch: Partial<InferredTypeDraft>) =>
+    setDrafts((all) => all.map((d) => (d.clientId === clientId ? { ...d, ...patch } : d)));
+
+  const innerCount = toCreate.filter((d) => !d.isRoot).length;
+  const reusedCount = drafts.filter((d) => d.reuseTypeId !== null).length;
+
+  return (
+    <Drawer
+      title="Import type from JSON"
+      onClose={onClose}
+      onSubmit={step === "input" ? analyze : create}
+      width="max-w-3xl"
+      footer={
+        step === "input" ? (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button type="submit" variant="primary" icon={Braces}>
+              Analyze JSON
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" icon={ArrowLeft} onClick={() => setStep("input")} className="mr-auto">
+              Back to JSON
+            </Button>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button type="submit" variant="primary" busy={batch.isPending} disabled={toCreate.length === 0}>
+              Create {toCreate.length} type{toCreate.length === 1 ? "" : "s"}
+            </Button>
+          </>
+        )
+      }
+    >
+      {step === "input" ? (
+        <div className="flex flex-col gap-4">
+          <Field label="Root type name" hint="Letters, digits, _ or -. Inner types are named after their keys.">
+            <input
+              className={inputCls("font-mono")}
+              value={rootName}
+              onChange={(e) => setRootName(e.target.value)}
+              placeholder="InvoiceExtract"
+            />
+          </Field>
+          <Field
+            label="JSON sample"
+            required
+            error={inputError}
+            hint="A JSON object, or an array of sample objects (keys missing from some samples become optional)."
+          >
+            <textarea
+              className={textareaClass}
+              rows={14}
+              value={rawJson}
+              onChange={(e) => setRawJson(e.target.value)}
+              placeholder={PLACEHOLDER}
+              spellCheck={false}
+            />
+          </Field>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {batch.error && <ErrorBanner error={batch.error} />}
+          <p className="text-[12px] text-muted">
+            {toCreate.length} type{toCreate.length === 1 ? "" : "s"} to create (1 root, {innerCount} inner)
+            {reusedCount > 0 && `, reusing ${reusedCount} existing`}. Review names and fields before creating.
+          </p>
+          {drafts.map((d) => (
+            <DraftCard
+              key={d.clientId}
+              draft={d}
+              drafts={drafts}
+              active={active}
+              existing={existing}
+              typesById={typesById}
+              errors={touched ? (errors[d.clientId] ?? []) : []}
+              onChange={(patch) => updateDraft(d.clientId, patch)}
+            />
+          ))}
+        </div>
+      )}
+    </Drawer>
+  );
+}
+
+interface Choice {
+  id: string;
+  label: string;
+}
+
+function DraftCard({
+  draft,
+  drafts,
+  active,
+  existing,
+  typesById,
+  errors,
+  onChange,
+}: {
+  draft: InferredTypeDraft;
+  drafts: InferredTypeDraft[];
+  /** Client ids of the drafts that will be created. */
+  active: Set<string>;
+  existing: CustomType[];
+  typesById: TypesById;
+  errors: string[];
+  onChange: (patch: Partial<InferredTypeDraft>) => void;
+}) {
+  const skipped = !active.has(draft.clientId) && draft.reuseTypeId === null;
+  const name = draft.name.trim();
+  const nameTaken =
+    [...typesById.values()].some((t) => t.name === name) ||
+    drafts.some((o) => o.clientId !== draft.clientId && active.has(o.clientId) && o.name.trim() === name);
+  const nameInvalid = !TYPE_NAME_RE.test(name);
+
+  // Struct targets: other drafts of this import, then existing types.
+  const structChoices: Choice[] = useMemo(
+    () => [
+      ...drafts
+        .filter((o) => o.clientId !== draft.clientId)
+        .map((o) => ({
+          id: o.clientId,
+          label: o.reuseTypeId !== null ? `${typesById.get(o.reuseTypeId)?.name ?? "?"} (existing)` : `${o.name} (new)`,
+        })),
+      ...existing.map((t) => ({ id: t.id, label: t.name })),
+    ],
+    [drafts, draft.clientId, existing, typesById],
+  );
+
+  const updateField = (key: string, patch: Partial<DraftField>) =>
+    onChange({ fields: draft.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)) });
+  const addField = () =>
+    onChange({
+      fields: [
+        ...draft.fields,
+        { key: newClientId(), name: "", description: "", required: false, field_type: { kind: "string" } },
+      ],
+    });
+
+  const reusing = draft.reuseTypeId !== null;
+  return (
+    <section
+      className={`flex flex-col gap-2 rounded border bg-elevated/40 p-3 ${errors.length > 0 ? "border-accent-red" : "border-subtle"} ${skipped ? "opacity-50" : ""}`}
+    >
+      <header className="flex flex-wrap items-center gap-2">
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${draft.isRoot ? "bg-accent-blue/20 text-accent-blue" : "bg-hover text-muted"}`}
+        >
+          {draft.isRoot ? "Root" : "Inner"}
+        </span>
+        {!reusing && (
+          <input
+            className={inputCls(`min-w-0 flex-1 font-mono ${nameTaken || nameInvalid ? "border-accent-red" : ""}`)}
+            value={draft.name}
+            onChange={(e) => onChange({ name: e.target.value })}
+            aria-label="Type name"
+            disabled={skipped}
+          />
+        )}
+        {!draft.isRoot && (
+          <select
+            className={inputCls(reusing ? "min-w-0 flex-1" : "w-56")}
+            value={draft.reuseTypeId ?? ""}
+            onChange={(e) => onChange({ reuseTypeId: e.target.value || null })}
+            aria-label="Create new or reuse an existing type"
+            disabled={skipped}
+          >
+            <option value="">Create new</option>
+            {existing.map((t) => (
+              <option key={t.id} value={t.id}>
+                Reuse existing: {t.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </header>
+      {nameTaken && !reusing && !skipped && (
+        <p className="text-[11px] text-accent-red">A type named "{name}" already exists: rename it or reuse that type.</p>
+      )}
+      {skipped ? (
+        <p className="text-[12px] text-muted">Skipped (no type being created uses it).</p>
+      ) : reusing ? (
+        <p className="text-[12px] text-muted">Fields pointing here will use the existing type instead.</p>
+      ) : (
+        <>
+          <input
+            className={inputClass}
+            value={draft.description}
+            onChange={(e) => onChange({ description: e.target.value })}
+            placeholder="Description (optional)"
+            aria-label="Type description"
+          />
+          <div className="flex flex-col gap-1.5">
+            {draft.fields.map((f) => (
+              <FieldRow
+                key={f.key}
+                field={f}
+                structChoices={structChoices}
+                canRemove={draft.fields.length > 1}
+                onChange={(patch) => updateField(f.key, patch)}
+                onRemove={() => onChange({ fields: draft.fields.filter((x) => x.key !== f.key) })}
+              />
+            ))}
+          </div>
+          <Button icon={Plus} size="sm" variant="ghost" onClick={addField} className="self-start">
+            Add field
+          </Button>
+        </>
+      )}
+      {errors.length > 0 && (
+        <ul className="list-disc pl-4 text-[11px] text-accent-red">
+          {errors.map((e) => (
+            <li key={e}>{e}</li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function FieldRow({
+  field,
+  structChoices,
+  canRemove,
+  onChange,
+  onRemove,
+}: {
+  field: DraftField;
+  structChoices: Choice[];
+  canRemove: boolean;
+  onChange: (patch: Partial<DraftField>) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="grid grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)_auto_auto] items-center gap-2">
+        <input
+          className={inputCls("font-mono")}
+          value={field.name}
+          onChange={(e) => onChange({ name: e.target.value })}
+          placeholder="field_name"
+          aria-label="Field name"
+        />
+        <select
+          className={inputClass}
+          value={field.field_type.kind}
+          onChange={(e) => onChange({ field_type: blankKind(e.target.value as Kind), warning: undefined })}
+          aria-label={`Type of ${field.name}`}
+        >
+          {KINDS.map((k) => (
+            <option key={k.kind} value={k.kind}>
+              {k.label}
+            </option>
+          ))}
+        </select>
+        <KindDetail
+          kind={field.field_type}
+          structChoices={structChoices}
+          onChange={(field_type) => onChange({ field_type })}
+        />
+        <label className="flex items-center gap-1.5 text-[12px]">
+          <input
+            type="checkbox"
+            checked={field.required === true}
+            onChange={(e) => onChange({ required: e.target.checked })}
+            className="size-4 accent-[var(--accent-blue)]"
+          />
+          Required
+        </label>
+        <button
+          type="button"
+          onClick={onRemove}
+          disabled={!canRemove}
+          aria-label={`Remove ${field.name}`}
+          title="Remove field"
+          className="flex size-8 items-center justify-center rounded text-muted hover:bg-hover hover:text-accent-red disabled:opacity-30"
+        >
+          <Trash2 className="size-3.5" />
+        </button>
+      </div>
+      {field.warning && (
+        <p className="flex items-center gap-1 text-[11px] text-accent-amber">
+          <AlertTriangle className="size-3 shrink-0" aria-hidden />
+          {field.warning}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The kind's extra setting: enum values, array item kind, or struct target. */
+function KindDetail({
+  kind,
+  structChoices,
+  onChange,
+}: {
+  kind: TypeFieldKind;
+  structChoices: Choice[];
+  onChange: (kind: TypeFieldKind) => void;
+}) {
+  if (kind.kind === "enum") {
+    return <EnumValuesInput values={kind.values} onChange={(values) => onChange({ kind: "enum", values })} />;
+  }
+  if (kind.kind === "struct") {
+    return <StructSelect value={kind.type_id} choices={structChoices} onChange={(type_id) => onChange({ kind: "struct", type_id })} />;
+  }
+  if (kind.kind === "array") {
+    const items = kind.items;
+    return (
+      <div className="flex min-w-0 items-center gap-1">
+        <select
+          className={inputCls("w-24 shrink-0")}
+          value={items.kind}
+          onChange={(e) => onChange({ kind: "array", items: blankKind(e.target.value as Kind) })}
+          aria-label="Array item type"
+        >
+          {KINDS.map((k) => (
+            <option key={k.kind} value={k.kind}>
+              {k.label}[]
+            </option>
+          ))}
+        </select>
+        {items.kind === "struct" && (
+          <StructSelect
+            value={items.type_id}
+            choices={structChoices}
+            onChange={(type_id) => onChange({ kind: "array", items: { kind: "struct", type_id } })}
+          />
+        )}
+        {items.kind === "enum" && (
+          <EnumValuesInput values={items.values} onChange={(values) => onChange({ kind: "array", items: { kind: "enum", values } })} />
+        )}
+      </div>
+    );
+  }
+  return <span />;
+}
+
+function StructSelect({ value, choices, onChange }: { value: string; choices: Choice[]; onChange: (id: string) => void }) {
+  return (
+    <select className={inputCls("min-w-0 flex-1")} value={value} onChange={(e) => onChange(e.target.value)} aria-label="Nested type">
+      <option value="">Choose a type…</option>
+      {choices.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.label}
+        </option>
+      ))}
+    </select>
+  );
+}
