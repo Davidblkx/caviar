@@ -20,7 +20,7 @@ None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
 | 01 | [01-types-batch-create-api.md](./01-types-batch-create-api.md) | — | Backend `POST /api/v1/types/batch` atomic endpoint, OpenAPI regen & `useBatchCreateCustomTypes` hook | ☑ |
-| 02 | [02-json-type-inference-engine.md](./02-json-type-inference-engine.md) | 01 | Pure TypeScript JSON → Complex Type drafts inference & batch payload builder (`jsonInfer.ts`) | ☐ |
+| 02 | [02-json-type-inference-engine.md](./02-json-type-inference-engine.md) | 01 | Pure TypeScript JSON → Complex Type drafts inference & batch payload builder (`jsonInfer.ts`) | ☑ |
 | 03 | [03-json-import-drawer-and-types-page.md](./03-json-import-drawer-and-types-page.md) | 01, 02 | `JsonImportDrawer` (paste JSON → review/rename/reuse inner types → save) & Types page button | ☐ |
 | 04 | [04-inline-types-in-workflow-studio.md](./04-inline-types-in-workflow-studio.md) | 03 | Reusable `TypePicker` (`+ New`, `From JSON`, `Edit`) in NodeInspector & WorkflowSettingsModal + Studio `Types` drawer | ☐ |
 | 05 | [05-create-type-from-output-shortcuts.md](./05-create-type-from-output-shortcuts.md) | 03 | 1-click "Create type" button on node/job JSON outputs in `JobDetailPage` and Studio `DebugPanel` | ☐ |
@@ -30,6 +30,11 @@ None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
 - **Task 01 — server ids use `Uuid::now_v7()`, not `new_v4()`**: matches `CustomTypeService::create`, so batch-created types sort and look exactly like individually created ones.
 - **Task 01 — batch validation is a pure `validate_batch(batch, existing)` function** (next to `validate_custom_type`) rather than inline in the service, so names/references/cycles are unit-tested without a database; atomicity and ordering are covered by the HTTP integration test `batch_creates_nested_types_atomically` in `crates/caviar-server/tests/types_api_test.rs`. An existing-name collision returns the same `a type named `X` already exists` message as single create.
 - **Task 01 — `#[serde(flatten)]` kept**: utoipa renders `BatchCreateTypeItem` as `CustomTypeInput & { client_id }`, which is clean in `schema.d.ts`.
+- **Task 02 — `newClientId()` instead of bare `crypto.randomUUID()`**: `randomUUID` only exists in secure contexts, and a self-hosted Caviar may be opened over plain HTTP on a LAN; the helper falls back to a v4 UUID built from `crypto.getRandomValues`.
+- **Task 02 — extra exported `activeDraftIds(drafts)`**: the set of drafts reachable from the root through non-reused drafts. `buildBatchPayload`, `validateDrafts` and the drawer's "Skipped" state / create count all share it, so what the UI shows as skipped is exactly what the payload drops.
+- **Task 02 — `validateDrafts` also checks unknown struct targets and draft-to-draft cycles**, since Task 03 lets users repoint struct fields between drafts; the server would reject these with 422 anyway, but this reports them per card before submitting.
+- **Task 02 — all suggested names, including the root's, are de-duplicated** against existing types (`Order` → `Order2`), so re-importing the same output (Task 05) never starts with a name collision. `suggestRootName` does not append `Output` when the hint already ends in `Input`/`Output` (Task 05 passes `${workflow}_input`).
+- **Task 02 — `canInferTypeFromValue` was added here** (planned for Task 05) since it shares `isPlainObject` with the root-shape checks.
 
 ## Standard Verification Checklist (Every Task)
 
