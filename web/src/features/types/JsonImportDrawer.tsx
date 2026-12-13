@@ -7,8 +7,10 @@ import { Button, ErrorBanner, Field, Spinner, inputCls, inputClass, textareaClas
 import {
   activeDraftIds,
   buildBatchPayload,
+  canInferTypeFromValue,
   inferTypesFromJson,
   newClientId,
+  suggestRootName,
   validateDrafts,
   type DraftField,
   type InferredTypeDraft,
@@ -351,7 +353,7 @@ function FieldRow({
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <div className="grid grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)_auto_auto] items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_7rem_minmax(0,1.5fr)_auto_auto] items-center gap-2">
         <input
           className={inputCls("font-mono")}
           value={field.name}
@@ -464,5 +466,61 @@ function StructSelect({ value, choices, onChange }: { value: string; choices: Ch
         </option>
       ))}
     </select>
+  );
+}
+
+/**
+ * The part of a node output to infer a type from: for LLM envelopes such as
+ * `{ text, parsed, usage }`, the `parsed` object is what users want typed.
+ */
+export function typeSourceOf(value: unknown): { value: unknown; parsed: boolean } {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const parsed = (value as Record<string, unknown>).parsed;
+    if (canInferTypeFromValue(parsed)) return { value: parsed, parsed: true };
+  }
+  return { value, parsed: false };
+}
+
+/**
+ * "Create type" shortcut for a JSON value (node output, job input…): opens the importer
+ * pre-filled with it. Renders nothing unless the value is an object or array of objects.
+ * With `preferParsed`, an LLM output's `parsed` object is used instead of the envelope.
+ */
+export function CreateTypeFromJsonButton({
+  value,
+  suggestedName,
+  onCreated,
+  preferParsed = false,
+  size = "sm",
+}: {
+  value: unknown;
+  suggestedName?: string;
+  onCreated?: (created: CustomType[]) => void;
+  preferParsed?: boolean;
+  size?: "sm" | "md";
+}) {
+  const [open, setOpen] = useState(false);
+  const source = preferParsed ? typeSourceOf(value) : { value, parsed: false };
+  if (!canInferTypeFromValue(source.value)) return null;
+  return (
+    <>
+      <Button
+        size={size}
+        variant="ghost"
+        icon={Braces}
+        onClick={() => setOpen(true)}
+        title={source.parsed ? "Infer a Complex Type from this output's parsed object" : "Infer a Complex Type from this JSON"}
+      >
+        {source.parsed ? "Create type (parsed)" : "Create type"}
+      </Button>
+      {open && (
+        <JsonImportDrawer
+          initialJson={JSON.stringify(source.value, null, 2)}
+          initialRootName={suggestRootName(suggestedName)}
+          onCreated={onCreated}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
   );
 }

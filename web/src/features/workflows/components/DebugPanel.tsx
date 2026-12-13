@@ -32,6 +32,7 @@ import StatusBadge from "../../../components/StatusBadge.tsx";
 import { useToast } from "../../../components/Toast.tsx";
 import { formatBytes } from "../../../lib/format.ts";
 import { useDebounced } from "../../../lib/hooks.ts";
+import { CreateTypeFromJsonButton } from "../../types/JsonImportDrawer.tsx";
 import JsonTreeViewer from "./JsonTreeViewer.tsx";
 
 type Tab = "output" | "next" | "events" | "workspace";
@@ -412,6 +413,11 @@ export default function DebugPanel({
 
                       {activeInspectId && results[activeInspectId] && (
                         <div className="ml-auto flex items-center gap-2 text-[11px] text-muted">
+                          <CreateTypeFromJsonButton
+                            value={results[activeInspectId].value}
+                            suggestedName={activeInspectId}
+                            preferParsed
+                          />
                           <span>Click any field to copy template:</span>
                           <button
                             type="button"
@@ -437,6 +443,13 @@ export default function DebugPanel({
                           Output of failed attempt {failedOutputs[activeInspectId].attempt}
                           {failedOutputs[activeInspectId].error ? `: ${failedOutputs[activeInspectId].error}` : ""}
                         </p>
+                        <div className="self-end">
+                          <CreateTypeFromJsonButton
+                            value={failedOutputs[activeInspectId].output}
+                            suggestedName={activeInspectId}
+                            preferParsed
+                          />
+                        </div>
                         <FailedOutputText output={failedOutputs[activeInspectId].output} />
                         <JsonTreeViewer value={failedOutputs[activeInspectId].output} rootRef={activeInspectId} />
                       </div>

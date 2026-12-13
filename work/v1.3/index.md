@@ -23,7 +23,7 @@ None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
 | 02 | [02-json-type-inference-engine.md](./02-json-type-inference-engine.md) | 01 | Pure TypeScript JSON → Complex Type drafts inference & batch payload builder (`jsonInfer.ts`) | ☑ |
 | 03 | [03-json-import-drawer-and-types-page.md](./03-json-import-drawer-and-types-page.md) | 01, 02 | `JsonImportDrawer` (paste JSON → review/rename/reuse inner types → save) & Types page button | ☑ |
 | 04 | [04-inline-types-in-workflow-studio.md](./04-inline-types-in-workflow-studio.md) | 03 | Reusable `TypePicker` (`+ New`, `From JSON`, `Edit`) in NodeInspector & WorkflowSettingsModal + Studio `Types` drawer | ☑ |
-| 05 | [05-create-type-from-output-shortcuts.md](./05-create-type-from-output-shortcuts.md) | 03 | 1-click "Create type" button on node/job JSON outputs in `JobDetailPage` and Studio `DebugPanel` | ☐ |
+| 05 | [05-create-type-from-output-shortcuts.md](./05-create-type-from-output-shortcuts.md) | 03 | 1-click "Create type" button on node/job JSON outputs in `JobDetailPage` and Studio `DebugPanel` | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -40,6 +40,8 @@ None — v1.3 uses the existing `custom_types` table (`0006_custom_types.sql`).
 - **Task 03 — the review step allows adding fields, and struct fields can point at any other draft or existing type**; "Back to JSON" → "Analyze" keeps edits unless the JSON or root name changed. Skipped inner drafts are shown dimmed rather than hidden.
 - **Task 04 — `OutputTypeField` stays as a thin wrapper around `TypePicker`**: it still owns the label, helper text and the `{{template}}` value case (shown as the empty option's label, as before), so the Gemini `output_type_id` sync logic in `NodeInspector` is unchanged. Its wrapper changed from `<label>` to `<div>` because it now holds several controls.
 - **Task 04 — `WorkflowSettingsModal` updates `input_type_id` with a functional `setDraft`**, so a type created asynchronously from the picker cannot overwrite draft edits made in the meantime. No z-index change was needed: drawers now portal to `document.body` (Task 03) and paint above the modal.
+- **Task 05 — `CreateTypeFromJsonButton` takes `preferParsed`** (with an exported `typeSourceOf` helper): when a node output is an LLM envelope with a non-empty `parsed` object, the button reads **"Create type (parsed)"** and infers from `parsed`. It is on for every *node* output (Debug panel results and failed attempts, Job History node results and failed attempts), off for the job-level `$input` / output.
+- **Verification**: besides fmt/clippy/tests and typecheck/lint/build, the flows were exercised in headless Chromium against a throwaway server: Types page import (with reuse pruning a grandchild), Studio Types drawer pinning, `TypePicker` import inside Workflow Settings (auto-selected, unsaved name kept, Escape closes one layer at a time), and Job History "Create type". The Debug panel buttons share the same component but were not clicked through.
 
 ## Standard Verification Checklist (Every Task)
 

@@ -12,6 +12,7 @@ import { useNow } from "../../lib/useNow.ts";
 import TraceCanvas, { asDefinition } from "./TraceCanvas.tsx";
 import SubJobsPanel, { latestBatches } from "./SubJobsPanel.tsx";
 import WorkspaceFilesPanel from "./WorkspaceFilesPanel.tsx";
+import { CreateTypeFromJsonButton } from "../types/JsonImportDrawer.tsx";
 import { useJobActions } from "./jobActions.ts";
 
 /** One shape for live jobs and archived history entries. */
@@ -215,11 +216,17 @@ function JobDetail({ view }: { view: JobView }) {
             {tab === "io" && (
               <div className="flex flex-col gap-4">
                 <section>
-                  <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Input ($input)</h3>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Input ($input)</h3>
+                    <CreateTypeFromJsonButton value={view.input} suggestedName={`${view.workflowName}_input`} />
+                  </div>
                   <JsonView value={view.input} className="max-h-80" />
                 </section>
                 <section>
-                  <h3 className="mb-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Output</h3>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Output</h3>
+                    {!view.live && <CreateTypeFromJsonButton value={view.output} suggestedName={`${view.workflowName}_output`} />}
+                  </div>
                   {view.live ? <p className="text-xs text-muted">Available once the job completes.</p> : <JsonView value={view.output} className="max-h-80" />}
                 </section>
               </div>
@@ -299,6 +306,9 @@ function StepPanel({ view, selected, onSelect }: { view: JobView; selected: stri
                     <details className="mt-1.5" open={s === failed}>
                       <summary className="cursor-pointer text-[11px] text-muted select-none hover:text-bright">Failed output</summary>
                       <div className="mt-1 flex flex-col gap-1.5">
+                        <div className="self-end">
+                          <CreateTypeFromJsonButton value={s.output} suggestedName={s.node_id} preferParsed />
+                        </div>
                         <FailedOutputText output={s.output} />
                         <JsonView value={s.output} className="max-h-60" />
                       </div>
@@ -309,13 +319,20 @@ function StepPanel({ view, selected, onSelect }: { view: JobView; selected: stri
             </ul>
           )}
           <div>
-            <h4 className="mb-1 text-[11px] text-muted">
-              {failed ? (
-                <span className="text-accent-red">Output (failed attempt {failed.attempt})</span>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h4 className="text-[11px] text-muted">
+                {failed ? (
+                  <span className="text-accent-red">Output (failed attempt {failed.attempt})</span>
+                ) : (
+                  <>Output{result ? <> · branch <code className="font-mono">{result.branch}</code></> : null}</>
+                )}
+              </h4>
+              {result ? (
+                <CreateTypeFromJsonButton value={result.value} suggestedName={selected} preferParsed />
               ) : (
-                <>Output{result ? <> · branch <code className="font-mono">{result.branch}</code></> : null}</>
+                failed && <CreateTypeFromJsonButton value={failed.output} suggestedName={selected} preferParsed />
               )}
-            </h4>
+            </div>
             {result ? (
               <JsonView value={result.value} className="max-h-72" />
             ) : failed ? (
