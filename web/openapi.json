@@ -508,6 +508,58 @@
         }
       }
     },
+    "/api/v1/expressions/functions": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "expression_functions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExprFunctionDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expressions/validate": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Checks the syntax of an expression, template or JSON field without evaluating it.",
+        "operationId": "validate_expression",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateExpressionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateExpressionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/files": {
       "post": {
         "tags": [
@@ -5509,6 +5561,53 @@
           }
         }
       },
+      "ExpectedJsonKindDto": {
+        "type": "string",
+        "description": "Root shape a JSON source must have.",
+        "enum": [
+          "any",
+          "array",
+          "map"
+        ]
+      },
+      "ExprFunctionDto": {
+        "type": "object",
+        "description": "`GET /api/v1/expressions/functions` entry: a built-in expression function.",
+        "required": [
+          "name",
+          "category",
+          "signature",
+          "description",
+          "example"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "`string`, `collection`, `check` or `number`."
+          },
+          "description": {
+            "type": "string"
+          },
+          "example": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        }
+      },
+      "ExpressionModeDto": {
+        "type": "string",
+        "description": "How `POST /api/v1/expressions/validate` reads its source.",
+        "enum": [
+          "expression",
+          "template",
+          "json"
+        ]
+      },
       "FinanceSummaryDto": {
         "type": "object",
         "required": [
@@ -7389,6 +7488,59 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ValidateExpressionRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/expressions/validate`.",
+        "required": [
+          "source",
+          "mode"
+        ],
+        "properties": {
+          "expected_json_kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExpectedJsonKindDto",
+                "description": "Only used when `mode` is `json`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ExpressionModeDto"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "ValidateExpressionResponse": {
+        "type": "object",
+        "description": "Result of `POST /api/v1/expressions/validate`. Syntax errors are data, not HTTP errors.",
+        "required": [
+          "valid"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Where in `source` the error is, as a 0-based count of Unicode characters, when known.",
+            "minimum": 0
+          },
+          "valid": {
+            "type": "boolean"
           }
         }
       },

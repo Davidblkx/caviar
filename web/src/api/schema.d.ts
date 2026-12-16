@@ -193,6 +193,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/expressions/functions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["expression_functions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expressions/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks the syntax of an expression, template or JSON field without evaluating it. */
+        post: operations["validate_expression"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files": {
         parameters: {
             query?: never;
@@ -1548,6 +1581,25 @@ export interface components {
             name: string;
             payload_fields: components["schemas"]["NodeFieldDto"][];
         };
+        /**
+         * @description Root shape a JSON source must have.
+         * @enum {string}
+         */
+        ExpectedJsonKindDto: "any" | "array" | "map";
+        /** @description `GET /api/v1/expressions/functions` entry: a built-in expression function. */
+        ExprFunctionDto: {
+            /** @description `string`, `collection`, `check` or `number`. */
+            category: string;
+            description: string;
+            example: string;
+            name: string;
+            signature: string;
+        };
+        /**
+         * @description How `POST /api/v1/expressions/validate` reads its source.
+         * @enum {string}
+         */
+        ExpressionModeDto: "expression" | "template" | "json";
         FinanceSummaryDto: {
             /** @description Current period of every budget. */
             budgets: components["schemas"]["BudgetStatusDto"][];
@@ -2159,6 +2211,19 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        /** @description Body of `POST /api/v1/expressions/validate`. */
+        ValidateExpressionRequest: {
+            expected_json_kind?: components["schemas"]["ExpectedJsonKindDto"] | null;
+            mode: components["schemas"]["ExpressionModeDto"];
+            source: string;
+        };
+        /** @description Result of `POST /api/v1/expressions/validate`. Syntax errors are data, not HTTP errors. */
+        ValidateExpressionResponse: {
+            error?: string | null;
+            /** @description Where in `source` the error is, as a 0-based count of Unicode characters, when known. */
+            pos?: number | null;
+            valid: boolean;
+        };
         /**
          * @description One problem found by static workflow validation, anchored to a node and field when
          *     possible so the studio can highlight it.
@@ -2668,6 +2733,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    expression_functions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExprFunctionDto"][];
+                };
+            };
+        };
+    };
+    validate_expression: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateExpressionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidateExpressionResponse"];
                 };
             };
         };

@@ -113,3 +113,111 @@ async fn event_catalog_includes_builtin_and_custom_events() {
         ]
     );
 }
+
+#[tokio::test]
+async fn expression_functions_are_listed() {
+    let app = TestApp::new().await;
+    let reader = app.api_token("read_only").await;
+    let path = "/api/v1/expressions/functions";
+    let res = app.get(path, Some(reader)).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let body = res.json();
+    let functions = body.as_array().unwrap();
+    assert_eq!(functions.len(), 21);
+    for f in functions {
+        for key in ["name", "category", "signature", "description", "example"] {
+            assert!(!f[key].as_str().unwrap().is_empty(), "{f}: {key}");
+        }
+    }
+    assert!(functions.iter().any(|f| f["name"] == "to_cents"));
+    assert_eq!(app.get(path, None).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn expressions_are_validated() {
+    let app = TestApp::new().await;
+    let session = app.login().await;
+    // (mode, expected JSON kind, source, expected error and position)
+    let cases = [
+        (
+            "expression",
+            None,
+            r#"$amount > 100 && contains(lower($vendor), "edp")"#,
+            None,
+        ),
+        (
+            "expression",
+            None,
+            "  nope(1)",
+            Some(("unknown function `nope`", json!(2))),
+        ),
+        (
+            "expression",
+            None,
+            "$x ==",
+            Some(("unexpected end", json!(5))),
+        ),
+        (
+            "expression",
+            None,
+            "  ",
+            Some(("empty expression", json!(0))),
+        ),
+        ("template", None, "plain text", None),
+        ("template", None, "Total: {{ to_cents($amount) }}", None),
+        (
+            "template",
+            None,
+            "Unclosed {{$x",
+            Some(("unclosed", json!(null))),
+        ),
+        ("json", Some("map"), r#"{"a": "{{$x}}"}"#, None),
+        ("json", Some("array"), " ", None),
+        ("json", Some("any"), "3", None),
+        (
+            "json",
+            Some("map"),
+            "[1]",
+            Some(("Expected a JSON object", json!(0))),
+        ),
+        (
+            "json",
+            Some("array"),
+            "{}",
+            Some(("Expected a JSON array", json!(0))),
+        ),
+        (
+            "json",
+            None,
+            r#"{"a": "{{ nope(1) }}"}"#,
+            Some(("unknown function", json!(null))),
+        ),
+        ("json", None, "{bad}", Some(("key must be", json!(1)))),
+        // Positions count characters, not bytes, across lines.
+        (
+            "json",
+            None,
+            "{\"é\": 1,\n\"ç\": x}",
+            Some(("expected value", json!(14))),
+        ),
+    ];
+    for (mode, kind, source, expected) in cases {
+        let body = json!({ "source": source, "mode": mode, "expected_json_kind": kind });
+        let res = app
+            .send(
+                Method::POST,
+                "/api/v1/expressions/validate",
+                Some(session.clone()),
+                Some(body),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "{source:?}");
+        let body = res.json();
+        assert_eq!(body["valid"], expected.is_none(), "{source:?}: {body}");
+        if let Some((message, pos)) = expected {
+            let error = body["error"].as_str().unwrap();
+            assert!(error.contains(message), "{source:?}: {error}");
+            assert_eq!(body["pos"], pos, "{source:?}: {error}");
+        }
+    }
+}

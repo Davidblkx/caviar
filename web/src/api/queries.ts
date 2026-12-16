@@ -109,6 +109,14 @@ export function useNodeCatalog() {
   });
 }
 
+export function useExpressionFunctions() {
+  return useQuery({
+    queryKey: ["catalog", "expression-functions"],
+    queryFn: () => call(api.GET("/api/v1/expressions/functions")),
+    staleTime: Infinity,
+  });
+}
+
 export function useEventCatalog() {
   return useQuery({
     queryKey: ["catalog", "events"],

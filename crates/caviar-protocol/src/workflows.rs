@@ -163,6 +163,61 @@ pub struct EventCatalogEntryDto {
     pub payload_fields: Vec<NodeFieldDto>,
 }
 
+// ----------------------------------------------------------------- expressions
+
+/// `GET /api/v1/expressions/functions` entry: a built-in expression function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ExprFunctionDto {
+    pub name: String,
+    /// `string`, `collection`, `check` or `number`.
+    pub category: String,
+    pub signature: String,
+    pub description: String,
+    pub example: String,
+}
+
+/// How `POST /api/v1/expressions/validate` reads its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpressionModeDto {
+    /// Bare expression without `{{ }}`, e.g. `$amount > 100`.
+    Expression,
+    /// String that may contain `{{ ... }}` placeholders.
+    Template,
+    /// JSON document whose string values may contain `{{ ... }}` placeholders.
+    Json,
+}
+
+/// Root shape a JSON source must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpectedJsonKindDto {
+    Any,
+    Array,
+    Map,
+}
+
+/// Body of `POST /api/v1/expressions/validate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ValidateExpressionRequest {
+    pub source: String,
+    pub mode: ExpressionModeDto,
+    /// Only used when `mode` is `json`.
+    #[serde(default)]
+    pub expected_json_kind: Option<ExpectedJsonKindDto>,
+}
+
+/// Result of `POST /api/v1/expressions/validate`. Syntax errors are data, not HTTP errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ValidateExpressionResponse {
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Where in `source` the error is, as a 0-based count of Unicode characters, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<usize>,
+}
+
 // ----------------------------------------------------------------- definitions
 
 /// Editor position of a node.

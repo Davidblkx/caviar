@@ -1,17 +1,22 @@
-//! `GET /api/v1/nodes/catalog` and `GET /api/v1/events/catalog`.
+//! Catalogs for the Studio (`GET /api/v1/nodes/catalog`, `/events/catalog` and
+//! `/expressions/functions`) and `POST /api/v1/expressions/validate`.
 
 use axum::Json;
 use axum::extract::State;
 use caviar_core::events::EventCatalogEntry;
+use caviar_core::expr::{ExprError, Func, parse_expr};
+use caviar_core::interpolate::{InterpError, validate_template};
 use caviar_core::node::{
     NodeBranch, NodeCatalogEntry, NodeCategory, NodeField, NodeFieldType, RetryPolicy,
 };
 use caviar_core::workflow::WorkflowRecord;
 use caviar_protocol::workflows::{
-    EventCatalogEntryDto, NodeBranchDto, NodeCatalogEntryDto, NodeCategoryDto, NodeFieldDto,
-    NodeFieldTypeDto, RetryPolicyDto,
+    EventCatalogEntryDto, ExpectedJsonKindDto, ExprFunctionDto, ExpressionModeDto, NodeBranchDto,
+    NodeCatalogEntryDto, NodeCategoryDto, NodeFieldDto, NodeFieldTypeDto, RetryPolicyDto,
+    ValidateExpressionRequest, ValidateExpressionResponse,
 };
 use caviar_storage::workflows::WorkflowRepo;
+use rr_value::RRValue;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -23,6 +28,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(nodes_catalog))
         .routes(routes!(events_catalog))
+        .routes(routes!(expression_functions))
+        .routes(routes!(validate_expression))
 }
 
 pub fn field_dto(field: NodeField) -> NodeFieldDto {
@@ -120,4 +127,96 @@ async fn events_catalog(
             .map(|r| (&r.definition, r.subscribed_events.as_slice())),
     );
     Ok(Json(entries.into_iter().map(event_dto).collect()))
+}
+
+#[utoipa::path(get, path = "/expressions/functions", responses((status = 200, body = Vec<ExprFunctionDto>)), tag = "catalog")]
+async fn expression_functions(_auth: RequireRead) -> Json<Vec<ExprFunctionDto>> {
+    Json(
+        Func::catalog()
+            .iter()
+            .map(|meta| ExprFunctionDto {
+                name: meta.name.into(),
+                category: meta.category.into(),
+                signature: meta.signature.into(),
+                description: meta.description.into(),
+                example: meta.example.into(),
+            })
+            .collect(),
+    )
+}
+
+/// Checks the syntax of an expression, template or JSON field without evaluating it.
+#[utoipa::path(post, path = "/expressions/validate", request_body = ValidateExpressionRequest, responses((status = 200, body = ValidateExpressionResponse)), tag = "catalog")]
+async fn validate_expression(
+    _auth: RequireRead,
+    Json(req): Json<ValidateExpressionRequest>,
+) -> Json<ValidateExpressionResponse> {
+    let result = match req.mode {
+        ExpressionModeDto::Expression => check_expression(&req.source),
+        ExpressionModeDto::Template => check_templates(&RRValue::from(req.source.as_str())),
+        ExpressionModeDto::Json => check_json(&req.source, req.expected_json_kind),
+    };
+    Json(match result {
+        Ok(()) => ValidateExpressionResponse {
+            valid: true,
+            error: None,
+            pos: None,
+        },
+        Err((error, pos)) => ValidateExpressionResponse {
+            valid: false,
+            error: Some(error),
+            pos,
+        },
+    })
+}
+
+/// An error message and, when known, its character offset in the source.
+type SyntaxProblem = (String, Option<usize>);
+
+fn check_expression(source: &str) -> Result<(), SyntaxProblem> {
+    parse_expr(source).map(|_| ()).map_err(|e| match e {
+        ExprError::Syntax { pos, message } => (message, Some(pos)),
+        other => (other.to_string(), None),
+    })
+}
+
+fn check_templates(value: &RRValue) -> Result<(), SyntaxProblem> {
+    validate_template(value).map_err(|e| match e {
+        InterpError::Syntax { message, .. } => (message, None),
+        other => (other.to_string(), None),
+    })
+}
+
+fn check_json(source: &str, expected: Option<ExpectedJsonKindDto>) -> Result<(), SyntaxProblem> {
+    // An empty field is an unset one.
+    if source.trim().is_empty() {
+        return Ok(());
+    }
+    let value: serde_json::Value = serde_json::from_str(source)
+        .map_err(|e| (e.to_string(), Some(json_error_pos(source, &e))))?;
+    match expected {
+        Some(ExpectedJsonKindDto::Array) if !value.is_array() => {
+            return Err(("Expected a JSON array".into(), Some(0)));
+        }
+        Some(ExpectedJsonKindDto::Map) if !value.is_object() => {
+            return Err(("Expected a JSON object".into(), Some(0)));
+        }
+        _ => {}
+    }
+    let value: RRValue = serde_json::from_value(value).map_err(|e| (e.to_string(), None))?;
+    check_templates(&value)
+}
+
+/// Character offset of a `serde_json` error, which reports a 1-based line and byte column.
+fn json_error_pos(source: &str, error: &serde_json::Error) -> usize {
+    let line_start: usize = source
+        .split_inclusive('\n')
+        .take(error.line().saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let offset = line_start + error.column().saturating_sub(1);
+    source
+        .char_indices()
+        .take_while(|(i, _)| *i < offset)
+        .count()
 }

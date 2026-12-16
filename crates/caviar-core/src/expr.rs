@@ -36,6 +36,11 @@ const REGEX_SIZE_LIMIT: usize = 1 << 20;
 /// Deepest nesting of `map` / `filter` / `find` expressions.
 const MAX_ITEM_DEPTH: usize = 8;
 
+/// Largest expression accepted by the parser, in tokens and in nesting. The parser and the
+/// syntax tree are recursive, so without a bound a huge input would overflow the stack.
+const MAX_TOKENS: usize = 10_000;
+const MAX_PARSE_DEPTH: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ExprError {
     #[error("syntax error at {pos}: {message}")]
@@ -144,32 +149,200 @@ pub enum Func {
     Sum,
 }
 
+/// Documentation of one built-in function, shown by the expression editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExprFunctionMeta {
+    pub func: Func,
+    pub name: &'static str,
+    /// `string`, `collection`, `check` or `number`.
+    pub category: &'static str,
+    /// E.g. `contains(haystack, needle)`.
+    pub signature: &'static str,
+    pub description: &'static str,
+    pub example: &'static str,
+}
+
+/// Every built-in function. The parser resolves names through this table, so a function
+/// cannot be called without being documented here.
+const CATALOG: &[ExprFunctionMeta] = &[
+    ExprFunctionMeta {
+        func: Func::Exists,
+        name: "exists",
+        category: "check",
+        signature: "exists(value)",
+        description: "Returns `true` if the value exists and is not `null`.",
+        example: "exists($tracking_id)",
+    },
+    ExprFunctionMeta {
+        func: Func::IsEmpty,
+        name: "is_empty",
+        category: "check",
+        signature: "is_empty(value)",
+        description: "Returns `true` for `null`, `\"\"`, `[]` or `{}`.",
+        example: "is_empty($input.file_ids)",
+    },
+    ExprFunctionMeta {
+        func: Func::Contains,
+        name: "contains",
+        category: "string",
+        signature: "contains(haystack, needle)",
+        description: "Checks whether a string contains a substring, an array contains an element, or a map contains a key.",
+        example: "contains(lower($vendor), \"edp\")",
+    },
+    ExprFunctionMeta {
+        func: Func::StartsWith,
+        name: "starts_with",
+        category: "string",
+        signature: "starts_with(text, prefix)",
+        description: "Returns `true` if `text` starts with `prefix`.",
+        example: "starts_with($subject, \"Invoice\")",
+    },
+    ExprFunctionMeta {
+        func: Func::EndsWith,
+        name: "ends_with",
+        category: "string",
+        signature: "ends_with(text, suffix)",
+        description: "Returns `true` if `text` ends with `suffix`.",
+        example: "ends_with($filename, \".pdf\")",
+    },
+    ExprFunctionMeta {
+        func: Func::Lower,
+        name: "lower",
+        category: "string",
+        signature: "lower(text)",
+        description: "Converts a string to lowercase.",
+        example: "lower($vendor)",
+    },
+    ExprFunctionMeta {
+        func: Func::Upper,
+        name: "upper",
+        category: "string",
+        signature: "upper(text)",
+        description: "Converts a string to uppercase.",
+        example: "upper($currency)",
+    },
+    ExprFunctionMeta {
+        func: Func::Trim,
+        name: "trim",
+        category: "string",
+        signature: "trim(text)",
+        description: "Strips leading and trailing whitespace.",
+        example: "trim($name)",
+    },
+    ExprFunctionMeta {
+        func: Func::RegexExtract,
+        name: "regex_extract",
+        category: "string",
+        signature: "regex_extract(text, pattern, group?)",
+        description: "Extracts a regex match: the first capture group by default (the whole match if there is none), or the group with the given index. Returns `null` if nothing matches.",
+        example: "regex_extract($subject, \"Order #([0-9]+)\")",
+    },
+    ExprFunctionMeta {
+        func: Func::ToCents,
+        name: "to_cents",
+        category: "number",
+        signature: "to_cents(value)",
+        description: "Parses a number or formatted currency string (e.g. `\"12,50 €\"`) into integer cents.",
+        example: "to_cents($total)",
+    },
+    ExprFunctionMeta {
+        func: Func::Sum,
+        name: "sum",
+        category: "number",
+        signature: "sum(array)",
+        description: "Adds an array of numbers. The result is an integer if every element is one, else a float.",
+        example: "sum(pluck($lines, \"amount\"))",
+    },
+    ExprFunctionMeta {
+        func: Func::Len,
+        name: "len",
+        category: "collection",
+        signature: "len(value)",
+        description: "Returns the number of characters in a string, or of elements in an array or map.",
+        example: "len($items) > 0",
+    },
+    ExprFunctionMeta {
+        func: Func::First,
+        name: "first",
+        category: "collection",
+        signature: "first(array)",
+        description: "Returns the first element of an array, or `null` if it is empty.",
+        example: "first($input.file_ids)",
+    },
+    ExprFunctionMeta {
+        func: Func::Last,
+        name: "last",
+        category: "collection",
+        signature: "last(array)",
+        description: "Returns the last element of an array, or `null` if it is empty.",
+        example: "last($messages)",
+    },
+    ExprFunctionMeta {
+        func: Func::Pluck,
+        name: "pluck",
+        category: "collection",
+        signature: "pluck(array, path)",
+        description: "Takes the field at a dot path from each element of an array. Missing paths become `null`.",
+        example: "pluck($items, \"vendor.name\")",
+    },
+    ExprFunctionMeta {
+        func: Func::Map,
+        name: "map",
+        category: "collection",
+        signature: "map(array, expr)",
+        description: "Evaluates `expr` for each element (`$item`, `$index`) and returns the results as an array.",
+        example: "map($lines, \"$item.cents\")",
+    },
+    ExprFunctionMeta {
+        func: Func::Filter,
+        name: "filter",
+        category: "collection",
+        signature: "filter(array, expr)",
+        description: "Keeps the elements for which `expr` (`$item`, `$index`) is truthy.",
+        example: "filter($items, \"$item.amount > 100\")",
+    },
+    ExprFunctionMeta {
+        func: Func::Find,
+        name: "find",
+        category: "collection",
+        signature: "find(array, expr)",
+        description: "Returns the first element for which `expr` (`$item`, `$index`) is truthy, or `null`.",
+        example: "find($items, \"$item.id == $input.id\")",
+    },
+    ExprFunctionMeta {
+        func: Func::Join,
+        name: "join",
+        category: "collection",
+        signature: "join(array, separator)",
+        description: "Joins the non-null elements into a string with `separator` between them.",
+        example: "join($tags, \", \")",
+    },
+    ExprFunctionMeta {
+        func: Func::Flatten,
+        name: "flatten",
+        category: "collection",
+        signature: "flatten(array)",
+        description: "Flattens one level of nested arrays.",
+        example: "flatten(pluck($orders, \"items\"))",
+    },
+    ExprFunctionMeta {
+        func: Func::Unique,
+        name: "unique",
+        category: "collection",
+        signature: "unique(array)",
+        description: "Removes duplicate elements and keeps the original order.",
+        example: "unique(pluck($items, \"vendor\"))",
+    },
+];
+
 impl Func {
+    /// Documentation of every built-in function.
+    pub fn catalog() -> &'static [ExprFunctionMeta] {
+        CATALOG
+    }
+
     fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "contains" => Self::Contains,
-            "starts_with" => Self::StartsWith,
-            "ends_with" => Self::EndsWith,
-            "is_empty" => Self::IsEmpty,
-            "exists" => Self::Exists,
-            "len" => Self::Len,
-            "lower" => Self::Lower,
-            "upper" => Self::Upper,
-            "trim" => Self::Trim,
-            "to_cents" => Self::ToCents,
-            "regex_extract" => Self::RegexExtract,
-            "first" => Self::First,
-            "last" => Self::Last,
-            "pluck" => Self::Pluck,
-            "filter" => Self::Filter,
-            "map" => Self::Map,
-            "find" => Self::Find,
-            "join" => Self::Join,
-            "flatten" => Self::Flatten,
-            "unique" => Self::Unique,
-            "sum" => Self::Sum,
-            _ => return None,
-        })
+        CATALOG.iter().find(|m| m.name == name).map(|m| m.func)
     }
 
     fn arity(self) -> (usize, usize) {
@@ -446,6 +619,7 @@ struct Parser {
     toks: Vec<(usize, Tok)>,
     i: usize,
     end: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -514,7 +688,18 @@ impl Parser {
         Ok(left)
     }
 
+    /// Every nested expression passes through here, so this is where depth is counted.
     fn unary(&mut self) -> Result<Expr, ExprError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(syntax(self.pos(), "expression is nested too deeply"));
+        }
+        self.depth += 1;
+        let expr = self.unary_inner();
+        self.depth -= 1;
+        expr
+    }
+
+    fn unary_inner(&mut self) -> Result<Expr, ExprError> {
         if self.eat(&Tok::Not) {
             return Ok(Expr::Not(Box::new(self.unary()?)));
         }
@@ -632,10 +817,14 @@ pub fn parse_expr(src: &str) -> Result<Expr, ExprError> {
     if toks.is_empty() {
         return Err(syntax(0, "empty expression"));
     }
+    if let Some((pos, _)) = toks.get(MAX_TOKENS) {
+        return Err(syntax(*pos, "expression is too long"));
+    }
     let mut parser = Parser {
         toks,
         i: 0,
         end: src.chars().count(),
+        depth: 0,
     };
     let expr = parser.or()?;
     if parser.i < parser.toks.len() {
@@ -1438,6 +1627,39 @@ mod tests {
         }
         assert!(matches!(f.eval("$name && true"), Err(ExprError::Type(_))));
         assert!(eval_bool(&parse_expr("$a").unwrap(), &f.scope()).is_err());
+    }
+
+    #[test]
+    fn oversized_expressions_are_syntax_errors() {
+        assert!(parse_expr(&format!("{}1{}", "(".repeat(50), ")".repeat(50))).is_ok());
+        for huge in [
+            format!("{}1{}", "(".repeat(5_000), ")".repeat(5_000)),
+            format!("{}true", "!".repeat(5_000)),
+            "[".repeat(100_000),
+            format!("1{}", "||1".repeat(100_000)),
+        ] {
+            assert!(matches!(parse_expr(&huge), Err(ExprError::Syntax { .. })));
+        }
+    }
+
+    #[test]
+    fn catalog_documents_every_function() {
+        let catalog = Func::catalog();
+        assert_eq!(catalog.len(), 21);
+        let names: std::collections::HashSet<_> = catalog.iter().map(|m| m.name).collect();
+        assert_eq!(names.len(), catalog.len(), "duplicate names");
+        for meta in catalog {
+            assert_eq!(Func::parse(meta.name), Some(meta.func));
+            assert!(
+                ["string", "collection", "check", "number"].contains(&meta.category),
+                "{}",
+                meta.name
+            );
+            assert!(meta.signature.starts_with(&format!("{}(", meta.name)));
+            assert!(!meta.description.is_empty());
+            assert!(meta.example.contains(&format!("{}(", meta.name)));
+            parse_expr(meta.example).unwrap_or_else(|e| panic!("{}: {e}", meta.example));
+        }
     }
 
     #[test]

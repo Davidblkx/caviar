@@ -29,6 +29,12 @@ export type NodeCatalogEntry = S["NodeCatalogEntryDto"];
 export type NodeBranch = S["NodeBranchDto"];
 export type NodeField = S["NodeFieldDto"];
 export type NodeFieldType = S["NodeFieldTypeDto"];
+
+export type ExprFunction = S["ExprFunctionDto"];
+export type ExpressionMode = S["ExpressionModeDto"];
+export type ExpectedJsonKind = S["ExpectedJsonKindDto"];
+export type ValidateExpressionRequest = S["ValidateExpressionRequest"];
+export type ValidateExpressionResponse = S["ValidateExpressionResponse"];
 export type NodeCategory = S["NodeCategoryDto"];
 export type EventCatalogEntry = S["EventCatalogEntryDto"];
 
