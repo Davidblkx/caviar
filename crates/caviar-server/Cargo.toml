@@ -17,6 +17,7 @@ caviar-protocol.workspace = true
 caviar-storage.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 rr-value.workspace = true
 rustls.workspace = true

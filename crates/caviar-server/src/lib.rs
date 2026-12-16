@@ -11,6 +11,7 @@ pub mod jobs_api;
 pub mod openapi;
 pub mod packages_api;
 pub mod proton_api;
+pub mod run_export;
 pub mod sse_api;
 pub mod types_api;
 pub mod uploads;

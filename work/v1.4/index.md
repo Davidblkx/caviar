@@ -50,7 +50,7 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 | 03 | [03-missing-values-null-default.md](./03-missing-values-null-default.md) | — | Backend missing references → `null`, null-safe `switch` cases, runtime required-field check | ☑ |
 | 04 | [04-expressions-catalog-and-validate-api.md](./04-expressions-catalog-and-validate-api.md) | — | Backend `GET /api/v1/expressions/functions` & `POST /api/v1/expressions/validate` + OpenAPI & hook | ☑ |
 | 05 | [05-modal-expression-json-editor.md](./05-modal-expression-json-editor.md) | 04 | Frontend CodeMirror 6 `ExpressionEditorModal` (expression/template/JSON) + Studio Expand buttons | ☑ |
-| 06 | [06-download-run-export.md](./06-download-run-export.md) | — | Backend `GET /api/v1/jobs/{id}/export` with secret redaction + Export buttons in `JobDetailPage` & `DebugPanel` | ☐ |
+| 06 | [06-download-run-export.md](./06-download-run-export.md) | — | Backend `GET /api/v1/jobs/{id}/export` with secret redaction + Export buttons in `JobDetailPage` & `DebugPanel` | ☑ |
 | 07 | [07-github-report-backend.md](./07-github-report-backend.md) | 06 | Backend GitHub config schema, `/api/v1/integrations/github/status` & `/issues` (orphan branch images + text/run attachments) | ☐ |
 | 08 | [08-github-report-modal-ui.md](./08-github-report-modal-ui.md) | 07 | Frontend sidebar "Report" button & `ReportIssueModal` (context, file/paste/screen-capture attachments, run JSON attach) | ☐ |
 
@@ -67,6 +67,9 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 - **05**: Inside a JSON string, variables follow the template rule too (bare inside `{{ }}`), and quotes in references such as `node."odd key"` are escaped. Wrapping a selected `{{$x}}` in a function drops the inner braces.
 - **05**: Ctrl+S in the editor saves the field like Ctrl+Enter does. Otherwise the Studio would have saved the workflow without the edit.
 - **05**: Opening a switch case written as `{{ expr }}` shows the bare expression, as the engine ignores those braces.
+- **06**: `RunExportMetaDto.status` is a string, not `JobStatus`, because archived runs can be `completed` or `cancelled`. `output` is only present for archived runs.
+- **06**: The code lives in the new `run_export.rs` instead of the already long `jobs_api.rs`.
+- **06**: Redaction goes further than the spec, since these files end up in GitHub issues. It also covers `last_error`, JSON inside strings (the raw `text` of HTTP responses), secrets in URL queries, `user:password@` URLs and Telegram bot tokens. Node ids that look like secrets (`get_token`) are kept. It is still pattern-based, so a secret in an ordinary field is not caught.
 
 ## Standard Verification Checklist (Every Task)
 

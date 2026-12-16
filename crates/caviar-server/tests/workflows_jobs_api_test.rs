@@ -872,6 +872,106 @@ async fn events_and_dedup_routes() {
 
 // 5
 #[tokio::test]
+async fn runs_export_without_secrets() {
+    let (app, auth) = app().await;
+    let nodes = |expr: &str| {
+        let input = json!({ "eval_expressions": true, "fields": { "cents": expr, "api_key": "$input.api_key" } });
+        let mut shape = node("get_token", input, json!({ "ok": "end" }));
+        shape["node_key"] = json!("transform");
+        vec![shape, node("end", json!({}), json!({}))]
+    };
+    let export = async |id: &str| {
+        let res = app
+            .get(&format!("/api/v1/jobs/{id}/export"), Some(auth.clone()))
+            .await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert_eq!(
+            res.header(header::CONTENT_TYPE),
+            Some("application/json; charset=utf-8")
+        );
+        let filename = format!(
+            "attachment; filename=\"caviar-run-fatura-n-1-{}.json\"",
+            &id[id.len() - 8..]
+        );
+        assert_eq!(
+            res.header(header::CONTENT_DISPOSITION),
+            Some(filename.as_str())
+        );
+        res.json()
+    };
+    let input = json!({ "input": { "amount": "1.50", "api_key": "s3cret", "note": "hi" } });
+
+    for (expr, live) in [
+        ("to_cents($input.amount)", false),
+        ("to_cents($input.note)", true),
+    ] {
+        let wf = create_active(&app, &auth, "Fatura nº 1!", nodes(expr)).await;
+        let job = call(
+            &app,
+            &auth,
+            Method::POST,
+            &format!("/api/v1/workflows/{wf}/run"),
+            Some(input.clone()),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let id = job["id"].as_str().unwrap();
+        idle(&app).await;
+
+        let body = export(id).await;
+        assert_eq!(body["export_version"], 1);
+        assert_eq!(body["caviar_version"], caviar_server::CRATE_VERSION);
+        assert_eq!(body["job"]["id"], id);
+        assert_eq!(body["job"]["live"], live);
+        assert_eq!(body["job"]["is_debug"], false);
+        assert_eq!(
+            body["job"]["status"],
+            if live { "failed" } else { "completed" }
+        );
+        assert_eq!(body["job"]["finished_at"].is_null(), live);
+        assert_eq!(
+            body["input"],
+            json!({ "amount": "1.50", "api_key": "[REDACTED]", "note": "hi" })
+        );
+        // The node's id looks like a secret, but its definition stays readable.
+        let step = &body["workflow_snapshot"]["nodes"]["get_token"];
+        assert_eq!(step["node_key"], "transform");
+        assert_eq!(step["input"]["fields"]["cents"], expr);
+        assert_eq!(step["input"]["fields"]["api_key"], "[REDACTED]");
+        assert_eq!(body["trace"][0]["node_id"], "get_token");
+        assert!(body["redacted_keys_count"].as_u64().unwrap() >= 2);
+        if live {
+            assert!(body.get("output").is_none());
+            assert!(
+                body["job"]["last_error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cents")
+            );
+        } else {
+            assert_eq!(body["results"]["get_token"]["branch"], "ok");
+            assert_eq!(body["output"]["cents"], 150);
+        }
+        assert!(!body.to_string().contains("s3cret"));
+    }
+
+    let unknown = "/api/v1/jobs/00000000-0000-7000-8000-000000000000/export";
+    call(
+        &app,
+        &auth,
+        Method::GET,
+        unknown,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(
+        app.get(unknown, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn openapi_document_covers_the_api() {
     let (app, auth) = app().await;
     let res = app.get("/api/v1/openapi.json", None).await;
@@ -893,6 +993,7 @@ async fn openapi_document_covers_the_api() {
         "/api/v1/workflows/{id}/run",
         "/api/v1/events/emit",
         "/api/v1/jobs",
+        "/api/v1/jobs/{id}/export",
         "/api/v1/jobs/{id}/resume",
         "/api/v1/jobs/{id}/workspace/{path}",
         "/api/v1/history/{id}",

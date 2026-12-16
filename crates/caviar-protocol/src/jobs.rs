@@ -236,6 +236,53 @@ pub struct HistoryDetailDto {
     pub results: serde_json::Value,
 }
 
+/// The job part of a run export, in one shape for live and archived jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RunExportMetaDto {
+    pub id: Uuid,
+    /// Still in the queue rather than archived.
+    pub live: bool,
+    /// A Studio debug session.
+    pub is_debug: bool,
+    pub workflow_id: Uuid,
+    pub workflow_name: String,
+    /// A `JobStatus` while live, else a `HistoryStatus`.
+    pub status: String,
+    pub trigger_kind: TriggerKind,
+    pub trigger_source: String,
+    pub correlation_id: Uuid,
+    pub current_node_id: Option<String>,
+    pub attempt: Option<u32>,
+    pub last_error: Option<String>,
+    pub parent_job_id: Option<Uuid>,
+    pub parent_node_id: Option<String>,
+    pub item_index: Option<i64>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `GET /jobs/{id}/export`: a self-contained run without its secrets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RunExportDto {
+    /// Version of this format (currently `1`).
+    pub export_version: u32,
+    pub exported_at: DateTime<Utc>,
+    pub caviar_version: String,
+    /// How many secret-looking values were replaced with `[REDACTED]`.
+    pub redacted_keys_count: usize,
+    pub job: RunExportMetaDto,
+    pub workflow_snapshot: serde_json::Value,
+    pub input: serde_json::Value,
+    /// Only for archived jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<serde_json::Value>,
+    pub trace: serde_json::Value,
+    pub results: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ChildJobDto>,
+}
+
 #[derive(
     Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
 )]

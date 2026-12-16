@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Archive, ArrowLeft, Ban, Bell, RefreshCw, RotateCcw } from "lucide-react";
+import { Archive, ArrowLeft, Ban, Bell, Download, RefreshCw, RotateCcw } from "lucide-react";
 import { ApiError } from "../../api/client.ts";
 import { useHistoryEntry, useJob, useJobChildren, useNodeCatalog } from "../../api/queries.ts";
 import { asResults, asTrace, type NodeResults, type TraceEntry, type WorkflowDefinition } from "../../api/types.ts";
@@ -14,6 +14,7 @@ import SubJobsPanel, { latestBatches } from "./SubJobsPanel.tsx";
 import WorkspaceFilesPanel from "./WorkspaceFilesPanel.tsx";
 import { CreateTypeFromJsonButton } from "../types/JsonImportDrawer.tsx";
 import { useJobActions } from "./jobActions.ts";
+import { useRunExport } from "./runExport.ts";
 
 /** One shape for live jobs and archived history entries. */
 interface JobView {
@@ -117,6 +118,7 @@ function JobDetail({ view }: { view: JobView }) {
   const catalog = useNodeCatalog();
   const now = useNow(5_000);
   const { busy, retry, cancel, dismiss } = useJobActions();
+  const { exporting, exportRun } = useRunExport();
   const lastNode = view.trace.at(-1)?.node_id ?? view.currentNodeId;
   const [selected, setSelected] = useState<string | null>(lastNode);
   const waiting = view.status === "waiting_children";
@@ -180,6 +182,16 @@ function JobDetail({ view }: { view: JobView }) {
           {view.live && ["ready", "waiting_retry", "waiting_time", "waiting_user", "waiting_children"].includes(view.status) && (
             <Button size="sm" variant="ghost" icon={Ban} busy={busy === `cancel:${view.id}`} onClick={() => void cancel(view.id)}>Cancel</Button>
           )}
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={Download}
+            busy={exporting}
+            title="Download this run as JSON, with secrets removed"
+            onClick={() => void exportRun(view.id)}
+          >
+            Export JSON
+          </Button>
         </div>
       </header>
       {view.lastError && (

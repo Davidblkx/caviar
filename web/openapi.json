@@ -2881,6 +2881,46 @@
         }
       }
     },
+    "/api/v1/jobs/{id}/export": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Downloads a live, debug or archived run as JSON, without secret-looking values.",
+        "operationId": "export_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunExportDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{id}/resume": {
       "post": {
         "tags": [
@@ -6929,6 +6969,164 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "RunExportDto": {
+        "type": "object",
+        "description": "`GET /jobs/{id}/export`: a self-contained run without its secrets.",
+        "required": [
+          "export_version",
+          "exported_at",
+          "caviar_version",
+          "redacted_keys_count",
+          "job",
+          "workflow_snapshot",
+          "input",
+          "trace",
+          "results"
+        ],
+        "properties": {
+          "caviar_version": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChildJobDto"
+            }
+          },
+          "export_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of this format (currently `1`).",
+            "minimum": 0
+          },
+          "exported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "input": {},
+          "job": {
+            "$ref": "#/components/schemas/RunExportMetaDto"
+          },
+          "output": {
+            "description": "Only for archived jobs."
+          },
+          "redacted_keys_count": {
+            "type": "integer",
+            "description": "How many secret-looking values were replaced with `[REDACTED]`.",
+            "minimum": 0
+          },
+          "results": {},
+          "trace": {},
+          "workflow_snapshot": {}
+        }
+      },
+      "RunExportMetaDto": {
+        "type": "object",
+        "description": "The job part of a run export, in one shape for live and archived jobs.",
+        "required": [
+          "id",
+          "live",
+          "is_debug",
+          "workflow_id",
+          "workflow_name",
+          "status",
+          "trigger_kind",
+          "trigger_source",
+          "correlation_id",
+          "started_at",
+          "updated_at"
+        ],
+        "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "correlation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "current_node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_debug": {
+            "type": "boolean",
+            "description": "A Studio debug session."
+          },
+          "item_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Still in the queue rather than archived."
+          },
+          "parent_job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "parent_node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "A `JobStatus` while live, else a `HistoryStatus`."
+          },
+          "trigger_kind": {
+            "$ref": "#/components/schemas/TriggerKind"
+          },
+          "trigger_source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workflow_name": {
+            "type": "string"
           }
         }
       },

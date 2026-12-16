@@ -32,6 +32,7 @@ import StatusBadge from "../../../components/StatusBadge.tsx";
 import { useToast } from "../../../components/Toast.tsx";
 import { formatBytes } from "../../../lib/format.ts";
 import { useDebounced } from "../../../lib/hooks.ts";
+import { useRunExport } from "../../jobs/runExport.ts";
 import { CreateTypeFromJsonButton } from "../../types/JsonImportDrawer.tsx";
 import JsonTreeViewer from "./JsonTreeViewer.tsx";
 
@@ -54,6 +55,7 @@ export default function DebugPanel({
   onStopped: () => void;
 }) {
   const toast = useToast();
+  const { exporting, exportRun } = useRunExport();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
   const [tab, setTab] = useState<Tab>("output");
@@ -285,6 +287,16 @@ export default function DebugPanel({
             onClick={() => void advance("rerun_current")}
           >
             Re-run
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={Download}
+            busy={exporting}
+            title="Download this run as JSON, with secrets removed"
+            onClick={() => void exportRun(debugJob.id)}
+          >
+            Export JSON
           </Button>
           <Button
             size="sm"

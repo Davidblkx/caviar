@@ -9,7 +9,7 @@ use caviar_core::workspace::WorkspaceError;
 use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::jobs::*;
 use caviar_storage::dedup::DedupRepo;
-use caviar_storage::jobs::{HistoryFilter, HistoryRecord, JobFilter, JobRecord};
+use caviar_storage::jobs::{ChildSummary, HistoryFilter, HistoryRecord, JobFilter, JobRecord};
 use rr_value::RRValue;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -28,6 +28,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_jobs))
         .routes(routes!(get_job))
         .routes(routes!(list_children))
+        .routes(routes!(crate::run_export::export_run))
         .routes(routes!(list_workspace))
         .routes(routes!(download_workspace_file))
         .routes(routes!(resume_job))
@@ -42,7 +43,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
 }
 
-fn json_or_null(raw: &str) -> serde_json::Value {
+pub(crate) fn json_or_null(raw: &str) -> serde_json::Value {
     serde_json::from_str(raw).unwrap_or(serde_json::Value::Null)
 }
 
@@ -89,6 +90,22 @@ fn history_entry(record: &HistoryRecord) -> HistoryEntryDto {
         item_index: record.parent.as_ref().map(|p| p.item_index),
         started_at: record.started_at,
         finished_at: record.finished_at,
+    }
+}
+
+pub(crate) fn child_dto(c: ChildSummary) -> ChildJobDto {
+    ChildJobDto {
+        id: c.id,
+        workflow_id: c.workflow_id,
+        workflow_name: c.workflow_name,
+        parent_node_id: c.link.parent_node_id,
+        item_index: c.link.item_index,
+        batch_id: c.link.batch_id,
+        status: c.status,
+        live: c.live,
+        last_error: c.last_error,
+        started_at: c.started_at,
+        finished_at: c.finished_at,
     }
 }
 
@@ -156,24 +173,7 @@ async fn list_children(
         return Err(ApiError::not_found("job"));
     }
     let children = repo.list_children(id).await?;
-    Ok(Json(
-        children
-            .into_iter()
-            .map(|c| ChildJobDto {
-                id: c.id,
-                workflow_id: c.workflow_id,
-                workflow_name: c.workflow_name,
-                parent_node_id: c.link.parent_node_id,
-                item_index: c.link.item_index,
-                batch_id: c.link.batch_id,
-                status: c.status,
-                live: c.live,
-                last_error: c.last_error,
-                started_at: c.started_at,
-                finished_at: c.finished_at,
-            })
-            .collect(),
-    ))
+    Ok(Json(children.into_iter().map(child_dto).collect()))
 }
 
 /// Files in a queued job's workspace.

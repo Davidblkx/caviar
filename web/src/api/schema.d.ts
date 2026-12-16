@@ -787,6 +787,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads a live, debug or archived run as JSON, without secret-looking values. */
+        get: operations["export_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/resume": {
         parameters: {
             query?: never;
@@ -2041,6 +2058,60 @@ export interface components {
             max_attempts: number;
             /** Format: int64 */
             max_delay_secs: number;
+        };
+        /** @description `GET /jobs/{id}/export`: a self-contained run without its secrets. */
+        RunExportDto: {
+            caviar_version: string;
+            children?: components["schemas"]["ChildJobDto"][];
+            /**
+             * Format: int32
+             * @description Version of this format (currently `1`).
+             */
+            export_version: number;
+            /** Format: date-time */
+            exported_at: string;
+            input: unknown;
+            job: components["schemas"]["RunExportMetaDto"];
+            /** @description Only for archived jobs. */
+            output?: unknown;
+            /** @description How many secret-looking values were replaced with `[REDACTED]`. */
+            redacted_keys_count: number;
+            results: unknown;
+            trace: unknown;
+            workflow_snapshot: unknown;
+        };
+        /** @description The job part of a run export, in one shape for live and archived jobs. */
+        RunExportMetaDto: {
+            /** Format: int32 */
+            attempt?: number | null;
+            /** Format: uuid */
+            correlation_id: string;
+            current_node_id?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description A Studio debug session. */
+            is_debug: boolean;
+            /** Format: int64 */
+            item_index?: number | null;
+            last_error?: string | null;
+            /** @description Still in the queue rather than archived. */
+            live: boolean;
+            /** Format: uuid */
+            parent_job_id?: string | null;
+            parent_node_id?: string | null;
+            /** Format: date-time */
+            started_at: string;
+            /** @description A `JobStatus` while live, else a `HistoryStatus`. */
+            status: string;
+            trigger_kind: components["schemas"]["TriggerKind"];
+            trigger_source: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            workflow_id: string;
+            workflow_name: string;
         };
         /** @description Multipart form of a run: an optional `input` JSON field plus files. */
         RunWorkflowForm: {
@@ -4423,6 +4494,35 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    export_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunExportDto"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

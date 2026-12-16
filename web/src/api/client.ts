@@ -108,6 +108,20 @@ export async function postForm<T>(path: string, form: FormData): Promise<T> {
   return body as T;
 }
 
+/** Fetches a file from an API path, with the file name the server suggests. */
+export async function fetchFile(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  let response: Response;
+  try {
+    response = await fetch(path, { credentials: "include" });
+  } catch (e) {
+    throw new ApiError(0, "network", e instanceof Error ? e.message : "Network error");
+  }
+  noticeUnauthorized(response.url || path, response.status);
+  if (!response.ok) throw toApiError(response, await response.json().catch(() => undefined));
+  const filename = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? null;
+  return { blob: await response.blob(), filename };
+}
+
 /** A form with `files` parts plus an optional JSON field (`input` / `payload`). */
 export function filesForm(files: File[], jsonField?: string, json?: unknown): FormData {
   const form = new FormData();
