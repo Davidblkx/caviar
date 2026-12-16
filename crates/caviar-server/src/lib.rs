@@ -7,6 +7,7 @@ pub mod debug_api;
 pub mod error;
 pub mod files_api;
 pub mod finance_api;
+pub mod github_api;
 pub mod jobs_api;
 pub mod openapi;
 pub mod packages_api;
@@ -56,6 +57,8 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     /// Shared outbound HTTP client (rustls).
     pub http: reqwest::Client,
+    /// GitHub REST API root (tests point it at a mock server).
+    pub github_api_base: String,
     pub files: Arc<StoredFileService>,
     pub workspaces: Arc<WorkspaceManager>,
     pub registry: Arc<NodeRegistry>,
@@ -119,6 +122,7 @@ impl AppState {
             shutdown: CancellationToken::new(),
             db,
             http,
+            github_api_base: github_api::DEFAULT_API_BASE.to_owned(),
         })
     }
 }

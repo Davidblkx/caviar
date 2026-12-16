@@ -532,6 +532,43 @@ pub fn core_config_schema() -> Vec<ConfigFieldSchema> {
             T::String,
             "",
         ),
+        // GitHub
+        ConfigFieldSchema::new(
+            "GitHub",
+            "integrations.github.token",
+            "Personal access token",
+            "Fine-grained GitHub token with the Issues (Read and write) permission on the \
+             repository. Add Contents (Read and write) to upload screenshots.",
+            T::String,
+            "",
+        )
+        .secret(),
+        ConfigFieldSchema::new(
+            "GitHub",
+            "integrations.github.repo",
+            "Repository",
+            "Where reports go: a GitHub repository URL or owner/repo. Reports to a public \
+             repository are public.",
+            T::String,
+            "https://github.com/Davidblkx/caviar",
+        ),
+        ConfigFieldSchema::new(
+            "GitHub",
+            "integrations.github.attachments_branch",
+            "Attachments branch",
+            "Branch that stores uploaded screenshots. It is created when needed and shares no \
+             history with the code.",
+            T::String,
+            "caviar-attachments",
+        ),
+        ConfigFieldSchema::new(
+            "GitHub",
+            "integrations.github.default_labels",
+            "Default labels",
+            "Comma-separated labels added to every report (e.g. triage, from-app).",
+            T::String,
+            "",
+        ),
     ]
 }
 
@@ -596,7 +633,8 @@ mod tests {
                 "nodes.proton.sidecar_token".to_string(),
                 API_KEY.into(),
                 "nodes.gemini.api_key".into(),
-                BOT_TOKEN.into()
+                BOT_TOKEN.into(),
+                "integrations.github.token".into()
             ]
         );
     }

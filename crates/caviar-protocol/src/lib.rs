@@ -7,6 +7,7 @@ pub mod config;
 pub mod debug;
 pub mod files;
 pub mod finance;
+pub mod github;
 pub mod jobs;
 pub mod packages;
 pub mod proton;

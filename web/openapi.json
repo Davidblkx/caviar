@@ -2570,6 +2570,86 @@
         }
       }
     },
+    "/api/v1/integrations/github/issues": {
+      "post": {
+        "tags": [
+          "github"
+        ],
+        "summary": "Creates an issue in the configured repository.",
+        "operationId": "create_github_issue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGitHubIssueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateGitHubIssueResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`attach_job_id` does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid report, missing settings, or refused by GitHub",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/integrations/github/status": {
+      "get": {
+        "tags": [
+          "github"
+        ],
+        "summary": "Whether issues can be reported, and where they go.",
+        "operationId": "github_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubStatusDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/integrations/proton/auth": {
       "post": {
         "tags": [
@@ -5031,6 +5111,85 @@
           }
         }
       },
+      "CreateGitHubIssueRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/integrations/github/issues`.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "attach_job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A live or archived job whose export (without secrets) is attached."
+          },
+          "context": {
+            "$ref": "#/components/schemas/GitHubReportContext"
+          },
+          "description": {
+            "type": "string"
+          },
+          "image_attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHubImageAttachment"
+            },
+            "description": "At most 5, of 5 MB each."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GitHubIssueKind"
+          },
+          "text_attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHubTextAttachment"
+            },
+            "description": "At most 5, of 512 KB each."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateGitHubIssueResponse": {
+        "type": "object",
+        "description": "The created issue.",
+        "required": [
+          "number",
+          "html_url",
+          "uploaded_images",
+          "overflow_comments"
+        ],
+        "properties": {
+          "html_url": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "overflow_comments": {
+            "type": "integer",
+            "description": "Comments posted for attachments that did not fit in the issue.",
+            "minimum": 0
+          },
+          "uploaded_images": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the issue exists but some of those comments could not be posted."
+          }
+        }
+      },
       "CreatePackageRequest": {
         "type": "object",
         "description": "Body of `POST /packages`.",
@@ -5738,6 +5897,106 @@
         ],
         "properties": {
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "GitHubImageAttachment": {
+        "type": "object",
+        "description": "A screenshot uploaded to the attachments branch.",
+        "required": [
+          "filename",
+          "content_type",
+          "data_base64"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string",
+            "description": "`image/png`, `image/jpeg`, `image/webp` or `image/gif`."
+          },
+          "data_base64": {
+            "type": "string",
+            "description": "Standard base64, without a `data:` prefix."
+          },
+          "filename": {
+            "type": "string"
+          }
+        }
+      },
+      "GitHubIssueKind": {
+        "type": "string",
+        "description": "What a report is about; adds the label of the same name.",
+        "enum": [
+          "none",
+          "bug",
+          "enhancement"
+        ]
+      },
+      "GitHubReportContext": {
+        "type": "object",
+        "description": "Where the report was written.",
+        "properties": {
+          "screen": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viewport": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GitHubStatusDto": {
+        "type": "object",
+        "description": "`GET /api/v1/integrations/github/status`. Never includes the access token.",
+        "required": [
+          "configured",
+          "repo",
+          "attachments_branch",
+          "default_labels"
+        ],
+        "properties": {
+          "attachments_branch": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "A token is set and the repository is valid."
+          },
+          "default_labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "repo": {
+            "type": "string",
+            "description": "`owner/repo`, or the configured text if it is not a valid repository."
+          }
+        }
+      },
+      "GitHubTextAttachment": {
+        "type": "object",
+        "description": "A text or JSON file quoted in the issue.",
+        "required": [
+          "filename",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "filename": {
             "type": "string"
           }
         }
@@ -8110,6 +8369,9 @@
     },
     {
       "name": "proton"
+    },
+    {
+      "name": "github"
     },
     {
       "name": "files"

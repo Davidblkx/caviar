@@ -30,6 +30,11 @@ export type NodeBranch = S["NodeBranchDto"];
 export type NodeField = S["NodeFieldDto"];
 export type NodeFieldType = S["NodeFieldTypeDto"];
 
+export type GitHubStatus = S["GitHubStatusDto"];
+export type GitHubIssueKind = S["GitHubIssueKind"];
+export type CreateGitHubIssueRequest = S["CreateGitHubIssueRequest"];
+export type CreateGitHubIssueResponse = S["CreateGitHubIssueResponse"];
+
 export type ExprFunction = S["ExprFunctionDto"];
 export type ExpressionMode = S["ExpressionModeDto"];
 export type ExpectedJsonKind = S["ExpectedJsonKindDto"];

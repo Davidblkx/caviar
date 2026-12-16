@@ -650,6 +650,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/github/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Creates an issue in the configured repository. */
+        post: operations["create_github_issue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/github/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether issues can be reported, and where they go. */
+        get: operations["github_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/integrations/proton/auth": {
         parameters: {
             query?: never;
@@ -1430,6 +1464,33 @@ export interface components {
             name: string;
             scope: components["schemas"]["TokenScope"];
         };
+        /** @description Body of `POST /api/v1/integrations/github/issues`. */
+        CreateGitHubIssueRequest: {
+            /**
+             * Format: uuid
+             * @description A live or archived job whose export (without secrets) is attached.
+             */
+            attach_job_id?: string | null;
+            context?: components["schemas"]["GitHubReportContext"];
+            description?: string;
+            /** @description At most 5, of 5 MB each. */
+            image_attachments?: components["schemas"]["GitHubImageAttachment"][];
+            kind?: components["schemas"]["GitHubIssueKind"];
+            /** @description At most 5, of 512 KB each. */
+            text_attachments?: components["schemas"]["GitHubTextAttachment"][];
+            title: string;
+        };
+        /** @description The created issue. */
+        CreateGitHubIssueResponse: {
+            html_url: string;
+            /** Format: int64 */
+            number: number;
+            /** @description Comments posted for attachments that did not fit in the issue. */
+            overflow_comments: number;
+            uploaded_images: number;
+            /** @description Set when the issue exists but some of those comments could not be posted. */
+            warning?: string | null;
+        };
         /** @description Body of `POST /packages`. */
         CreatePackageRequest: {
             /**
@@ -1654,6 +1715,39 @@ export interface components {
         };
         FinanceUserInput: {
             name: string;
+        };
+        /** @description A screenshot uploaded to the attachments branch. */
+        GitHubImageAttachment: {
+            /** @description `image/png`, `image/jpeg`, `image/webp` or `image/gif`. */
+            content_type: string;
+            /** @description Standard base64, without a `data:` prefix. */
+            data_base64: string;
+            filename: string;
+        };
+        /**
+         * @description What a report is about; adds the label of the same name.
+         * @enum {string}
+         */
+        GitHubIssueKind: "none" | "bug" | "enhancement";
+        /** @description Where the report was written. */
+        GitHubReportContext: {
+            screen?: string | null;
+            user_agent?: string | null;
+            viewport?: string | null;
+        };
+        /** @description `GET /api/v1/integrations/github/status`. Never includes the access token. */
+        GitHubStatusDto: {
+            attachments_branch: string;
+            /** @description A token is set and the repository is valid. */
+            configured: boolean;
+            default_labels: string[];
+            /** @description `owner/repo`, or the configured text if it is not a valid repository. */
+            repo: string;
+        };
+        /** @description A text or JSON file quoted in the issue. */
+        GitHubTextAttachment: {
+            content: string;
+            filename: string;
         };
         /** @description `GET /history/{id}`. */
         HistoryDetailDto: {
@@ -4269,6 +4363,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    create_github_issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGitHubIssueRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateGitHubIssueResponse"];
+                };
+            };
+            /** @description `attach_job_id` does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Invalid report, missing settings, or refused by GitHub */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description GitHub is unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    github_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubStatusDto"];
                 };
             };
         };
