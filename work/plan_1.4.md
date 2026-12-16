@@ -1,4 +1,4 @@
-In this document we will list the feaures we will work on v1.4. for each feature you should drill me (one at the time) for details until everything as cleared and we have no open questions. After this, create in work/v1.4/ the tasks to be implemented by a simpler model. like 1.3 we should have an index.md if overall instructions. During implementation sometimes this model can go a bit out of spec if it makes sense, so index should have a notes sections, so we can review it after all tasks are done.
+In this document we will list the feaures we will work on v1.4. for each feature you should drill me (one at the time) for details until everything as cleared and we have no open questions. After this, create in work/v1.4/ the tasks to be implemented by a simpler model. like 1.3 we should have an index.md if overall instructions. During implementation sometimes this model can go a bit out of spec if it makes sense, so index should have a notes sections, so we can review it after all tasks are done. Note that we should work from main
 
 # display dates
 
