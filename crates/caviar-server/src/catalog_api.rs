@@ -22,7 +22,7 @@ use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::auth::RequireRead;
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiJson};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -149,7 +149,7 @@ async fn expression_functions(_auth: RequireRead) -> Json<Vec<ExprFunctionDto>> 
 #[utoipa::path(post, path = "/expressions/validate", request_body = ValidateExpressionRequest, responses((status = 200, body = ValidateExpressionResponse)), tag = "catalog")]
 async fn validate_expression(
     _auth: RequireRead,
-    Json(req): Json<ValidateExpressionRequest>,
+    ApiJson(req): ApiJson<ValidateExpressionRequest>,
 ) -> Json<ValidateExpressionResponse> {
     let result = match req.mode {
         ExpressionModeDto::Expression => check_expression(&req.source),

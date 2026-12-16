@@ -10,13 +10,27 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES_TOTAL_BYTES = 13 * 1024 * 1024;
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const IMAGE_TYPE_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
 export const ACCEPTED_EXTENSIONS = [".json", ".txt", ".log", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif"];
+
+function inferMime(file: File): string {
+  if (file.type) return file.type;
+  const dot = file.name.lastIndexOf(".");
+  if (dot < 0) return "";
+  return IMAGE_TYPE_BY_EXT[file.name.slice(dot).toLowerCase()] ?? "";
+}
 
 export type Attachment =
   | { kind: "text"; filename: string; size: number; content: string }
   | { kind: "image"; filename: string; size: number; contentType: string; dataUrl: string };
 
-function readDataUrl(file: File): Promise<string> {
+function readDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -34,10 +48,11 @@ export async function readAttachments(
   const errors: string[] = [];
   for (const file of files) {
     const all = [...current, ...added];
-    const kind = file.type.startsWith("image/") ? "image" : "text";
+    const mime = inferMime(file);
+    const kind = mime.startsWith("image/") ? "image" : "text";
     const same = all.filter((a) => a.kind === kind);
     const limit = kind === "image" ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
-    if (kind === "image" && !IMAGE_TYPES.includes(file.type)) {
+    if (kind === "image" && !IMAGE_TYPES.includes(mime)) {
       errors.push(`${file.name}: only PNG, JPEG, WebP and GIF images can be attached`);
     } else if (file.size === 0) {
       errors.push(`${file.name}: the file is empty`);
@@ -51,7 +66,13 @@ export async function readAttachments(
       try {
         added.push(
           kind === "image"
-            ? { kind, filename: file.name, size: file.size, contentType: file.type, dataUrl: await readDataUrl(file) }
+            ? {
+                kind,
+                filename: file.name,
+                size: file.size,
+                contentType: mime,
+                dataUrl: await readDataUrl(file.type ? file : file.slice(0, file.size, mime)),
+              }
             : { kind, filename: file.name, size: file.size, content: await file.text() },
         );
       } catch {
