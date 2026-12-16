@@ -4,6 +4,7 @@
 import { useRef, useState } from "react";
 import type { NodeField } from "../../../api/types.ts";
 import { inputCls, textareaClass } from "../../../components/ui.tsx";
+import ExpandEditorButton from "./ExpandEditorButton.tsx";
 import VariablePickerPopover, { type PickerScope } from "./VariablePickerPopover.tsx";
 
 type Mode = "text" | "number" | "bool" | "json" | "template";
@@ -137,6 +138,14 @@ function TextEditor({
         aria-label={field.name}
       />
       <VariablePickerPopover scope={scope} onInsert={insert} />
+      <ExpandEditorButton
+        title={field.name}
+        subtitle={field.description}
+        mode="template"
+        initialValue={text}
+        scope={scope}
+        onSave={set}
+      />
     </div>
   );
 }
@@ -225,6 +234,15 @@ function JsonEditor({
           aria-invalid={!!error}
         />
         <VariablePickerPopover scope={scope} onInsert={(t) => insert(`"${t}"`)} />
+        <ExpandEditorButton
+          title={field.name}
+          subtitle={field.description}
+          mode="json"
+          expectedJsonKind={field.value_type === "array" || field.value_type === "map" ? field.value_type : "any"}
+          initialValue={text}
+          scope={scope}
+          onSave={commit}
+        />
       </div>
       {error && <span className="text-[11px] text-accent-red">{error} (not applied)</span>}
     </div>
@@ -238,12 +256,17 @@ export function ExpressionInput({
   scope,
   placeholder,
   ariaLabel,
+  mode = "template",
+  editorTitle = ariaLabel,
 }: {
   value: string;
   onChange: (value: string) => void;
   scope: PickerScope;
   placeholder?: string;
   ariaLabel: string;
+  /** How the full editor reads the value. */
+  mode?: "template" | "expression";
+  editorTitle?: string;
 }) {
   const { ref, insert } = useInsertAtCursor(value, onChange);
   return (
@@ -259,6 +282,7 @@ export function ExpressionInput({
         aria-label={ariaLabel}
       />
       <VariablePickerPopover scope={scope} onInsert={insert} />
+      <ExpandEditorButton title={editorTitle} mode={mode} initialValue={value} scope={scope} onSave={onChange} />
     </div>
   );
 }

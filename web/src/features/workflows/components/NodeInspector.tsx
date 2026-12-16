@@ -217,6 +217,7 @@ export default function NodeInspector({
                   scope={scope}
                   outputTypeId={node.data.output_type_id}
                   typesById={typesById}
+                  evalExpressions={node.data.input.eval_expressions === true}
                 />
               </StructuredOrRaw>
             ) : entry.key === "await_input" && field.name === "fields" ? (

@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { inputCls } from "../../../components/ui.tsx";
 import { isObject } from "../graphUtils.ts";
+import ExpandEditorButton from "./ExpandEditorButton.tsx";
 import VariablePickerPopover, { type PickerScope } from "./VariablePickerPopover.tsx";
 
 export interface SwitchCase {
@@ -17,6 +18,9 @@ export function readCases(value: unknown): SwitchCase[] {
     expr: typeof c.expr === "string" ? c.expr : "",
   }));
 }
+
+/** A case may be wrapped as a template (`{{ $a > 1 }}`); the engine ignores the braces. */
+const bareExpression = (expr: string) => /^\s*\{\{(.*)\}\}\s*$/s.exec(expr)?.[1]?.trim() ?? expr;
 
 /** Ordered `switch` cases; each case is a branch handle on the canvas. */
 export default function SwitchCaseEditor({
@@ -85,6 +89,13 @@ export default function SwitchCaseEditor({
               <VariablePickerPopover
                 scope={scope}
                 onInsert={(t) => update(i, { expr: `${c.expr}${c.expr && !c.expr.endsWith(" ") ? " " : ""}${t.slice(2, -2)}` })}
+              />
+              <ExpandEditorButton
+                title={c.label || c.key || `Case ${i + 1}`}
+                mode="expression"
+                initialValue={bareExpression(c.expr)}
+                scope={scope}
+                onSave={(expr) => update(i, { expr })}
               />
             </div>
             {(dup || badKey) && (

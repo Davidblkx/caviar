@@ -205,6 +205,7 @@ export default function AwaitInputFieldsEditor({
                 scope={scope}
                 placeholder="Default (optional, may use {{…}})"
                 ariaLabel={`Field ${i + 1} default`}
+                editorTitle={`${names[i] || `Field ${i + 1}`} default`}
               />
             )}
           </div>

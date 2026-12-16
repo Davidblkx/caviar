@@ -24,13 +24,17 @@ export default function TransformFieldsEditor({
   scope,
   outputTypeId,
   typesById,
+  evalExpressions,
 }: {
   value: unknown;
   onChange: (value: Record<string, unknown> | undefined) => void;
   scope: PickerScope;
   outputTypeId: string | null | undefined;
   typesById: TypesById;
+  /** `eval_expressions` is on: values without `{{ }}` are bare expressions. */
+  evalExpressions: boolean;
 }) {
+  const modeOf = (v: unknown) => (evalExpressions && !asText(v).includes("{{") ? "expression" : "template");
   const fields = isObject(value) ? value : {};
   const type = outputTypeId ? typesById.get(outputTypeId) : undefined;
   const typedNames = new Set(type?.fields.map((f) => f.name) ?? []);
@@ -85,6 +89,8 @@ export default function TransformFieldsEditor({
             scope={scope}
             placeholder={f.required ? "Required: {{…}} or expression" : "Optional"}
             ariaLabel={`${f.name} value`}
+            mode={modeOf(fields[f.name])}
+            editorTitle={f.name}
           />
         </div>
       ))}
@@ -106,6 +112,8 @@ export default function TransformFieldsEditor({
             scope={scope}
             placeholder="{{$amount}} or to_cents($amount)"
             ariaLabel={`Value ${i + 1}`}
+            mode={modeOf(r.value)}
+            editorTitle={r.name.trim() || "Transform field"}
           />
           <button
             type="button"

@@ -49,7 +49,7 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 | 02 | [02-mascot-branding.md](./02-mascot-branding.md) | — | Copy mascot assets to `web/public/`, wire favicon in `index.html`, replace icon in `AppShell` & `LoginPage` | ☑ |
 | 03 | [03-missing-values-null-default.md](./03-missing-values-null-default.md) | — | Backend missing references → `null`, null-safe `switch` cases, runtime required-field check | ☑ |
 | 04 | [04-expressions-catalog-and-validate-api.md](./04-expressions-catalog-and-validate-api.md) | — | Backend `GET /api/v1/expressions/functions` & `POST /api/v1/expressions/validate` + OpenAPI & hook | ☑ |
-| 05 | [05-modal-expression-json-editor.md](./05-modal-expression-json-editor.md) | 04 | Frontend CodeMirror 6 `ExpressionEditorModal` (expression/template/JSON) + Studio Expand buttons | ☐ |
+| 05 | [05-modal-expression-json-editor.md](./05-modal-expression-json-editor.md) | 04 | Frontend CodeMirror 6 `ExpressionEditorModal` (expression/template/JSON) + Studio Expand buttons | ☑ |
 | 06 | [06-download-run-export.md](./06-download-run-export.md) | — | Backend `GET /api/v1/jobs/{id}/export` with secret redaction + Export buttons in `JobDetailPage` & `DebugPanel` | ☐ |
 | 07 | [07-github-report-backend.md](./07-github-report-backend.md) | 06 | Backend GitHub config schema, `/api/v1/integrations/github/status` & `/issues` (orphan branch images + text/run attachments) | ☐ |
 | 08 | [08-github-report-modal-ui.md](./08-github-report-modal-ui.md) | 07 | Frontend sidebar "Report" button & `ReportIssueModal` (context, file/paste/screen-capture attachments, run JSON attach) | ☐ |
@@ -63,6 +63,10 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 - **04**: `Func::parse` looks names up in the catalog table, so an undocumented function cannot be called at all.
 - **04**: The parser now rejects expressions nested deeper than 64 levels or longer than 10,000 tokens. Before this, a huge input could overflow the stack and abort the server, and the live validation endpoint makes that easier to reach.
 - **04**: `pos` counts Unicode characters. Errors inside `{{ }}` have no `pos`, as specified.
+- **05**: A shared `ExpandEditorButton` opens the modal. It loads CodeMirror (about 340 KB of JS) only on first use, and renders in `<body>` because the inspector can be a floating pane.
+- **05**: Inside a JSON string, variables follow the template rule too (bare inside `{{ }}`), and quotes in references such as `node."odd key"` are escaped. Wrapping a selected `{{$x}}` in a function drops the inner braces.
+- **05**: Ctrl+S in the editor saves the field like Ctrl+Enter does. Otherwise the Studio would have saved the workflow without the edit.
+- **05**: Opening a switch case written as `{{ expr }}` shows the bare expression, as the engine ignores those braces.
 
 ## Standard Verification Checklist (Every Task)
 
