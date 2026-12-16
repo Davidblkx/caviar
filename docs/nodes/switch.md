@@ -92,6 +92,6 @@ Wire `alert` → `telegram`, leave `default` unconnected.
 ## Tips
 
 - **Order matters**: cases are tested top to bottom and the first `true` wins.
-- **Missing fields don't crash `switch`**: if a case references a path that doesn't exist (e.g. `$parsed.tracking_id == "123"` when `tracking_id` is absent), that case simply evaluates to `false` and the next case is tried.
+- **Missing fields don't crash `switch`**: a path that doesn't exist is `null`, so `$parsed.tracking_id == "123"` is `false` when `tracking_id` is absent. A case that cannot use `null` (e.g. `$amount > 100` or `contains($vendor, "edp")`) is `false` too, and the next case is tried. Note that `$parsed.tracking_id != "123"` is `true` when the field is absent; add `exists(...) &&` if it must be there.
 - You can write expressions either plain (`$count > 0`) or wrapped in braces (`{{$count > 0}}`)—both work identically.
 - During a **Debug** run, the **Next Node Input** preview evaluates every case live and shows `matched_branch` before you click **Step**.

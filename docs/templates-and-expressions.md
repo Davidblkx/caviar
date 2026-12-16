@@ -37,7 +37,11 @@ Ordered from highest to lowest precedence:
 | `&&` | Logical AND (short-circuiting) | `exists($parsed.total) && to_cents($parsed.total) > 0` |
 | `\|\|` | Logical OR (short-circuiting) | `$kind == "invoice" \|\| $kind == "receipt"` |
 
-> A reference to a missing path fails the step **unless** it is on the left side of `??`, inside `exists(...)`, or inside a `switch` case (where missing references evaluate to `false`).
+> **Missing values are `null`.** A field that does not exist, an array index out of bounds, or a node that did not run all resolve to `null`, which renders as empty text inside a longer string (`"Tracking: {{$tracking}}"`).
+>
+> `null` works with `==`, `!=`, `??`, `exists(...)` and `is_empty(...)`. Ordering (`<`, `>`), boolean operators and the other functions fail with a type error on `null`, so give them a fallback first: `lower($vendor ?? "")`. In a `switch` case that error just makes the case `false`.
+>
+> A **required** node input that resolves to `null` fails the step with ``required input `name` is missing or null``.
 
 ## 4. Built-in Functions
 

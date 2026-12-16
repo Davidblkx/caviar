@@ -32,14 +32,14 @@ use crate::event_bus::{
     new_job,
 };
 use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
-use crate::expr::{ExprError, eval_bool, eval_expr, parse_expr};
+use crate::expr::{eval_bool, eval_expr, parse_expr};
 use crate::finance::FinanceService;
 use crate::interpolate::{
     InterpolationScope, JobMetaRef, StoredNodeResult, resolve_str, resolve_value,
 };
 use crate::node::{
-    ChildErrorPolicy, DebugContext, EmittedEvent, Node, NodeContext, NodeOutcome, NodeRegistry,
-    NodeServices, ON_ERROR_BRANCH, RetryPolicy,
+    ChildErrorPolicy, DebugContext, EmittedEvent, Node, NodeContext, NodeField, NodeOutcome,
+    NodeRegistry, NodeServices, ON_ERROR_BRANCH, RetryPolicy,
 };
 use crate::packages::PackageService;
 use crate::workflow::{
@@ -900,9 +900,14 @@ impl Engine {
                             Ok(step.input.clone())
                         } else {
                             resolve_value(&step.input, &ctx.scope())
+                                .map_err(|e| format!("could not resolve input: {e}"))
+                                .and_then(|input| {
+                                    check_required_inputs(&node.inputs(), &input)?;
+                                    Ok(input)
+                                })
                         };
                         match input {
-                            Err(e) => NodeOutcome::fail(format!("could not resolve input: {e}")),
+                            Err(e) => NodeOutcome::fail(e),
                             Ok(input) => {
                                 let node = node.clone();
                                 // A panicking node fails its step instead of the worker.
@@ -2067,6 +2072,19 @@ impl Engine {
     }
 }
 
+/// Checks that every required input without a default resolved to something.
+fn check_required_inputs(fields: &[NodeField], input: &RRValue) -> Result<(), String> {
+    for field in fields.iter().filter(|f| f.required && f.default.is_none()) {
+        if input.get(&field.name).is_none_or(RRValue::is_none) {
+            return Err(format!(
+                "required input `{}` is missing or null",
+                field.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_preview_input(
     step: &WorkflowNode,
     node: Option<&dyn Node>,
@@ -2111,7 +2129,7 @@ fn preview_switch_input(
             Err(e) => (false, Some(e.to_string())),
             Ok(expr) => match eval_bool(&expr, scope) {
                 Ok(b) => (b, None),
-                Err(ExprError::MissingReference { .. }) => (false, None),
+                Err(e) if e.is_null_type() => (false, None),
                 Err(e) => (false, Some(e.to_string())),
             },
         };

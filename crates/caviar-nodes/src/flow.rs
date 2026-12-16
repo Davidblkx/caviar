@@ -2,7 +2,7 @@
 //! `for_each`.
 
 use async_trait::async_trait;
-use caviar_core::expr::{ExprError, eval_bool, eval_expr, parse_expr};
+use caviar_core::expr::{eval_bool, eval_expr, parse_expr};
 use caviar_core::interpolate::{resolve_str, resolve_value};
 use caviar_core::node::{
     ChildErrorPolicy, EmittedEvent, Node, NodeBranch, NodeCategory, NodeContext, NodeField,
@@ -158,7 +158,8 @@ impl Node for Switch {
     }
     fn description(&self) -> &'static str {
         "Evaluates each case expression in order (e.g. `$action == \"parse_pdf\"`) and follows \
-         the first that is true, or `default`. A case referencing a missing field is false. \
+         the first that is true, or `default`. A missing field is null, and a case \
+         that cannot use null is false. \
          Outputs the previous node's output unchanged."
     }
     fn inputs(&self) -> Vec<NodeField> {
@@ -200,7 +201,8 @@ impl Node for Switch {
             );
             match eval_bool(&expr, &scope) {
                 Ok(true) => return NodeOutcome::next(&case.key, prev_or_empty(ctx)),
-                Ok(false) | Err(ExprError::MissingReference { .. }) => {}
+                Ok(false) => {}
+                Err(e) if e.is_null_type() => {}
                 Err(e) => return NodeOutcome::fail(format!("case `{}`: {e}", case.key)),
             }
         }

@@ -16,7 +16,9 @@
 //! | `node_id` / `node_id.a."b.c".0` | output of an earlier node |
 //! | `node_id.$branch` | the branch that node took |
 //!
-//! A missing path is an error unless a fallback is given: `{{ parse_pdf.text ?? "" }}`.
+//! Anything that does not exist (a missing field, an index out of bounds, a node that did
+//! not run) is `null`, which renders as empty text. Give a fallback with `??`:
+//! `{{ parse_pdf.text ?? "n/a" }}`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,14 +26,12 @@ use rr_value::RRValue;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::expr::{self, Expr, ExprError, RefRoot, Reference};
+use crate::expr::{self, Expr, RefRoot, Reference};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum InterpError {
     #[error("invalid template {template:?}: {message}")]
     Syntax { template: String, message: String },
-    #[error("missing reference `{path}`")]
-    MissingReference { path: String },
     #[error("cannot evaluate {template:?}: {message}")]
     Eval { template: String, message: String },
 }
@@ -73,12 +73,10 @@ pub struct ItemBinding<'a> {
 }
 
 impl InterpolationScope<'_> {
-    /// Looks up a reference. A path that does not exist is `MissingReference`; a path that
-    /// exists with a `null` value is `Ok(RRValue::None)`.
-    pub fn resolve(&self, reference: &Reference) -> Result<RRValue, ExprError> {
-        let missing = || ExprError::MissingReference {
-            path: reference.source.clone(),
-        };
+    /// Looks up a reference. Anything that does not exist is `null`: a missing path, a node
+    /// that did not run, or the previous output of the first node.
+    pub fn resolve(&self, reference: &Reference) -> RRValue {
+        let lookup = |base: &RRValue, path: &str| base.get_path(path).cloned();
         if let (Some(binding), RefRoot::Prev) = (self.item, &reference.root)
             && let Some(((first, false), rest)) = reference.segments.split_first()
         {
@@ -93,17 +91,17 @@ impl InterpolationScope<'_> {
             };
             if let Some(base) = base {
                 if rest.is_empty() {
-                    return Ok(base.clone());
+                    return base.clone();
                 }
-                return base
-                    .get_path(&render_path(rest))
-                    .cloned()
-                    .ok_or_else(missing);
+                return lookup(base, &render_path(rest)).unwrap_or(RRValue::None);
             }
         }
         let job_value;
         let base: &RRValue = match &reference.root {
-            RefRoot::Prev => self.prev_output.ok_or_else(missing)?,
+            RefRoot::Prev => match self.prev_output {
+                Some(prev) => prev,
+                None => return RRValue::None,
+            },
             RefRoot::Input => self.job_input,
             RefRoot::Job => {
                 let mut map = BTreeMap::new();
@@ -120,18 +118,20 @@ impl InterpolationScope<'_> {
                 &job_value
             }
             RefRoot::Node(id) => {
-                let result = self.node_results.get(id).ok_or_else(missing)?;
+                let Some(result) = self.node_results.get(id) else {
+                    return RRValue::None;
+                };
                 if let [(segment, false)] = reference.segments.as_slice()
                     && segment == "$branch"
                 {
-                    return Ok(RRValue::from(result.branch.as_str()));
+                    return RRValue::from(result.branch.as_str());
                 }
                 &result.value
             }
         };
         match reference.path() {
-            None => Ok(base.clone()),
-            Some(path) => base.get_path(&path).cloned().ok_or_else(missing),
+            None => base.clone(),
+            Some(path) => lookup(base, &path).unwrap_or(RRValue::None),
         }
     }
 }
@@ -232,12 +232,9 @@ fn eval_placeholder(
     expr: &Expr,
     scope: &InterpolationScope<'_>,
 ) -> Result<RRValue, InterpError> {
-    expr::eval_expr(expr, scope).map_err(|e| match e {
-        ExprError::MissingReference { path } => InterpError::MissingReference { path },
-        other => InterpError::Eval {
-            template: template.to_owned(),
-            message: other.to_string(),
-        },
+    expr::eval_expr(expr, scope).map_err(|e| InterpError::Eval {
+        template: template.to_owned(),
+        message: e.to_string(),
     })
 }
 
@@ -406,15 +403,27 @@ mod tests {
     #[test]
     fn missing_paths_and_fallbacks() {
         let f = Fixture::new();
+        for missing in [
+            "{{$missing}}",
+            "{{$missing.deeper.0}}",
+            "{{$input.missing}}",
+            "{{$job.missing}}",
+            "{{$items.99}}",
+            "{{unknown_node}}",
+            "{{unknown_node.field}}",
+            "{{unknown_node.$branch}}",
+        ] {
+            assert_eq!(f.resolve(missing), Ok(RRValue::None), "{missing}");
+        }
         assert_eq!(
-            f.resolve("{{$missing}}"),
-            Err(InterpError::MissingReference {
-                path: "$missing".into()
-            })
+            f.resolve("Hello {{parse_pdf.full_text}}").unwrap(),
+            RRValue::from("Hello ")
         );
+        // `null` is still not a string for the functions that need one.
         assert!(matches!(
-            f.resolve("Hello {{parse_pdf.full_text}}"),
-            Err(InterpError::MissingReference { .. })
+            f.resolve("{{ lower($missing) }}"),
+            Err(InterpError::Eval { message, .. })
+                if message == "type error: lower expects a string, found null"
         ));
         assert_eq!(
             f.resolve("{{$missing ?? \"fallback\"}}").unwrap(),
@@ -465,20 +474,15 @@ mod tests {
             f.resolve("{{triage.\"odd.key\"}}").unwrap(),
             RRValue::Int(5)
         );
-        assert!(matches!(
-            f.resolve("{{step1.items.5.name}}"),
-            Err(InterpError::MissingReference { .. })
-        ));
+        assert_eq!(f.resolve("{{step1.items.5.name}}"), Ok(RRValue::None));
 
         // First node: no previous output.
         let scope = InterpolationScope {
             prev_output: None,
             ..f.scope()
         };
-        assert!(matches!(
-            resolve_str("{{$}}", &scope),
-            Err(InterpError::MissingReference { .. })
-        ));
+        assert_eq!(resolve_str("{{$}}", &scope), Ok(RRValue::None));
+        assert_eq!(resolve_str("{{$.a}}", &scope), Ok(RRValue::None));
     }
 
     #[test]

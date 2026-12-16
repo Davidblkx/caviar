@@ -9,8 +9,9 @@
 //!
 //! Precedence, highest first: unary `!` `-`; comparisons `== != < <= > >=`; `??`; `&&`; `||`.
 //! References use the interpolation path syntax (see [`crate::interpolate`]). A reference to
-//! a missing path is an error, except on the left of `??` and inside `exists(...)`; `&&` and
-//! `||` short-circuit, so `exists(a.b) && a.b == 1` never fails.
+//! something that does not exist is `null`. `null` works with `==`, `!=`, `??`, `exists` and
+//! `is_empty`; ordering, boolean operators and the other functions report a type error.
+//! `&&` and `||` short-circuit, so `exists(a.b) && a.b > 1` never fails.
 //!
 //! Array helpers: `first`, `last`, `pluck(arr, "a.b")`, `join(arr, sep)`, `flatten`,
 //! `unique`, `sum`, and `map` / `filter` / `find(arr, "expr")`, whose expression string is
@@ -39,12 +40,20 @@ const MAX_ITEM_DEPTH: usize = 8;
 pub enum ExprError {
     #[error("syntax error at {pos}: {message}")]
     Syntax { pos: usize, message: String },
-    #[error("missing reference `{path}`")]
-    MissingReference { path: String },
     #[error("type error: {0}")]
     Type(String),
+    /// A type error caused by a `null` operand, which `switch` cases treat as false.
+    #[error("type error: {0}")]
+    NullType(String),
     #[error("invalid regex: {0}")]
     InvalidRegex(String),
+}
+
+impl ExprError {
+    /// Whether the error comes from using `null` where another type is needed.
+    pub fn is_null_type(&self) -> bool {
+        matches!(self, Self::NullType(_))
+    }
 }
 
 fn syntax(pos: usize, message: impl Into<String>) -> ExprError {
@@ -56,6 +65,20 @@ fn syntax(pos: usize, message: impl Into<String>) -> ExprError {
 
 fn type_err(message: impl Into<String>) -> ExprError {
     ExprError::Type(message.into())
+}
+
+/// A value's type as expressions spell it (`null`, not `none`).
+fn type_name(v: &RRValue) -> &'static str {
+    if v.is_none() { "null" } else { v.type_name() }
+}
+
+/// The type error for using `v` where its type does not fit.
+fn type_err_for(v: &RRValue, message: impl Into<String>) -> ExprError {
+    if v.is_none() {
+        ExprError::NullType(message.into())
+    } else {
+        type_err(message)
+    }
 }
 
 /// Root of a reference.
@@ -77,8 +100,6 @@ pub struct Reference {
     pub root: RefRoot,
     /// Remaining path segments (`text`, `quoted`).
     pub segments: Vec<(String, bool)>,
-    /// Source text, used in error messages.
-    pub source: String,
 }
 
 impl Reference {
@@ -376,7 +397,6 @@ impl Lexer {
                 _ => return Err(syntax(self.pos, "expected a path segment after `.`")),
             }
         }
-        let source: String = self.chars[start..self.pos].iter().collect();
 
         if segments.is_empty() && !first.starts_with('$') {
             match first.as_str() {
@@ -414,11 +434,7 @@ impl Lexer {
                 "`$branch` is only valid as `node_id.$branch`",
             ));
         }
-        Ok(Tok::Ref(Reference {
-            root,
-            segments,
-            source,
-        }))
+        Ok(Tok::Ref(Reference { root, segments }))
     }
 }
 
@@ -636,7 +652,7 @@ pub fn parse_expr(src: &str) -> Result<Expr, ExprError> {
 pub fn eval_expr(expr: &Expr, scope: &InterpolationScope<'_>) -> Result<RRValue, ExprError> {
     match expr {
         Expr::Literal(v) => Ok(v.clone()),
-        Expr::Ref(r) => scope.resolve(r),
+        Expr::Ref(r) => Ok(scope.resolve(r)),
         Expr::Array(items) => items
             .iter()
             .map(|e| eval_expr(e, scope))
@@ -654,15 +670,18 @@ pub fn eval_expr(expr: &Expr, scope: &InterpolationScope<'_>) -> Result<RRValue,
                 .map(RRValue::Int)
                 .ok_or_else(|| type_err("integer overflow")),
             RRValue::Float(f) => Ok(RRValue::Float(-f)),
-            other => Err(type_err(format!("cannot negate {}", other.type_name()))),
+            other => Err(type_err_for(
+                &other,
+                format!("cannot negate {}", type_name(&other)),
+            )),
         },
         Expr::Cmp(op, a, b) => {
             let (a, b) = (eval_expr(a, scope)?, eval_expr(b, scope)?);
             compare(*op, &a, &b).map(RRValue::Bool)
         }
-        Expr::Coalesce(left, right) => match eval_expr(left, scope) {
-            Ok(RRValue::None) | Err(ExprError::MissingReference { .. }) => eval_expr(right, scope),
-            other => other,
+        Expr::Coalesce(left, right) => match eval_expr(left, scope)? {
+            RRValue::None => eval_expr(right, scope),
+            value => Ok(value),
         },
         Expr::And(a, b) => {
             if !as_bool(&eval_expr(a, scope)?, "&&")? {
@@ -688,10 +707,10 @@ pub fn eval_bool(expr: &Expr, scope: &InterpolationScope<'_>) -> Result<bool, Ex
 fn as_bool(v: &RRValue, ctx: &str) -> Result<bool, ExprError> {
     match v {
         RRValue::Bool(b) => Ok(*b),
-        other => Err(type_err(format!(
-            "{ctx} expects a boolean, found {}",
-            other.type_name()
-        ))),
+        other => Err(type_err_for(
+            other,
+            format!("{ctx} expects a boolean, found {}", type_name(other)),
+        )),
     }
 }
 
@@ -727,11 +746,10 @@ fn compare(op: CmpOp, a: &RRValue, b: &RRValue) -> Result<bool, ExprError> {
         _ => match (as_number(a), as_number(b)) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
             _ => {
-                return Err(type_err(format!(
-                    "cannot order {} and {}",
-                    a.type_name(),
-                    b.type_name()
-                )));
+                return Err(type_err_for(
+                    if b.is_none() { b } else { a },
+                    format!("cannot order {} and {}", type_name(a), type_name(b)),
+                ));
             }
         },
     };
@@ -745,8 +763,12 @@ fn compare(op: CmpOp, a: &RRValue, b: &RRValue) -> Result<bool, ExprError> {
 }
 
 fn as_str<'v>(v: &'v RRValue, func: &str) -> Result<&'v str, ExprError> {
-    v.as_str()
-        .ok_or_else(|| type_err(format!("{func} expects a string, found {}", v.type_name())))
+    v.as_str().ok_or_else(|| {
+        type_err_for(
+            v,
+            format!("{func} expects a string, found {}", type_name(v)),
+        )
+    })
 }
 
 fn compile_regex(pattern: &str) -> Result<regex::Regex, ExprError> {
@@ -757,13 +779,6 @@ fn compile_regex(pattern: &str) -> Result<regex::Regex, ExprError> {
 }
 
 fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRValue, ExprError> {
-    if func == Func::Exists {
-        return Ok(RRValue::Bool(match eval_expr(&args[0], scope) {
-            Ok(RRValue::None) | Err(ExprError::MissingReference { .. }) => false,
-            Ok(_) => true,
-            Err(e) => return Err(e),
-        }));
-    }
     let values = args
         .iter()
         .map(|a| eval_expr(a, scope))
@@ -775,10 +790,13 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
             RRValue::Array(items) => items.iter().any(|item| values_equal(item, arg(1))),
             RRValue::Map(map) => map.contains_key(as_str(arg(1), "contains")?),
             other => {
-                return Err(type_err(format!(
-                    "contains expects a string, array or map, found {}",
-                    other.type_name()
-                )));
+                return Err(type_err_for(
+                    other,
+                    format!(
+                        "contains expects a string, array or map, found {}",
+                        type_name(other)
+                    ),
+                ));
             }
         }),
         Func::StartsWith => RRValue::Bool(
@@ -787,6 +805,7 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
         Func::EndsWith => {
             RRValue::Bool(as_str(arg(0), "ends_with")?.ends_with(as_str(arg(1), "ends_with")?))
         }
+        Func::Exists => RRValue::Bool(!arg(0).is_none()),
         Func::IsEmpty => RRValue::Bool(match arg(0) {
             RRValue::None => true,
             RRValue::String(s) => s.is_empty(),
@@ -799,10 +818,13 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
             RRValue::Array(a) => a.len(),
             RRValue::Map(m) => m.len(),
             other => {
-                return Err(type_err(format!(
-                    "len expects a string, array or map, found {}",
-                    other.type_name()
-                )));
+                return Err(type_err_for(
+                    other,
+                    format!(
+                        "len expects a string, array or map, found {}",
+                        type_name(other)
+                    ),
+                ));
             }
         } as i64),
         Func::Lower => RRValue::from(as_str(arg(0), "lower")?.to_lowercase()),
@@ -815,10 +837,13 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
             let group = match values.get(2) {
                 Some(RRValue::Int(g)) if *g >= 0 => *g as usize,
                 Some(other) => {
-                    return Err(type_err(format!(
-                        "regex_extract group must be a non-negative integer, found {}",
-                        other.type_name()
-                    )));
+                    return Err(type_err_for(
+                        other,
+                        format!(
+                            "regex_extract group must be a non-negative integer, found {}",
+                            type_name(other)
+                        ),
+                    ));
                 }
                 // Default: the first capture group if there is one, else the whole match.
                 None => usize::from(re.captures_len() > 1),
@@ -876,7 +901,6 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
             RRValue::Array(out)
         }
         Func::Sum => sum(as_array(arg(0), "sum")?)?,
-        Func::Exists => unreachable!("handled above"),
     })
 }
 
@@ -894,10 +918,10 @@ impl Func {
 fn as_array<'v>(v: &'v RRValue, func: &str) -> Result<&'v [RRValue], ExprError> {
     match v {
         RRValue::Array(items) => Ok(items),
-        other => Err(type_err(format!(
-            "{func} expects an array, found {}",
-            other.type_name()
-        ))),
+        other => Err(type_err_for(
+            other,
+            format!("{func} expects an array, found {}", type_name(other)),
+        )),
     }
 }
 
@@ -996,10 +1020,10 @@ fn sum(items: &[RRValue]) -> Result<RRValue, ExprError> {
             (RRValue::Float(x), None) => float_total = Some(int_total as f64 + x),
             (RRValue::Float(x), Some(f)) => *f += x,
             (other, _) => {
-                return Err(type_err(format!(
-                    "sum expects numbers, found {}",
-                    other.type_name()
-                )));
+                return Err(type_err_for(
+                    other,
+                    format!("sum expects numbers, found {}", type_name(other)),
+                ));
             }
         }
     }
@@ -1026,10 +1050,13 @@ pub fn to_cents(value: &RRValue) -> Result<i64, ExprError> {
             .ok_or_else(|| type_err("amount out of range")),
         RRValue::Float(f) => parse_cents(&format!("{f}")),
         RRValue::String(s) => parse_cents(s),
-        other => Err(type_err(format!(
-            "to_cents expects a number or string, found {}",
-            other.type_name()
-        ))),
+        other => Err(type_err_for(
+            other,
+            format!(
+                "to_cents expects a number or string, found {}",
+                type_name(other)
+            ),
+        )),
     }
 }
 
@@ -1232,14 +1259,14 @@ mod tests {
             f.eval("$job.id").unwrap(),
             RRValue::from(Uuid::nil().to_string())
         );
-        assert!(matches!(
-            f.eval("$nope.x"),
-            Err(ExprError::MissingReference { path }) if path == "$nope.x"
-        ));
-        assert!(matches!(
-            f.eval("unknown_node.x"),
-            Err(ExprError::MissingReference { .. })
-        ));
+        for missing in [
+            "$nope.x",
+            "$input.tags.9",
+            "unknown_node.x",
+            "unknown_node.$branch",
+        ] {
+            assert_eq!(f.eval(missing), Ok(RRValue::None), "{missing}");
+        }
         assert!(parse_expr("$input.$branch").is_err());
     }
 
@@ -1334,15 +1361,54 @@ mod tests {
     }
 
     #[test]
-    fn short_circuit_avoids_missing_errors() {
+    fn missing_references_are_null() {
         let f = Fixture::new();
         assert!(!f.is("exists(missing.x) && missing.x == 1"));
         assert!(f.is("!exists(missing.x) || missing.x == 1"));
-        assert!(matches!(
-            f.eval("missing.x == 1 && exists(missing.x)"),
-            Err(ExprError::MissingReference { .. })
-        ));
+        assert!(!f.is("missing.x == 1 && exists(missing.x)"));
+        assert!(f.is("$missing == null"));
+        assert!(!f.is("$missing == \"x\""));
+        assert!(f.is("$missing != \"x\""));
+        assert!(!f.is("exists($missing)"));
+        assert!(f.is("is_empty($missing)"));
+        assert!(!f.is("exists($missing) && contains($missing, \"a\")"));
+        assert_eq!(
+            f.eval(r#"map([{o: 1}, {}], "$item.o")"#).unwrap(),
+            rr_value!([1, RRValue::None])
+        );
         assert_eq!(f.eval("missing.x ?? $none ?? 7").unwrap(), RRValue::Int(7));
+    }
+
+    #[test]
+    fn null_operands_have_their_own_type_error() {
+        let f = Fixture::new();
+        for src in [
+            "$missing > 10",
+            "10 > $missing",
+            "lower($missing)",
+            "contains($missing, \"a\")",
+            "contains(\"a\", $missing)",
+            "!$missing",
+            "-$missing",
+            "$missing && true",
+            "false || $missing",
+            "len($missing)",
+            "first($missing)",
+            "to_cents($missing)",
+            "sum([1, $missing])",
+            "regex_extract(\"a\", \"a\", $missing)",
+            // `??` only replaces a null value, not an error.
+            "lower($missing) ?? \"\"",
+        ] {
+            let err = f.eval(src).unwrap_err();
+            assert!(err.is_null_type(), "{src}: {err:?}");
+            assert!(err.to_string().starts_with("type error: "), "{err}");
+        }
+        let condition = eval_bool(&parse_expr("$missing").unwrap(), &f.scope());
+        assert!(condition.unwrap_err().is_null_type());
+        for src in ["contains(42, \"a\")", "lower(1)", "$name > 1", "!$name"] {
+            assert!(matches!(f.eval(src), Err(ExprError::Type(_))), "{src}");
+        }
     }
 
     #[test]
@@ -1444,10 +1510,7 @@ mod tests {
             rr_value!([3, 3])
         );
         // Outside a helper, `$item` is still a field of `$`.
-        assert!(matches!(
-            f.eval("$item"),
-            Err(ExprError::MissingReference { .. })
-        ));
+        assert_eq!(f.eval("$item"), Ok(RRValue::None));
     }
 
     #[test]
@@ -1462,7 +1525,7 @@ mod tests {
             r#"sum([1, "2"])"#,
             r#"filter($name, "true")"#,
             "map([1], 2)",
-            r#"filter([1], "$missing.x")"#,
+            r#"filter([1], "$missing.x > 1")"#,
         ] {
             assert!(f.eval(src).is_err(), "{src} should fail");
         }
@@ -1478,10 +1541,10 @@ mod tests {
         ));
         // A dynamic expression string is parsed when evaluated: `$name` is "Ana", a
         // reference to a node that does not exist.
-        assert!(matches!(
-            f.eval("map([1], $name)"),
-            Err(ExprError::MissingReference { .. })
-        ));
+        assert_eq!(
+            f.eval("map([1], $name)").unwrap(),
+            rr_value!([RRValue::None])
+        );
         assert!(matches!(
             f.eval(r#"map([1], join(["$item", ">"], " "))"#),
             Err(ExprError::Type(_))

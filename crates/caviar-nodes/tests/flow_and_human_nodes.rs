@@ -66,6 +66,33 @@ async fn switch_routes_by_expression() {
     assert_eq!(h.branch(job, "route").await, "default");
     assert_eq!(h.output(job).await, json!({ "note": "nothing to see" }));
 
+    // Cases that cannot use null are false; other type errors still fail the node.
+    let strict = h
+        .workflow(
+            "null-safe router",
+            &[],
+            vec![
+                node(
+                    "route",
+                    "switch",
+                    json!({ "cases": [
+                        { "key": "big", "expr": "$amount > 10" },
+                        { "key": "edp", "expr": "contains(lower($vendor), \"edp\")" },
+                        { "key": "flag", "expr": "$urgent" },
+                        { "key": "code", "expr": "contains($input.code, \"x\")" },
+                    ] }),
+                    &[("default", "fallback")],
+                ),
+                node("fallback", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+    let job = h.run(strict, json!({})).await;
+    assert_eq!(h.branch(job, "route").await, "default");
+    let job = h.run(strict, json!({ "code": 42 })).await;
+    let error = h.live(job).await.last_error.unwrap();
+    assert!(error.contains("case `code`: type error"), "{error}");
+
     // A wired branch that is not a declared case fails validation.
     let bad = h
         .workflow(
@@ -411,6 +438,65 @@ async fn transform_templates_and_expressions() {
             .last_error
             .unwrap()
             .contains("field `amount_cents`")
+    );
+}
+
+#[tokio::test]
+async fn transform_outputs_null_for_missing_fields() {
+    let h = harness().await;
+    for (eval, missing) in [(true, "$nope.deep"), (false, "{{$nope.deep}}")] {
+        let wf = h
+            .workflow(
+                &format!("optional {eval}"),
+                &[],
+                vec![node(
+                    "shape",
+                    "transform",
+                    json!({ "eval_expressions": eval, "fields": {
+                        "gone": missing,
+                        "skipped": "{{not_run.value}}",
+                        "text": "Tracking: {{$nope}}",
+                    } }),
+                    &[],
+                )],
+            )
+            .await;
+        let job = h.run(wf, json!({ "other": 1 })).await;
+        assert_eq!(
+            h.output(job).await,
+            json!({ "gone": null, "skipped": null, "text": "Tracking: " })
+        );
+    }
+}
+
+#[tokio::test]
+async fn null_inputs_fail_only_when_required() {
+    let h = harness().await;
+    let input = json!({ "events": "custom.x", "data": "{{$nope}}", "split_array": "{{$nope}}" });
+    let optional = h
+        .workflow(
+            "optional null",
+            &[],
+            vec![node("emit", "emit_event", input, &[])],
+        )
+        .await;
+    let job = h.run(optional, json!({})).await;
+    assert_eq!(h.output(job).await, json!({ "emitted_count": 1 }));
+
+    let input = json!({ "events": "{{$nope}}" });
+    let required = h
+        .workflow(
+            "required null",
+            &[],
+            vec![node("emit", "emit_event", input, &[])],
+        )
+        .await;
+    let job = h.run(required, json!({})).await;
+    assert_eq!(h.status(job).await, JobStatus::Failed);
+    let error = h.live(job).await.last_error.unwrap();
+    assert!(
+        error.contains("required input `events` is missing or null"),
+        "{error}"
     );
 }
 

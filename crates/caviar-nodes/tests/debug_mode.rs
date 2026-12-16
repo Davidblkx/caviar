@@ -166,6 +166,38 @@ async fn breakpoint_pauses_hotswaps_previews_reruns_and_leaves_no_history() {
         json!("big")
     );
 
+    // Missing fields preview as they run: null in `transform`, false in `switch`.
+    let mut missing_def = updated_def.clone();
+    missing_def.nodes.get_mut("t2").unwrap().input = rr(json!({
+        "eval_expressions": true,
+        "fields": { "gone": "$nope.x", "text": "[{{$nope}}]" }
+    }));
+    missing_def.nodes.get_mut("sw").unwrap().input = rr(json!({
+        "cases": [
+            { "key": "big", "expr": "$nope > 10" },
+            { "key": "bad", "expr": "contains(42, \"x\")" }
+        ]
+    }));
+    let preview = h
+        .engine
+        .debug_preview(job.id, Some(missing_def.clone()), Some("t2".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.resolved_input.unwrap()["fields"],
+        json!({ "gone": null, "text": "[]" })
+    );
+    let preview = h
+        .engine
+        .debug_preview(job.id, Some(missing_def), Some("sw".into()))
+        .await
+        .unwrap()
+        .resolved_input
+        .unwrap();
+    assert_eq!(preview["matched_branch"], json!("default"));
+    assert_eq!(preview["cases"][0]["error"], json!(null));
+    assert!(preview["cases"][1]["error"].is_string());
+
     // Step forward with hot-swapped definition: runs ONLY t2 (not start or t1 again).
     h.engine
         .debug_advance(
