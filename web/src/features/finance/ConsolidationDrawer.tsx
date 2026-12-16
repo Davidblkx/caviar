@@ -265,7 +265,7 @@ function MatchForm({ invoices, onDone }: { invoices: Invoice[]; onDone: () => vo
               <li key={r.id}>
                 <label className={`flex cursor-pointer items-center gap-3 border-b border-subtle px-3 py-2 text-[12px] last:border-0 ${r.id === rowId ? "bg-accent-blue/10" : "hover:bg-hover"}`}>
                   <input type="radio" name="ledger-row" checked={r.id === rowId} onChange={() => setRowId(r.id)} className="accent-[var(--accent-blue)]" />
-                  <span className="w-20 shrink-0 text-muted">{formatDate(r.date)}</span>
+                  <span className="w-24 shrink-0 whitespace-nowrap tabular-nums text-muted">{formatDate(r.date)}</span>
                   <span className="min-w-0 flex-1 truncate text-bright">
                     {r.description}
                     {r.merchant && <span className="ml-1 text-muted">· {r.merchant}</span>}
@@ -315,7 +315,7 @@ function LinkedPayments({ invoices }: { invoices: Invoice[] }) {
             return (
               <li key={key} className="flex items-center gap-3 px-3 py-2 text-[12px]">
                 {invoices.length > 1 && <span className="w-28 truncate text-muted">{i.provider}</span>}
-                <span className="w-20 shrink-0 text-muted">{formatDate(a.date)}</span>
+                <span className="w-24 shrink-0 whitespace-nowrap tabular-nums text-muted">{formatDate(a.date)}</span>
                 <span className="min-w-0 flex-1 truncate">{a.description}</span>
                 <MoneyText cents={a.allocated_cents} currency={i.currency} />
                 <Button

@@ -3,17 +3,32 @@ export function shortId(id: string): string {
   return id.slice(-8);
 }
 
-export function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
 }
 
+function localYmd(d: Date): string {
+  return `${String(d.getFullYear()).padStart(4, "0")}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** `YYYY-MM-DD HH:mm` in the browser's time zone; plain dates stay as they are. */
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  if (PLAIN_DATE_RE.test(iso)) return iso;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${localYmd(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** `YYYY-MM-DD` in the browser's time zone. */
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   // Plain dates (YYYY-MM-DD) are calendar days: do not shift them by the time zone.
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00`) : new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
+  if (PLAIN_DATE_RE.test(iso)) return iso;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : localYmd(d);
 }
 
 /** "3m ago", "in 2h", "just now". */

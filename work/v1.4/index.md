@@ -45,7 +45,7 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
-| 01 | [01-display-dates.md](./01-display-dates.md) | — | Frontend `formatDate` (`YYYY-MM-DD`) & `formatDateTime` (`YYYY-MM-DD HH:mm`) + layout audit | ☐ |
+| 01 | [01-display-dates.md](./01-display-dates.md) | — | Frontend `formatDate` (`YYYY-MM-DD`) & `formatDateTime` (`YYYY-MM-DD HH:mm`) + layout audit | ☑ |
 | 02 | [02-mascot-branding.md](./02-mascot-branding.md) | — | Copy mascot assets to `web/public/`, wire favicon in `index.html`, replace icon in `AppShell` & `LoginPage` | ☐ |
 | 03 | [03-missing-values-null-default.md](./03-missing-values-null-default.md) | — | Backend missing references → `null`, null-safe `switch` cases, runtime required-field check | ☐ |
 | 04 | [04-expressions-catalog-and-validate-api.md](./04-expressions-catalog-and-validate-api.md) | — | Backend `GET /api/v1/expressions/functions` & `POST /api/v1/expressions/validate` + OpenAPI & hook | ☐ |

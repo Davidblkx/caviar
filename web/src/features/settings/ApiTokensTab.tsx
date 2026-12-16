@@ -86,7 +86,7 @@ export default function ApiTokensTab() {
                       <td className="px-2 py-2 text-xs text-muted" title={t.last_used_at ? formatDateTime(t.last_used_at) : undefined}>
                         {t.last_used_at ? relativeTime(t.last_used_at, now) : "never"}
                       </td>
-                      <td className="px-2 py-2 text-xs text-muted">
+                      <td className="px-2 py-2 text-xs whitespace-nowrap text-muted">
                         {t.expires_at ? (expired ? "expired " : "") + formatDateTime(t.expires_at) : "never"}
                       </td>
                       <td className="px-4 py-2 text-right">
