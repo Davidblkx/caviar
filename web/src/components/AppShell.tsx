@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Bell,
-  Briefcase,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -85,7 +84,7 @@ export default function AppShell() {
         }`}
       >
         <div className="flex h-12 items-center gap-2 border-b border-subtle px-4">
-          <Briefcase className="size-5 shrink-0 text-accent-blue" aria-hidden />
+          <img src="/caviar-256.png" alt="" aria-hidden="true" className="size-6 shrink-0 rounded object-contain" />
           {!collapsed && <span className="font-semibold tracking-wide text-bright">Caviar</span>}
         </div>
 

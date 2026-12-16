@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { Briefcase, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useAuth } from "../features/auth/AuthContext.tsx";
 import { ApiError, errorMessage } from "../api/client.ts";
 
@@ -46,8 +46,8 @@ export default function LoginPage() {
         onSubmit={onSubmit}
         className="flex w-80 flex-col gap-4 rounded-md border border-subtle bg-surface p-6 shadow-lg"
       >
-        <div className="flex items-center gap-2">
-          <Briefcase className="size-5 text-accent-blue" aria-hidden />
+        <div className="flex items-center gap-2.5">
+          <img src="/caviar-256.png" alt="" aria-hidden="true" className="size-7 shrink-0 rounded object-contain" />
           <h1 className="text-lg font-semibold text-bright">Caviar</h1>
         </div>
         <label className="flex flex-col gap-1.5 text-sm">
