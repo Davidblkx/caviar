@@ -52,7 +52,7 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 | 05 | [05-modal-expression-json-editor.md](./05-modal-expression-json-editor.md) | 04 | Frontend CodeMirror 6 `ExpressionEditorModal` (expression/template/JSON) + Studio Expand buttons | ☑ |
 | 06 | [06-download-run-export.md](./06-download-run-export.md) | — | Backend `GET /api/v1/jobs/{id}/export` with secret redaction + Export buttons in `JobDetailPage` & `DebugPanel` | ☑ |
 | 07 | [07-github-report-backend.md](./07-github-report-backend.md) | 06 | Backend GitHub config schema, `/api/v1/integrations/github/status` & `/issues` (orphan branch images + text/run attachments) | ☑ |
-| 08 | [08-github-report-modal-ui.md](./08-github-report-modal-ui.md) | 07 | Frontend sidebar "Report" button & `ReportIssueModal` (context, file/paste/screen-capture attachments, run JSON attach) | ☐ |
+| 08 | [08-github-report-modal-ui.md](./08-github-report-modal-ui.md) | 07 | Frontend sidebar "Report" button & `ReportIssueModal` (context, file/paste/screen-capture attachments, run JSON attach) | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -74,6 +74,9 @@ None — v1.4 requires no database schema migrations. (GitHub integration settin
 - **07**: Refusals by GitHub become `422` (`github_rejected`), never `401`, so the UI does not sign the user out. Network problems and GitHub `5xx` are `502`. A successful report returns `201`.
 - **07**: Text over 58,000 characters is cut and always goes to a comment, so it does not bury the report. The description is limited to 50,000 characters.
 - **07**: With base64 overhead, the 20 MB request limit allows about 14 MB of images in total, less than 5 images of 5 MB.
+- **08**: The modal limits images to 13 MB in total because of the request limit above. Closing it with unsent text or files asks for confirmation, and it hides itself while the screen is captured.
+- **08**: A paste that holds both plain text and an image (as some office apps produce) pastes the text. Only a paste without plain text is attached as an image.
+- **08**: The form says that a report to a public repository is public, and that only run fields named like secrets are redacted.
 
 ## Standard Verification Checklist (Every Task)
 

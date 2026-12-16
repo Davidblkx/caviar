@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Bell,
+  Flag,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -21,6 +22,7 @@ import { useTheme } from "../themes/ThemeContext.tsx";
 import { useAuth } from "../features/auth/AuthContext.tsx";
 import { useEventStream, type StreamStatus } from "../api/sse.ts";
 import { useWaitingJobs } from "../api/queries.ts";
+import ReportIssueModal from "../features/github/ReportIssueModal.tsx";
 
 interface NavItem {
   to: string;
@@ -61,6 +63,7 @@ export default function AppShell() {
   const setCollapsed = wide ? setWideCollapsed : setNarrowCollapsed;
   const { theme, cycleTheme } = useTheme();
   const { logout } = useAuth();
+  const [reportOpen, setReportOpen] = useState(false);
   const navigate = useNavigate();
   const stream = useEventStream();
   const waiting = useWaitingJobs().data?.waiting_user_count ?? 0;
@@ -123,6 +126,7 @@ export default function AppShell() {
         </nav>
 
         <div className="flex flex-col gap-0.5 border-t border-subtle p-2">
+          <SidebarButton icon={Flag} label="Report" collapsed={collapsed} onClick={() => setReportOpen(true)} />
           <SidebarButton icon={ThemeIcon} label={themeLabel} collapsed={collapsed} onClick={cycleTheme} />
           <SidebarButton
             icon={LogOut}
@@ -146,6 +150,7 @@ export default function AppShell() {
       <main className="flex min-w-0 flex-1 flex-col overflow-auto">
         <Outlet />
       </main>
+      {reportOpen && <ReportIssueModal onClose={() => setReportOpen(false)} />}
     </div>
   );
 }
