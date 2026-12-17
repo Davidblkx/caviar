@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
-import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, Pencil, Plus, Trash2, Wand2, X } from "lucide-react";
 import { api, call } from "../../api/client.ts";
-import { Button, Card, EmptyState, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
+import { useToast } from "../../components/Toast.tsx";
+import { Button, Card, EmptyState, ErrorBanner, Modal, Spinner, inputCls } from "../../components/ui.tsx";
 import { CategoryPill, Pill, confirmDelete } from "./common.tsx";
 import {
   blankToNull,
   byId,
+  plural,
   useCategories,
   useFinanceAction,
   useProviderMappings,
@@ -131,9 +133,19 @@ function CategoryForm({ category, onDone }: { category?: Category; onDone: () =>
 function MappingsCard({ mappings, categories }: { mappings: ProviderMapping[]; categories: Category[] }) {
   const { busy, run } = useFinanceAction();
   const [editing, setEditing] = useState<string | null>(null);
+  const [applyOpen, setApplyOpen] = useState(false);
   const categoryMap = byId(categories);
   return (
-    <Card title="Provider → category rules" bodyClassName="">
+    <Card
+      title="Provider → category rules"
+      actions={
+        <Button size="sm" icon={Wand2} disabled={mappings.length === 0} onClick={() => setApplyOpen(true)}>
+          Apply rules
+        </Button>
+      }
+      bodyClassName=""
+    >
+      {applyOpen && <ApplyRulesModal onClose={() => setApplyOpen(false)} />}
       <div className="border-b border-subtle p-3">
         {categories.length === 0 ? (
           <p className="text-xs text-muted">Create a category first.</p>
@@ -195,6 +207,72 @@ function MappingsCard({ mappings, categories }: { mappings: ProviderMapping[]; c
         </div>
       )}
     </Card>
+  );
+}
+
+function ApplyRulesModal({ onClose }: { onClose: () => void }) {
+  const [invoices, setInvoices] = useState(true);
+  const [ledger, setLedger] = useState(true);
+  const [override, setOverride] = useState(false);
+  const { busy, run } = useFinanceAction();
+  const toast = useToast();
+
+  const apply = async () => {
+    const res = await run("apply", () =>
+      call(
+        api.POST("/api/v1/finance/provider-mappings/apply", {
+          body: { apply_to_invoices: invoices, apply_to_ledger: ledger, override_existing: override },
+        }),
+      ),
+    );
+    if (!res) return;
+    const counts = [
+      ...(invoices ? [plural(res.invoices_updated, "invoice")] : []),
+      ...(ledger ? [plural(res.ledger_rows_updated, "ledger row")] : []),
+    ];
+    const none = res.invoices_updated + res.ledger_rows_updated === 0;
+    toast({ kind: "success", message: none ? "No items needed updating" : `Updated ${counts.join(" and ")}` });
+    onClose();
+  };
+
+  return (
+    <Modal
+      title="Apply provider rules"
+      onClose={onClose}
+      width="max-w-md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy === "apply"} disabled={!invoices && !ledger} onClick={() => void apply()}>
+            Apply rules
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <CheckOption label="Apply to invoices" hint="Matches against invoice provider" checked={invoices} onChange={setInvoices} />
+        <CheckOption label="Apply to ledger rows" hint="Matches against merchant, falling back to description" checked={ledger} onChange={setLedger} />
+        <hr className="border-subtle" />
+        <CheckOption
+          label="Override existing categories"
+          hint="Reassign items that already have a category when a rule matches. Items with no matching rule keep their current category."
+          checked={override}
+          onChange={setOverride}
+        />
+      </div>
+    </Modal>
+  );
+}
+
+function CheckOption({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 accent-[var(--accent-blue)]" />
+      <span className="flex flex-col gap-0.5">
+        <span className="text-[13px] text-bright">{label}</span>
+        <span className="text-xs text-muted">{hint}</span>
+      </span>
+    </label>
   );
 }
 

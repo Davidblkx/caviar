@@ -536,6 +536,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/finance/provider-mappings/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-applies every provider rule to stored invoices and/or ledger rows. */
+        post: operations["apply_mappings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/finance/provider-mappings/{id}": {
         parameters: {
             query?: never;
@@ -1290,6 +1307,23 @@ export interface components {
             scope: components["schemas"]["TokenScope"];
             /** @description Short visible prefix of the secret (e.g. `cvr_9fK2ab`) to identify it. */
             token_prefix: string;
+        };
+        ApplyProviderMappingsRequest: {
+            /** @description Update invoices whose `provider` matches a rule. */
+            apply_to_invoices?: boolean;
+            /** @description Update ledger rows whose `merchant` (or else `description`) matches a rule. */
+            apply_to_ledger?: boolean;
+            /**
+             * @description `false`: only rows without a category are updated. `true`: rows matching a rule are
+             *     reassigned too. Rows matching no rule always keep their category.
+             */
+            override_existing?: boolean;
+        };
+        ApplyProviderMappingsResponse: {
+            /** Format: int64 */
+            invoices_updated: number;
+            /** Format: int64 */
+            ledger_rows_updated: number;
         };
         /**
          * @description How the current request is authenticated.
@@ -4044,6 +4078,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderMappingDto"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    apply_mappings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyProviderMappingsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyProviderMappingsResponse"];
                 };
             };
             422: {

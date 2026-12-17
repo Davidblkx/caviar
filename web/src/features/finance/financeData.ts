@@ -122,6 +122,9 @@ export function byId<T extends { id: string }>(items: T[] | undefined): Map<stri
   return new Map((items ?? []).map((i) => [i.id, i]));
 }
 
+/** "1 invoice", "3 invoices". */
+export const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 /** Empty text → `null`, for optional string fields. */
 export const blankToNull = (s: string): string | null => (s.trim() === "" ? null : s.trim());
 

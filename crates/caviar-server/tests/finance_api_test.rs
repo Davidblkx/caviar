@@ -1003,3 +1003,137 @@ async fn summary_lists_upcoming_invoices() {
         (names(&["Today", "Last day"]), 1600)
     );
 }
+
+#[tokio::test]
+async fn apply_provider_mappings_to_stored_items() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let account = api.account().await;
+    let category =
+        |name: &'static str| api.id_of("/api/v1/finance/categories", json!({ "name": name }));
+    let utilities = category("Utilities").await;
+    let internet = category("Internet").await;
+    let other = category("Other").await;
+    // Created before the rules, so nothing is auto-assigned.
+    let invoice = |provider: &'static str, category: Option<&str>| {
+        let body = json!({
+            "provider": provider, "amount_cents": 100, "invoice_date": "2099-01-01",
+            "due_date": "2099-01-31", "category_id": category,
+        });
+        api.id_of("/api/v1/finance/invoices", body)
+    };
+    let inv_empty = invoice("EDP Comercial", None).await;
+    let inv_other = invoice("Vodafone", Some(&other)).await;
+    let inv_unmatched = invoice("Bakery", Some(&other)).await;
+    let inv_same = invoice("EDP", Some(&utilities)).await;
+    let row = |extra: Value| {
+        let (api, account) = (&api, &account);
+        async move {
+            api.expense(account, 100, extra).await["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let row_merchant = row(json!({ "merchant": "Vodafone", "description": "edp" })).await;
+    let row_description = row(json!({ "merchant": "Unknown", "description": "DD EDP 123" })).await;
+    let row_other = row(json!({ "description": "EDP", "category_id": other })).await;
+    let row_unmatched = row(json!({ "description": "Bakery" })).await;
+
+    let apply = |body: Value| {
+        let api = &api;
+        async move {
+            let (status, body) = api
+                .call(
+                    Method::POST,
+                    "/api/v1/finance/provider-mappings/apply",
+                    Some(body),
+                )
+                .await;
+            (
+                status,
+                body["invoices_updated"].as_u64(),
+                body["ledger_rows_updated"].as_u64(),
+            )
+        }
+    };
+    let category_of = |kind: &'static str, id: &str| {
+        let uri = format!("/api/v1/finance/{kind}/{id}");
+        let api = &api;
+        async move {
+            api.get(&uri).await["category_id"]
+                .as_str()
+                .map(str::to_owned)
+        }
+    };
+    // No rules yet: nothing to do.
+    assert_eq!(apply(json!({})).await, (StatusCode::OK, Some(0), Some(0)));
+    for (pattern, mode, cat) in [
+        ("edp", "contains", &utilities),
+        ("vodafone", "exact", &internet),
+    ] {
+        api.post(
+            &format!("{f}/provider-mappings"),
+            json!({ "provider_pattern": pattern, "match_mode": mode, "category_id": cat }),
+        )
+        .await;
+    }
+
+    // Targets can be left out, but not both.
+    assert_eq!(
+        apply(json!({ "apply_to_ledger": false })).await,
+        (StatusCode::OK, Some(1), Some(0))
+    );
+    assert_eq!(
+        category_of("invoices", &inv_empty).await.as_ref(),
+        Some(&utilities)
+    );
+    assert_eq!(category_of("ledger", &row_merchant).await, None);
+    assert_eq!(
+        apply(json!({ "apply_to_invoices": false, "apply_to_ledger": false }))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // Only empty categories by default; the merchant wins over the description.
+    assert_eq!(apply(json!({})).await, (StatusCode::OK, Some(0), Some(2)));
+    assert_eq!(
+        category_of("ledger", &row_merchant).await.as_ref(),
+        Some(&internet)
+    );
+    assert_eq!(
+        category_of("ledger", &row_description).await.as_ref(),
+        Some(&utilities)
+    );
+    assert_eq!(category_of("ledger", &row_unmatched).await, None);
+    assert_eq!(
+        category_of("ledger", &row_other).await.as_ref(),
+        Some(&other)
+    );
+    assert_eq!(
+        category_of("invoices", &inv_other).await.as_ref(),
+        Some(&other)
+    );
+
+    // Overriding changes matching items only, and does not count unchanged ones.
+    let all = json!({ "override_existing": true });
+    assert_eq!(apply(all.clone()).await, (StatusCode::OK, Some(1), Some(1)));
+    assert_eq!(
+        category_of("invoices", &inv_other).await.as_ref(),
+        Some(&internet)
+    );
+    assert_eq!(
+        category_of("invoices", &inv_unmatched).await.as_ref(),
+        Some(&other)
+    );
+    assert_eq!(
+        category_of("invoices", &inv_same).await.as_ref(),
+        Some(&utilities)
+    );
+    assert_eq!(
+        category_of("ledger", &row_other).await.as_ref(),
+        Some(&utilities)
+    );
+    assert_eq!(apply(all).await, (StatusCode::OK, Some(0), Some(0)));
+}

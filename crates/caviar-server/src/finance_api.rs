@@ -151,6 +151,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_categories, create_category))
         .routes(routes!(update_category, delete_category))
         .routes(routes!(list_mappings, create_mapping))
+        .routes(routes!(apply_mappings))
         .routes(routes!(update_mapping, delete_mapping))
         .routes(routes!(list_accounts, create_account))
         .routes(routes!(update_account, delete_account))
@@ -171,6 +172,18 @@ pub fn routes() -> OpenApiRouter<AppState> {
             delete_ledger_row
         ))
         .routes(routes!(summary))
+}
+
+// ----------------------------------------------------------------- provider mappings
+
+/// Re-applies every provider rule to stored invoices and/or ledger rows.
+#[utoipa::path(post, path = "/finance/provider-mappings/apply", request_body = ApplyProviderMappingsRequest, responses((status = 200, body = ApplyProviderMappingsResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
+async fn apply_mappings(
+    State(state): State<AppState>,
+    _: RequireFull,
+    ApiJson(req): ApiJson<ApplyProviderMappingsRequest>,
+) -> ApiResult<Json<ApplyProviderMappingsResponse>> {
+    Ok(Json(state.finance.apply_provider_mappings(req).await?))
 }
 
 // ----------------------------------------------------------------- budgets

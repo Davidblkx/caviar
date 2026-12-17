@@ -2110,6 +2110,45 @@
         }
       }
     },
+    "/api/v1/finance/provider-mappings/apply": {
+      "post": {
+        "tags": [
+          "finance"
+        ],
+        "summary": "Re-applies every provider rule to stored invoices and/or ledger rows.",
+        "operationId": "apply_mappings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyProviderMappingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyProviderMappingsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/finance/provider-mappings/{id}": {
       "put": {
         "tags": [
@@ -4604,6 +4643,42 @@
           "token_prefix": {
             "type": "string",
             "description": "Short visible prefix of the secret (e.g. `cvr_9fK2ab`) to identify it."
+          }
+        }
+      },
+      "ApplyProviderMappingsRequest": {
+        "type": "object",
+        "properties": {
+          "apply_to_invoices": {
+            "type": "boolean",
+            "description": "Update invoices whose `provider` matches a rule."
+          },
+          "apply_to_ledger": {
+            "type": "boolean",
+            "description": "Update ledger rows whose `merchant` (or else `description`) matches a rule."
+          },
+          "override_existing": {
+            "type": "boolean",
+            "description": "`false`: only rows without a category are updated. `true`: rows matching a rule are\nreassigned too. Rows matching no rule always keep their category."
+          }
+        }
+      },
+      "ApplyProviderMappingsResponse": {
+        "type": "object",
+        "required": [
+          "invoices_updated",
+          "ledger_rows_updated"
+        ],
+        "properties": {
+          "invoices_updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ledger_rows_updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

@@ -4,7 +4,7 @@
 //! Every mutation runs in one SQLite transaction together with the events it emits, so a
 //! subscribed workflow starts if and only if the change is committed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use caviar_protocol::finance::*;
@@ -65,6 +65,55 @@ fn month_bounds(first: NaiveDate) -> (NaiveDate, NaiveDate) {
 /// Text normalization used for provider patterns and lookups.
 pub fn normalize_provider(text: &str) -> String {
     text.trim().to_lowercase()
+}
+
+/// Every provider rule in memory, resolving like [`db::lookup_mapping`]: an exact pattern
+/// wins, then the longest `contains` one (ties: alphabetical).
+struct ProviderMatcher {
+    exact: HashMap<String, Uuid>,
+    contains: Vec<(String, Uuid)>,
+}
+
+impl ProviderMatcher {
+    fn new(mappings: Vec<ProviderMappingDto>) -> Self {
+        let mut exact = HashMap::new();
+        let mut contains = Vec::new();
+        for m in mappings {
+            match m.match_mode {
+                MatchMode::Exact => {
+                    exact.insert(m.provider_pattern, m.category_id);
+                }
+                MatchMode::Contains if m.provider_pattern.is_empty() => {}
+                MatchMode::Contains => contains.push((m.provider_pattern, m.category_id)),
+            }
+        }
+        // SQLite's `length` counts characters, not bytes.
+        contains.sort_by_cached_key(|(p, _)| (std::cmp::Reverse(p.chars().count()), p.clone()));
+        Self { exact, contains }
+    }
+
+    /// Category for `text`, which need not be normalized.
+    fn resolve(&self, text: &str) -> Option<Uuid> {
+        let text = normalize_provider(text);
+        if text.is_empty() {
+            return None;
+        }
+        self.exact.get(&text).copied().or_else(|| {
+            self.contains
+                .iter()
+                .find(|(pattern, _)| text.contains(pattern.as_str()))
+                .map(|(_, category)| *category)
+        })
+    }
+
+    /// The category to write to `candidate`, if a rule matches and would change it.
+    fn new_category(&self, candidate: &db::CategoryCandidate) -> Option<Uuid> {
+        candidate
+            .texts
+            .iter()
+            .find_map(|text| self.resolve(text))
+            .filter(|category| candidate.category_id != Some(*category))
+    }
 }
 
 fn invoice_change_event(old: InvoiceStatus, new: InvoiceStatus) -> &'static str {
@@ -290,6 +339,49 @@ impl FinanceService {
             return Err(FinanceError::NotFound("provider mapping"));
         }
         self.finish(tx, &MutationCtx::api(), &[]).await
+    }
+
+    /// Re-applies every rule to stored invoices and/or ledger rows. Items matching no rule
+    /// keep their category. Emits no per-item events, only one `domain.changed`.
+    pub async fn apply_provider_mappings(
+        &self,
+        req: ApplyProviderMappingsRequest,
+    ) -> Res<ApplyProviderMappingsResponse> {
+        if !req.apply_to_invoices && !req.apply_to_ledger {
+            return Err(FinanceError::Invalid(
+                "select at least one target (invoices or ledger rows)".into(),
+            ));
+        }
+        let only_empty = !req.override_existing;
+        let now = time::now();
+        let mut updated = ApplyProviderMappingsResponse {
+            invoices_updated: 0,
+            ledger_rows_updated: 0,
+        };
+        let mut tx = self.begin().await?;
+        let mappings = db::list_mappings(&mut tx).await?;
+        if mappings.is_empty() {
+            return Ok(updated);
+        }
+        let matcher = ProviderMatcher::new(mappings);
+        if req.apply_to_invoices {
+            for item in db::list_invoice_category_candidates(&mut tx, only_empty).await? {
+                if let Some(category) = matcher.new_category(&item) {
+                    db::update_invoice_category(&mut tx, item.id, category, now).await?;
+                    updated.invoices_updated += 1;
+                }
+            }
+        }
+        if req.apply_to_ledger {
+            for item in db::list_ledger_category_candidates(&mut tx, only_empty).await? {
+                if let Some(category) = matcher.new_category(&item) {
+                    db::update_ledger_category(&mut tx, item.id, category, now).await?;
+                    updated.ledger_rows_updated += 1;
+                }
+            }
+        }
+        self.finish(tx, &MutationCtx::api(), &[]).await?;
+        Ok(updated)
     }
 
     /// Category mapped to `text`: an exact pattern wins, then the longest `contains` one.
@@ -981,6 +1073,38 @@ mod tests {
             budget_period(BudgetFrequency::Yearly, d("2026-06-01")),
             (d("2026-01-01"), d("2026-12-31"))
         );
+    }
+
+    #[test]
+    fn provider_matcher_precedence() {
+        let rule = |pattern: &str, match_mode, n: u128| ProviderMappingDto {
+            id: Uuid::nil(),
+            provider_pattern: pattern.into(),
+            match_mode,
+            category_id: Uuid::from_u128(n),
+            category_name: None,
+            created_at: time::now(),
+            updated_at: time::now(),
+        };
+        let matcher = ProviderMatcher::new(vec![
+            rule("", MatchMode::Contains, 9),
+            rule("edp", MatchMode::Contains, 1),
+            rule("edp mobility", MatchMode::Contains, 2),
+            rule("edp mobility sa", MatchMode::Exact, 3),
+            rule("água", MatchMode::Contains, 4),
+            rule("luz e", MatchMode::Contains, 5),
+            rule("aaa", MatchMode::Contains, 6),
+            rule("bbb", MatchMode::Contains, 7),
+        ]);
+        let cat = |text: &str| matcher.resolve(text).map(|u| u.as_u128());
+        assert_eq!(cat("  EDP Comercial "), Some(1));
+        assert_eq!(cat("EDP Mobility"), Some(2));
+        assert_eq!(cat("EDP Mobility SA"), Some(3));
+        assert_eq!(cat("EDP Mobility SA Lda"), Some(2));
+        // Length counts characters: "luz e" (5) beats "água" (4 characters, 5 bytes).
+        assert_eq!(cat("água luz e gás"), Some(5));
+        assert_eq!(cat("bbb aaa"), Some(6));
+        assert_eq!((cat("   "), cat("Vodafone")), (None, None));
     }
 
     #[test]

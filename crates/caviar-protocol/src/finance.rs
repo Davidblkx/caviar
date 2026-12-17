@@ -116,6 +116,26 @@ pub struct ProviderMappingInput {
     pub category_id: Uuid,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ApplyProviderMappingsRequest {
+    /// Update invoices whose `provider` matches a rule.
+    #[serde(default = "default_true")]
+    pub apply_to_invoices: bool,
+    /// Update ledger rows whose `merchant` (or else `description`) matches a rule.
+    #[serde(default = "default_true")]
+    pub apply_to_ledger: bool,
+    /// `false`: only rows without a category are updated. `true`: rows matching a rule are
+    /// reassigned too. Rows matching no rule always keep their category.
+    #[serde(default)]
+    pub override_existing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ApplyProviderMappingsResponse {
+    pub invoices_updated: u64,
+    pub ledger_rows_updated: u64,
+}
+
 // ----------------------------------------------------------------- accounts & cards
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

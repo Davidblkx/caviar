@@ -313,6 +313,100 @@ pub async fn lookup_mapping(conn: &mut Conn, normalized: &str) -> Res<Option<Pro
     row.as_ref().map(mapping).transpose()
 }
 
+/// An invoice or ledger row whose category provider rules may set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryCandidate {
+    pub id: Uuid,
+    /// Texts to match, most specific first.
+    pub texts: Vec<String>,
+    pub category_id: Option<Uuid>,
+}
+
+/// Invoices as candidates for provider rules, matched by provider.
+pub async fn list_invoice_category_candidates(
+    conn: &mut Conn,
+    only_empty: bool,
+) -> Res<Vec<CategoryCandidate>> {
+    let rows = sqlx::query(
+        "SELECT id, provider, category_id FROM invoices WHERE ? = 0 OR category_id IS NULL",
+    )
+    .bind(only_empty)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(CategoryCandidate {
+                id: id(r, "id")?,
+                texts: vec![r.try_get("provider")?],
+                category_id: opt_id(r, "category_id")?,
+            })
+        })
+        .collect()
+}
+
+/// Ledger rows as candidates for provider rules, matched by merchant, then description.
+pub async fn list_ledger_category_candidates(
+    conn: &mut Conn,
+    only_empty: bool,
+) -> Res<Vec<CategoryCandidate>> {
+    let rows = sqlx::query(
+        "SELECT id, merchant, description, category_id FROM ledger_rows
+         WHERE ? = 0 OR category_id IS NULL",
+    )
+    .bind(only_empty)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            let merchant: Option<String> = r.try_get("merchant")?;
+            Ok(CategoryCandidate {
+                id: id(r, "id")?,
+                texts: merchant
+                    .into_iter()
+                    .chain([r.try_get("description")?])
+                    .collect(),
+                category_id: opt_id(r, "category_id")?,
+            })
+        })
+        .collect()
+}
+
+pub async fn update_invoice_category(
+    conn: &mut Conn,
+    id: Uuid,
+    category_id: Uuid,
+    now: DateTime<Utc>,
+) -> Res<()> {
+    set_category(conn, "invoices", id, category_id, now).await
+}
+
+pub async fn update_ledger_category(
+    conn: &mut Conn,
+    id: Uuid,
+    category_id: Uuid,
+    now: DateTime<Utc>,
+) -> Res<()> {
+    set_category(conn, "ledger_rows", id, category_id, now).await
+}
+
+async fn set_category(
+    conn: &mut Conn,
+    table: &'static str,
+    id: Uuid,
+    category_id: Uuid,
+    now: DateTime<Utc>,
+) -> Res<()> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET category_id = ?, updated_at = ? WHERE id = ?"
+    )))
+    .bind(category_id.to_string())
+    .bind(fmt_ts(now))
+    .bind(id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 // ======================================================================= accounts
 
 fn account(row: &SqliteRow) -> Res<AccountDto> {
