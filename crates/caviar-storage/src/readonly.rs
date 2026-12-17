@@ -44,7 +44,13 @@ const FORBIDDEN: [&str; 17] = [
 
 /// Credentials, which workflows have no business reading, and the table-valued function
 /// that exposes raw database pages.
-const HIDDEN_TABLES: [&str; 3] = ["sessions", "api_tokens", "sqlite_dbpage"];
+const HIDDEN_TABLES: [&str; 5] = [
+    "sessions",
+    "api_tokens",
+    "sqlite_dbpage",
+    "sqlite_dbdata",
+    "sqlite_dbptr",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadonlyQueryError {
@@ -97,7 +103,7 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
         // kind of quotes makes no difference.
         let (Token::Word { text, .. } | Token::Quoted(text)) = token;
         let text = text.to_lowercase();
-        if HIDDEN_TABLES.contains(&text.as_str()) {
+        if HIDDEN_TABLES.contains(&text.as_str()) || text.starts_with("pragma_") {
             return Err(format!("`{text}` cannot be queried"));
         }
         // `replace(…)` is also a harmless string function.
@@ -116,10 +122,14 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
 
 /// Splits `sql` into the tokens worth checking and a copy without comments and final `;`.
 fn scan(sql: &str) -> Result<(String, Vec<Token>), String> {
+    if sql.contains('\0') {
+        return Err("the query contains a NUL character".into());
+    }
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
     let mut out = String::with_capacity(sql.len());
     let mut tokens = Vec::new();
     let mut ended = false;
+    let mut paren_depth: i64 = 0;
     let mut chars = sql.chars().peekable();
     while let Some(c) = chars.next() {
         if c.is_whitespace() {
@@ -180,8 +190,22 @@ fn scan(sql: &str) -> Result<(String, Vec<Token>), String> {
                 let call = chars.clone().find(|c| !c.is_whitespace()) == Some('(');
                 tokens.push(Token::Word { text, call });
             }
+            '(' => {
+                paren_depth += 1;
+                out.push(c);
+            }
+            ')' => {
+                paren_depth -= 1;
+                if paren_depth < 0 {
+                    return Err("unmatched `)` in query".into());
+                }
+                out.push(c);
+            }
             c => out.push(c),
         }
+    }
+    if paren_depth != 0 {
+        return Err("unclosed `(` in query".into());
     }
     Ok((out.trim().to_owned(), tokens))
 }
@@ -215,7 +239,8 @@ async fn run_with_limit(
     let deadline = Instant::now() + max_duration;
     guard.enable(deadline).await?;
     let result = fetch(&mut guard.conn, &wrapped, params, max_rows).await;
-    let interrupted = result.is_err() && Instant::now() >= deadline;
+    let interrupted =
+        matches!(result, Err(ReadonlyQueryError::Sql(_))) && Instant::now() >= deadline;
     guard.disable().await;
     if interrupted {
         return Err(ReadonlyQueryError::TimedOut(max_duration));
@@ -408,6 +433,14 @@ mod tests {
             "SELECT * FROM `sessions`",
             "SELECT * FROM 'sessions'",
             "SELECT * FROM/**/sessions",
+            "SELECT * FROM pragma_database_list",
+            "SELECT * FROM PRAGMA_TABLE_INFO('invoices')",
+            "SELECT * FROM sqlite_dbdata",
+            "SELECT * FROM sqlite_dbptr",
+            "SELECT * FROM \"sessions\0\"",
+            "SELECT 'a\0b'",
+            "SELECT 1) UNION ALL SELECT 2 FROM (SELECT 3",
+            "SELECT (1 + 2",
         ] {
             assert!(validate_readonly_sql(sql).is_err(), "{sql}");
         }

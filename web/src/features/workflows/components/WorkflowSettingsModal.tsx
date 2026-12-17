@@ -35,6 +35,7 @@ export default function WorkflowSettingsModal({
   const types = useCustomTypes();
   const folders = useWorkflowFolders();
   const missingType = !!draft.input_type_id && !!types.data && !types.data.some((t) => t.id === draft.input_type_id);
+  const missingFolder = !!draft.folder_id && !!folders.data && !folders.data.some((f) => f.id === draft.folder_id);
   const listId = "caviar-event-names";
 
   const addEvent = (name: string) => {
@@ -75,7 +76,14 @@ export default function WorkflowSettingsModal({
             onChange={(e) => setDraft({ ...draft, description: e.target.value })}
           />
         </Field>
-        <Field label="Folder" hint="Visual organization only: sub-workflows are linked by id, wherever they are.">
+        <Field
+          label="Folder"
+          hint={
+            missingFolder
+              ? "The selected folder was deleted: choose another or Root."
+              : "Visual organization only: sub-workflows are linked by id, wherever they are."
+          }
+        >
           <FolderSelect folders={folders.data ?? []} value={draft.folder_id ?? null} onChange={(folder_id) => setDraft((d) => ({ ...d, folder_id }))} />
         </Field>
         <Field

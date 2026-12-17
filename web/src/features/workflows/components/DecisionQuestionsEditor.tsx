@@ -52,7 +52,7 @@ function blankQuestion(type: QuestionType, instructions: unknown = ""): Spec {
 
 /** Which field holds the options tells where they come from. */
 function sourceOf(spec: Spec): ChoiceSource {
-  if ("enum_type_id" in spec) return "enum";
+  if (typeof spec.enum_type_id === "string") return "enum";
   return typeof spec.criteria === "string" ? "expression" : "static";
 }
 
@@ -78,7 +78,7 @@ export default function DecisionQuestionsEditor({
   const commit = (next: Row[]) => {
     setRows(next);
     const out: Record<string, Spec> = {};
-    for (const r of next) if (r.id && !(r.id in out)) out[r.id] = r.spec;
+    for (const r of next) if (r.id && !Object.hasOwn(out, r.id)) out[r.id] = r.spec;
     onChange(Object.keys(out).length > 0 ? out : undefined);
   };
   const patch = (key: number, p: Partial<Row>) => commit(rows.map((r) => (r.key === key ? { ...r, ...p } : r)));
@@ -205,9 +205,12 @@ function YesNoSettings({ spec, onSpec }: { spec: Spec; onSpec: (spec: Spec) => v
     const next = { ...spec, criteria: Object.fromEntries(Object.entries(texts).filter(([, v]) => v !== "")) };
     onSpec(without(next, "true_description", "false_description", ...(Object.keys(next.criteria).length === 0 ? ["criteria"] : [])));
   };
-  const set = description("true_description") || description("false_description") || spec.threshold !== undefined;
+  const hasSettings = Boolean(description("true_description") || description("false_description") || spec.threshold !== undefined);
+  const [open, setOpen] = useState(hasSettings);
+  const threshold = typeof spec.threshold === "number" ? spec.threshold : undefined;
+  const badThreshold = threshold !== undefined && (Number.isNaN(threshold) || threshold < 0 || threshold > 1);
   return (
-    <details open={!!set || undefined} className="text-[12px]">
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="text-[12px]">
       <summary className="cursor-pointer text-[11px] text-muted hover:text-bright">What counts as yes (optional)</summary>
       <div className="mt-2 flex flex-col gap-1.5">
         {[
@@ -226,15 +229,21 @@ function YesNoSettings({ spec, onSpec }: { spec: Spec; onSpec: (spec: Spec) => v
             min={0}
             max={1}
             step="any"
-            className={inputCls("h-7 w-24 font-mono text-[12px]")}
+            className={inputCls(`h-7 w-24 font-mono text-[12px] ${badThreshold ? "border-accent-red" : ""}`)}
             placeholder="0.5"
-            value={typeof spec.threshold === "number" ? spec.threshold : ""}
-            onChange={(e) =>
-              onSpec(e.target.value === "" ? without(spec, "threshold") : { ...spec, threshold: Number(e.target.value) })
-            }
+            value={threshold !== undefined && !Number.isNaN(threshold) ? threshold : ""}
+            onChange={(e) => {
+              if (e.target.value === "") {
+                onSpec(without(spec, "threshold"));
+                return;
+              }
+              const n = Number(e.target.value);
+              if (!Number.isNaN(n)) onSpec({ ...spec, threshold: n });
+            }}
           />
           <span className="text-[11px] text-muted">Yes from this probability</span>
         </label>
+        {badThreshold && <span className="pl-22 text-[11px] text-accent-red">Must be between 0 and 1.</span>}
       </div>
     </details>
   );
@@ -337,7 +346,7 @@ function StaticOptions({ criteria, onChange }: { criteria: unknown; onChange: (c
     const out: Record<string, string> = {};
     for (const r of next) {
       const name = r.name.trim();
-      if (name && !(name in out)) out[name] = r.description;
+      if (name && !Object.hasOwn(out, name)) out[name] = r.description;
     }
     onChange(out);
   };

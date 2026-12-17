@@ -64,7 +64,7 @@ export default function FinancePage() {
         <Tabs tabs={[...TABS]} value={tab} onChange={selectTab} className="overflow-x-auto px-6 pt-3" />
         <div className="min-h-0 flex-1 overflow-auto p-6">
           {tab === "overview" && <FinanceOverviewTab owner={owner} />}
-          {tab === "invoices" && <InvoicesTab owner={owner} />}
+          {tab === "invoices" && <InvoicesTab key={owner} owner={owner} />}
           {tab === "ledger" && <LedgerTab owner={owner} />}
           {tab === "accounts" && <AccountsCardsTab />}
           {tab === "categories" && <CategoriesMappingsTab />}

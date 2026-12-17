@@ -54,6 +54,7 @@ function kindError(kind: TypeFieldKind): string | null {
 export default function TypeFormDrawer({
   type,
   defaultKind = "struct",
+  lockKind = false,
   typesById,
   busy,
   error,
@@ -63,6 +64,8 @@ export default function TypeFormDrawer({
   type: CustomType | null;
   /** Kind a new type starts as. */
   defaultKind?: CustomTypeKind;
+  /** Keep the kind fixed (used when creating a type from a kind-filtered picker). */
+  lockKind?: boolean;
   typesById: TypesById;
   busy: boolean;
   error: unknown;
@@ -152,7 +155,7 @@ export default function TypeFormDrawer({
     >
       <div className="flex flex-col gap-4">
         {error !== null && error !== undefined && <ErrorBanner error={error} />}
-        {type ? (
+        {type || lockKind ? (
           <TypeKindBadge kind={kind} className="self-start" />
         ) : (
           <div className="flex gap-1 self-start rounded border border-subtle bg-canvas p-0.5" role="group" aria-label="Kind of type">

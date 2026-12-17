@@ -380,6 +380,9 @@ impl FinanceService {
                 }
             }
         }
+        if updated.invoices_updated == 0 && updated.ledger_rows_updated == 0 {
+            return Ok(updated);
+        }
         self.finish(tx, &MutationCtx::api(), &[]).await?;
         Ok(updated)
     }

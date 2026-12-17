@@ -83,7 +83,7 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
     setSelected(new Set());
   };
 
-  const error = invoices.error ?? users.error ?? categories.error;
+  const error = invoices.error ?? users.error ?? categories.error ?? mappings.error;
   const rows = invoices.data ?? [];
   // Only invoices still on screen can stay selected.
   const chosen = rows.filter((i) => selected.has(i.id));
@@ -124,11 +124,11 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
             </button>
           ))}
         </div>
-        <select className={inputCls("w-44")} value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(0); }} aria-label="Filter by category">
+        <select className={inputCls("w-44")} value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(0); setSelected(new Set()); }} aria-label="Filter by category">
           <option value="">All categories</option>
           {(categories.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
-        <input className={inputCls("w-52")} placeholder="Search provider" value={provider} onChange={(e) => { setProvider(e.target.value); setPage(0); }} aria-label="Search provider" />
+        <input className={inputCls("w-52")} placeholder="Search provider" value={provider} onChange={(e) => { setProvider(e.target.value); setPage(0); setSelected(new Set()); }} aria-label="Search provider" />
         <div className="ml-auto flex flex-wrap justify-end gap-2">
           {chosenOpen.length > 0 && (
             <Button icon={Link2} onClick={() => setReconciling(chosenOpen.map((i) => i.id))}>
@@ -260,9 +260,9 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
       )}
       {(page > 0 || rows.length === PAGE) && (
         <div className="flex items-center justify-end gap-2 text-xs text-muted">
-          <Button size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Newer</Button>
+          <Button size="sm" disabled={page === 0} onClick={() => { setPage(page - 1); setSelected(new Set()); }}>Newer</Button>
           <span>Page {page + 1}</span>
-          <Button size="sm" disabled={rows.length < PAGE} onClick={() => setPage(page + 1)}>Older</Button>
+          <Button size="sm" disabled={rows.length < PAGE} onClick={() => { setPage(page + 1); setSelected(new Set()); }}>Older</Button>
         </div>
       )}
       {linkedId && linked.error && <ErrorBanner error={linked.error} />}

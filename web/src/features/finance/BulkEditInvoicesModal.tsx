@@ -79,7 +79,7 @@ export default function BulkEditInvoicesModal({
           </select>
         </OptIn>
         <OptIn label="For" checked={updateUser} onChange={setUpdateUser}>
-          <UserSelect users={users} value={userId} onChange={setUserId} />
+          <UserSelect users={users} value={userId} onChange={setUserId} ariaLabel="New owner" />
         </OptIn>
         <OptIn
           label="Status"

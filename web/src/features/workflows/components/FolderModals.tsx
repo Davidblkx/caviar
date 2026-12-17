@@ -16,10 +16,17 @@ export function FolderSelect({
   excludeSubtreeOf?: string;
   onChange: (folderId: string | null) => void;
 }) {
+  const options = folderTreeOptions(folders, excludeSubtreeOf);
+  const missing = !!value && !options.some((o) => o.id === value);
   return (
     <select className={inputClass} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} aria-label="Folder">
       <option value="">{ROOT_LABEL} (no folder)</option>
-      {folderTreeOptions(folders, excludeSubtreeOf).map((o) => (
+      {missing && (
+        <option value={value} disabled>
+          Deleted folder
+        </option>
+      )}
+      {options.map((o) => (
         <option key={o.id} value={o.id}>
           {o.label}
         </option>
@@ -49,7 +56,10 @@ export function FolderFormModal({
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   // Runs after the modal focused its panel.
-  useEffect(() => input.current?.select(), []);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
 
   const submit = async () => {
     if (!name.trim() || busy) return;

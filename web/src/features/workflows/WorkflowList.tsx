@@ -86,6 +86,9 @@ export default function WorkflowList() {
       toast({ kind: "error", message: errorMessage(e) });
       return false;
     } finally {
+      // Drop cached workflow detail snapshots so opening Studio fetches the updated folder/status
+      // instead of mounting with stale cached data.
+      queryClient.removeQueries({ queryKey: ["workflows"], predicate: (q) => q.queryKey.length > 1 });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["workflows"] }),
         queryClient.invalidateQueries({ queryKey: ["workflow-folders"] }),
@@ -205,13 +208,17 @@ export default function WorkflowList() {
       setDropTarget(target);
     },
     onDragLeave: (e: DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(undefined);
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDropTarget((cur) => (cur === target ? undefined : cur));
+      }
     },
     onDrop: (e: DragEvent) => {
       if (!dragged || !canDrop(target)) return;
       e.preventDefault();
+      const item = dragged;
+      setDragged(null);
       setDropTarget(undefined);
-      void move(dragged, target);
+      void move(item, target);
     },
   });
   const dropClass = (target: string | null) => (dropTarget === target ? "bg-accent-blue/10 ring-1 ring-accent-blue ring-inset" : "");
@@ -222,6 +229,7 @@ export default function WorkflowList() {
       <Link
         to={folderUrl(id)}
         draggable={false}
+        onClick={() => setQuery("")}
         aria-current={here ? "page" : undefined}
         className={`max-w-56 truncate rounded px-1.5 py-1 ${here ? "font-medium text-bright" : "text-muted hover:text-accent-blue"} ${dropClass(id)}`}
         {...dropProps(id)}

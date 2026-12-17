@@ -173,7 +173,7 @@ const DECISION_ANSWERS: Record<string, Pick<NodeField, "name" | "value_type" | "
 function decisionOutput(output: NodeField[], input: Record<string, unknown>): NodeField[] {
   const batchOnly = new Set(["results", "total", "low_confidence_count"]);
   const single = new Set(["answers", "confidence", ...Object.values(DECISION_ANSWERS).flatMap((fields) => fields.map((f) => f.name))]);
-  const batch = input.items !== undefined && input.items !== null && input.items !== "";
+  const batch = input.items !== undefined && input.items !== null && (typeof input.items !== "string" || input.items.trim() !== "");
   if (batch) return output.filter((f) => !single.has(f.name));
 
   const questions = Object.entries(isObject(input.questions) ? input.questions : {});

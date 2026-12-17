@@ -95,6 +95,7 @@ export default function TypePicker({
           key={open === "edit" && selected ? selected.id : "new"}
           type={open === "edit" ? (selected ?? null) : null}
           defaultKind={filterKind}
+          lockKind
           typesById={typesById}
           busy={create.isPending || update.isPending}
           error={open === "new" ? create.error : update.error}

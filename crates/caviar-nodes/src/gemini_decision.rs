@@ -277,9 +277,22 @@ pub struct ParsedDecision {
 
 /// Why the API did not evaluate the questions, if it blocked the input.
 fn block_reason(json: &Value) -> Option<String> {
-    let feedback = &json["prompt_feedback"];
-    let reason = feedback["block_reason"].as_str()?;
-    let detail = feedback["block_reason_message"].as_str().unwrap_or(reason);
+    let feedback = json
+        .get("prompt_feedback")
+        .or_else(|| json.get("promptFeedback"))?;
+    let reason = feedback
+        .get("block_reason")
+        .or_else(|| feedback.get("blockReason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && *r != "BLOCK_REASON_UNSPECIFIED" && *r != "NONE")?;
+    let detail = feedback
+        .get("block_reason_message")
+        .or_else(|| feedback.get("blockReasonMessage"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(reason);
     Some(format!("Gemini blocked the input ({detail})"))
 }
 
@@ -447,7 +460,11 @@ struct Request<'a> {
 
 impl Request<'_> {
     async fn send(&self, input: &RRValue) -> Result<ParsedDecision, Box<NodeOutcome>> {
-        let input = format_input(input, self.max_input_chars).map_err(failed)?;
+        let formatted = format_input(input, self.max_input_chars).map_err(failed)?;
+        self.send_formatted(formatted).await
+    }
+
+    async fn send_formatted(&self, input: String) -> Result<ParsedDecision, Box<NodeOutcome>> {
         let questions: BTreeMap<&str, &Value> = self
             .questions
             .iter()
@@ -648,11 +665,20 @@ impl Node for GeminiDecision {
                 Err(outcome) => return *outcome,
             },
             (None, Some(RRValue::Array(items))) => {
+                // Validate and format all items up front so an invalid trailing item fails
+                // fast without firing unnecessary API calls.
+                let mut formatted = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    match format_input(item, request.max_input_chars) {
+                        Ok(text) => formatted.push(text),
+                        Err(e) => return *at_item(i, failed(e)),
+                    }
+                }
                 let request = &request;
-                let decisions: Result<Vec<_>, _> = stream::iter(0..items.len())
-                    .map(|i| async move {
+                let decisions: Result<Vec<_>, _> = stream::iter(formatted.into_iter().enumerate())
+                    .map(|(i, text)| async move {
                         request
-                            .send(&items[i])
+                            .send_formatted(text)
                             .await
                             .map_err(|outcome| at_item(i, outcome))
                     })
@@ -828,6 +854,15 @@ mod tests {
         }
         let blocked = json!({ "answers": {}, "prompt_feedback": { "block_reason": "safety" } });
         assert!(block_reason(&blocked).unwrap().contains("safety"));
+        let blocked_camel = json!({ "promptFeedback": { "blockReason": "SAFETY", "blockReasonMessage": "blocked" } });
+        assert!(block_reason(&blocked_camel).unwrap().contains("blocked"));
+        for not_blocked in [
+            json!({ "prompt_feedback": { "block_reason": "" } }),
+            json!({ "prompt_feedback": { "block_reason": "BLOCK_REASON_UNSPECIFIED" } }),
+            json!({ "promptFeedback": { "blockReason": "NONE" } }),
+        ] {
+            assert!(block_reason(&not_blocked).is_none(), "{not_blocked}");
+        }
         assert!(block_reason(&response).is_none());
     }
 }

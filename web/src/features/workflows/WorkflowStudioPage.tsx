@@ -288,7 +288,7 @@ function StudioEditor({
     (event, state) => {
       const source = state.fromNode?.id;
       const handle = state.fromHandle?.id;
-      if (state.isValid || state.fromHandle?.type !== "source" || !source || !handle) return;
+      if (state.isValid || state.toHandle || state.fromHandle?.type !== "source" || !source || !handle) return;
       const point = "changedTouches" in event ? event.changedTouches[0] : event;
       if (!point) return;
       const anchor = { x: point.clientX, y: point.clientY };

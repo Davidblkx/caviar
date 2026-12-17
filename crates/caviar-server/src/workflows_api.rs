@@ -9,8 +9,8 @@ use caviar_core::workflow::{WorkflowDefinition, WorkflowRecord, validate_workflo
 use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::jobs::JobSummaryDto;
 use caviar_protocol::workflows::*;
-use caviar_storage::workflow_folders::{WorkflowFolderRepo, WorkflowFolderRow};
-use caviar_storage::workflows::WorkflowRepo;
+use caviar_storage::workflow_folders::{FolderWriteError, WorkflowFolderRepo, WorkflowFolderRow};
+use caviar_storage::workflows::{WorkflowRepo, WorkflowWriteError};
 use rr_value::RRValue;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -114,40 +114,36 @@ async fn load(state: &AppState, id: Uuid) -> Result<WorkflowRecord, ApiError> {
     WorkflowRecord::from_row(row).map_err(ApiError::internal)
 }
 
-/// A workflow's input type must be a stored struct type.
-async fn check_input_type(state: &AppState, input: &WorkflowInput) -> Result<(), ApiError> {
-    if let Some(id) = input.input_type_id {
-        state.types.get_struct("`input_type_id`", id).await?;
-    }
-    Ok(())
-}
-
-/// A referenced folder (`field` of the request) must exist.
-async fn check_folder(
-    state: &AppState,
-    field: &str,
-    folder_id: Option<Uuid>,
-) -> Result<(), ApiError> {
-    match folder_id {
-        Some(id) if folder_repo(state).get(id).await?.is_none() => Err(ApiError::unprocessable(
-            "invalid_input",
-            format!("`{field}` refers to unknown folder {id}"),
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// Workflow names are unique across all folders. Checked here rather than by a unique
-/// index, so databases that already hold duplicates keep working.
-async fn check_name(state: &AppState, name: &str, own_id: Option<Uuid>) -> Result<(), ApiError> {
-    if repo(state).name_exists(name, own_id).await? {
-        return Err(ApiError::new(
+fn map_workflow_write_err(err: WorkflowWriteError) -> ApiError {
+    match err {
+        WorkflowWriteError::NotFound => ApiError::not_found("Workflow not found"),
+        WorkflowWriteError::UnknownInputType(_)
+        | WorkflowWriteError::InputTypeNotStruct(_)
+        | WorkflowWriteError::UnknownFolder(_) => {
+            ApiError::unprocessable("invalid_input", err.to_string())
+        }
+        WorkflowWriteError::DuplicateName(_) => ApiError::new(
             StatusCode::CONFLICT,
             "duplicate_workflow_name",
-            format!("A workflow named `{name}` already exists"),
-        ));
+            err.to_string(),
+        ),
+        WorkflowWriteError::Storage(e) => e.into(),
     }
-    Ok(())
+}
+
+fn map_folder_write_err(err: FolderWriteError) -> ApiError {
+    match err {
+        FolderWriteError::NotFound => ApiError::not_found("Folder not found"),
+        FolderWriteError::UnknownParent(_) | FolderWriteError::Cycle => {
+            ApiError::unprocessable("invalid_input", err.to_string())
+        }
+        FolderWriteError::DuplicateName(_) => ApiError::new(
+            StatusCode::CONFLICT,
+            "duplicate_folder_name",
+            err.to_string(),
+        ),
+        FolderWriteError::Storage(e) => e.into(),
+    }
 }
 
 /// Builds the record to store. A workflow may only be `active` when it is valid; drafts
@@ -227,13 +223,12 @@ async fn create_workflow(
     ApiJson(input): ApiJson<WorkflowInput>,
 ) -> Result<(StatusCode, Json<WorkflowDto>), ApiError> {
     let now = caviar_storage::time::now();
-    check_input_type(&state, &input).await?;
-    check_folder(&state, "folder_id", input.folder_id).await?;
     let record = build_record(&state, Uuid::now_v7(), input, now)?;
-    check_name(&state, &record.name, None).await?;
+    let row = record.to_row().map_err(ApiError::internal)?;
     repo(&state)
-        .create(&record.to_row().map_err(ApiError::internal)?)
-        .await?;
+        .create_checked(&row)
+        .await
+        .map_err(map_workflow_write_err)?;
     tracing::info!(workflow_id = %record.id, name = %record.name, status = %record.status, "workflow created");
     Ok((StatusCode::CREATED, Json(workflow_dto(&record)?)))
 }
@@ -265,17 +260,15 @@ async fn update_workflow(
     Path(id): Path<String>,
     ApiJson(input): ApiJson<WorkflowInput>,
 ) -> Result<Json<WorkflowDto>, ApiError> {
-    let current = load(&state, parse_id(&id)?).await?;
-    check_input_type(&state, &input).await?;
-    check_folder(&state, "folder_id", input.folder_id).await?;
-    let record = build_record(&state, current.id, input, current.created_at)?;
-    check_name(&state, &record.name, Some(current.id)).await?;
-    if !repo(&state)
-        .update(&record.to_row().map_err(ApiError::internal)?)
-        .await?
-    {
-        return Err(ApiError::not_found("Workflow not found"));
-    }
+    let id = parse_id(&id)?;
+    let now = caviar_storage::time::now();
+    let record = build_record(&state, id, input, now)?;
+    let row = record.to_row().map_err(ApiError::internal)?;
+    let updated = repo(&state)
+        .update_checked(&row)
+        .await
+        .map_err(map_workflow_write_err)?;
+    let record = WorkflowRecord::from_row(updated).map_err(ApiError::internal)?;
     tracing::info!(workflow_id = %record.id, status = %record.status, "workflow updated");
     Ok(Json(workflow_dto(&record)?))
 }
@@ -313,12 +306,12 @@ async fn move_workflow_folder(
     ApiJson(req): ApiJson<MoveWorkflowFolderRequest>,
 ) -> Result<Json<WorkflowSummaryDto>, ApiError> {
     let id = parse_id(&id)?;
-    check_folder(&state, "folder_id", req.folder_id).await?;
-    // A missing workflow is reported by `load`.
-    repo(&state)
-        .set_folder(id, req.folder_id, caviar_storage::time::now())
-        .await?;
-    Ok(Json(summary(&load(&state, id).await?)))
+    let updated = repo(&state)
+        .move_folder_checked(id, req.folder_id, caviar_storage::time::now())
+        .await
+        .map_err(map_workflow_write_err)?;
+    let record = WorkflowRecord::from_row(updated).map_err(ApiError::internal)?;
+    Ok(Json(summary(&record)))
 }
 
 // ----------------------------------------------------------------- folders
@@ -333,37 +326,12 @@ fn folder_dto(row: WorkflowFolderRow) -> WorkflowFolderDto {
     }
 }
 
-/// Validates a folder's name and parent; returns the trimmed name.
-async fn check_folder_input(
-    state: &AppState,
-    input: &WorkflowFolderInput,
-    own_id: Option<Uuid>,
-) -> Result<String, ApiError> {
-    let name = input.name.trim();
+fn require_folder_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
     if name.is_empty() {
         return Err(ApiError::unprocessable(
             "invalid_input",
             "`name` must not be empty",
-        ));
-    }
-    check_folder(state, "parent_id", input.parent_id).await?;
-    let folders = folder_repo(state);
-    if let (Some(own), Some(parent)) = (own_id, input.parent_id)
-        && folders.is_descendant(own, parent).await?
-    {
-        return Err(ApiError::unprocessable(
-            "invalid_input",
-            "Cannot move a folder into itself or one of its subfolders",
-        ));
-    }
-    if folders
-        .sibling_name_exists(input.parent_id, name, own_id)
-        .await?
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "duplicate_folder_name",
-            format!("A folder named `{name}` already exists here"),
         ));
     }
     Ok(name.to_owned())
@@ -391,16 +359,11 @@ async fn create_folder(
     _: RequireFull,
     ApiJson(input): ApiJson<WorkflowFolderInput>,
 ) -> Result<(StatusCode, Json<WorkflowFolderDto>), ApiError> {
-    let name = check_folder_input(&state, &input, None).await?;
-    let now = caviar_storage::time::now();
-    let row = WorkflowFolderRow {
-        id: Uuid::now_v7(),
-        name,
-        parent_id: input.parent_id,
-        created_at: now,
-        updated_at: now,
-    };
-    folder_repo(&state).create(&row).await?;
+    let name = require_folder_name(&input.name)?;
+    let row = folder_repo(&state)
+        .create_checked(name, input.parent_id, caviar_storage::time::now())
+        .await
+        .map_err(map_folder_write_err)?;
     Ok((StatusCode::CREATED, Json(folder_dto(row))))
 }
 
@@ -420,14 +383,11 @@ async fn update_folder(
     ApiJson(input): ApiJson<WorkflowFolderInput>,
 ) -> Result<Json<WorkflowFolderDto>, ApiError> {
     let id = parse_id(&id)?;
-    let folders = folder_repo(&state);
-    let not_found = || ApiError::not_found("Folder not found");
-    folders.get(id).await?.ok_or_else(not_found)?;
-    let name = check_folder_input(&state, &input, Some(id)).await?;
-    folders
-        .update(id, &name, input.parent_id, caviar_storage::time::now())
-        .await?;
-    let row = folders.get(id).await?.ok_or_else(not_found)?;
+    let name = require_folder_name(&input.name)?;
+    let row = folder_repo(&state)
+        .update_checked(id, name, input.parent_id, caviar_storage::time::now())
+        .await
+        .map_err(map_folder_write_err)?;
     Ok(Json(folder_dto(row)))
 }
 

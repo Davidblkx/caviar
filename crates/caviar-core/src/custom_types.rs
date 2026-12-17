@@ -517,6 +517,16 @@ impl CustomTypeService {
         compile_type_to_json_schema(id, &types)
     }
 
+    /// Loads all types once, verifies `id` exists and is a struct, and compiles its JSON Schema.
+    pub async fn compile_struct_schema(&self, what: &str, id: Uuid) -> Res<Value> {
+        let types = self.types_by_id().await?;
+        let Some(ty) = types.get(&id) else {
+            return Err(invalid(format!("{what} refers to unknown type {id}")));
+        };
+        expect_kind(what, ty, CustomTypeKind::Struct)?;
+        compile_type_to_json_schema(id, &types)
+    }
+
     pub async fn create(&self, input: CustomTypeInput) -> Res<CustomTypeDto> {
         let input = clean(input)?;
         let now = time::now();

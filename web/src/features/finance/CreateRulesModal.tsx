@@ -71,7 +71,13 @@ export default function CreateRulesModal({
   const [alsoApply, setAlsoApply] = useState(true);
   const { busy, run } = useFinanceAction();
   const toast = useToast();
+  // Remember rules already saved in an earlier attempt so retrying after a mid-loop error
+  // updates them instead of re-POSTing and hitting 409 Conflict.
+  const [savedRules, setSavedRules] = useState<Map<string, ProviderMapping>>(() => new Map());
   const existing = byPattern(existingMappings);
+  for (const [k, v] of savedRules) {
+    if (!existing.has(k)) existing.set(k, v);
+  }
 
   const patch = (index: number, change: Partial<Row>) =>
     setRows((all) => all.map((r, i) => (i === index ? { ...r, ...change } : r)));
@@ -88,33 +94,49 @@ export default function CreateRulesModal({
   const valid = categories.length > 0 && included.length > 0 && included.every((r) => !problem(r));
 
   const save = async () => {
-    const message = await run("create-rules", async () => {
+    const localSaved = new Map(savedRules);
+    const saved = await run("create-rules", async () => {
       let created = 0;
       let updated = 0;
-      for (const row of included) {
-        const rule = existing.get(normalizeProvider(row.pattern));
-        await saveProviderRule(rule, row.pattern, row.match_mode, row.category_id);
-        if (rule) updated += 1;
-        else created += 1;
+      try {
+        for (const row of included) {
+          const key = normalizeProvider(row.pattern);
+          const rule = existing.get(key) ?? localSaved.get(key);
+          const persisted = await saveProviderRule(rule, row.pattern, row.match_mode, row.category_id);
+          localSaved.set(key, persisted);
+          if (rule) updated += 1;
+          else created += 1;
+        }
+        return { created, updated };
+      } finally {
+        setSavedRules(new Map(localSaved));
       }
-      const parts = [
-        ...(created ? [`created ${plural(created, "rule")}`] : []),
-        ...(updated ? [`updated ${plural(updated, "rule")}`] : []),
-      ];
-      if (alsoApply) {
-        const res = await call(
+    });
+    if (!saved) return;
+    const parts = [
+      ...(saved.created ? [`created ${plural(saved.created, "rule")}`] : []),
+      ...(saved.updated ? [`updated ${plural(saved.updated, "rule")}`] : []),
+    ];
+    // Apply in a second step so if only applying fails, the modal still closes and rules
+    // aren't silently re-submitted as updates.
+    if (alsoApply) {
+      const res = await run("create-rules", () =>
+        call(
           api.POST("/api/v1/finance/provider-mappings/apply", {
             body: { apply_to_invoices: true, apply_to_ledger: true, override_existing: false },
           }),
-        );
-        if (res.invoices_updated) parts.push(`categorized ${plural(res.invoices_updated, "invoice")}`);
-        if (res.ledger_rows_updated) parts.push(`categorized ${plural(res.ledger_rows_updated, "ledger row")}`);
+        ),
+      );
+      if (res) {
+        const applied = [
+          ...(res.invoices_updated ? [plural(res.invoices_updated, "invoice")] : []),
+          ...(res.ledger_rows_updated ? [plural(res.ledger_rows_updated, "ledger row")] : []),
+        ];
+        if (applied.length > 0) parts.push(`categorized ${applied.join(" and ")}`);
       }
-      const text = parts.join(", ");
-      return text.charAt(0).toUpperCase() + text.slice(1);
-    });
-    if (message === undefined) return;
-    toast({ kind: "success", message });
+    }
+    const text = parts.join(", ");
+    if (text) toast({ kind: "success", message: text.charAt(0).toUpperCase() + text.slice(1) });
     onSuccess?.();
     onClose();
   };

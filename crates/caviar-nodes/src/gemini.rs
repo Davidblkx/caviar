@@ -322,12 +322,12 @@ impl Node for Gemini {
         };
         let type_id = try_node!(opt_uuid(&input, "output_type_id"));
         if let Some(id) = type_id {
-            let types = &ctx.domain.types;
-            let schema = match types.get_struct("`output_type_id`", id).await {
-                Ok(_) => types.json_schema(id).await,
-                Err(e) => Err(e),
-            };
-            match schema {
+            match ctx
+                .domain
+                .types
+                .compile_struct_schema("`output_type_id`", id)
+                .await
+            {
                 Ok(schema) => opts.schema = Some(schema),
                 Err(caviar_core::domain::DomainError::Invalid(m)) => {
                     return NodeOutcome::fail(m);

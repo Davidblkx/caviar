@@ -105,6 +105,128 @@ pub async fn get_in(
     row.map(|r| from_row(&r)).transpose()
 }
 
+pub async fn create_in(conn: &mut SqliteConnection, wf: &WorkflowRow) -> Result<(), StorageError> {
+    sqlx::query(
+        "INSERT INTO workflows (id, name, description, status, validation_errors_json, cron,
+                                subscribed_events_json, input_type_id, folder_id,
+                                definition_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(wf.id.to_string())
+    .bind(&wf.name)
+    .bind(&wf.description)
+    .bind(wf.status.as_str())
+    .bind(errors_json(&wf.validation_errors)?)
+    .bind(&wf.cron)
+    .bind(events_json(&wf.subscribed_events)?)
+    .bind(wf.input_type_id.map(|id| id.to_string()))
+    .bind(wf.folder_id.map(|id| id.to_string()))
+    .bind(&wf.definition_json)
+    .bind(fmt_ts(wf.created_at))
+    .bind(fmt_ts(wf.updated_at))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn update_in(
+    conn: &mut SqliteConnection,
+    wf: &WorkflowRow,
+) -> Result<bool, StorageError> {
+    let res = sqlx::query(
+        "UPDATE workflows SET name = ?, description = ?, status = ?, validation_errors_json = ?,
+                cron = ?, subscribed_events_json = ?, input_type_id = ?, folder_id = ?,
+                definition_json = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&wf.name)
+    .bind(&wf.description)
+    .bind(wf.status.as_str())
+    .bind(errors_json(&wf.validation_errors)?)
+    .bind(&wf.cron)
+    .bind(events_json(&wf.subscribed_events)?)
+    .bind(wf.input_type_id.map(|id| id.to_string()))
+    .bind(wf.folder_id.map(|id| id.to_string()))
+    .bind(&wf.definition_json)
+    .bind(fmt_ts(wf.updated_at))
+    .bind(wf.id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn name_exists_in(
+    conn: &mut SqliteConnection,
+    name: &str,
+    exclude_id: Option<Uuid>,
+) -> Result<bool, StorageError> {
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM workflows WHERE ?1 IS NULL OR id != ?1")
+            .bind(exclude_id.map(|id| id.to_string()))
+            .fetch_all(&mut *conn)
+            .await?;
+    let wanted = name_key(name);
+    Ok(names.iter().any(|n| name_key(n) == wanted))
+}
+
+pub async fn set_folder_in(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<bool, StorageError> {
+    let res = sqlx::query("UPDATE workflows SET folder_id = ?, updated_at = ? WHERE id = ?")
+        .bind(folder_id.map(|id| id.to_string()))
+        .bind(fmt_ts(now))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkflowWriteError {
+    #[error("Workflow not found")]
+    NotFound,
+    #[error("`input_type_id` refers to unknown type {0}")]
+    UnknownInputType(Uuid),
+    #[error("`input_type_id` expects a struct type, but `{0}` is an enum")]
+    InputTypeNotStruct(String),
+    #[error("`folder_id` refers to unknown folder {0}")]
+    UnknownFolder(Uuid),
+    #[error("A workflow named `{0}` already exists")]
+    DuplicateName(String),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+impl From<sqlx::Error> for WorkflowWriteError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Storage(e.into())
+    }
+}
+
+async fn validate_workflow_refs_in(
+    tx: &mut SqliteConnection,
+    input_type_id: Option<Uuid>,
+    folder_id: Option<Uuid>,
+) -> Result<(), WorkflowWriteError> {
+    if let Some(id) = input_type_id {
+        let Some(ty) = crate::custom_types::get(tx, id).await? else {
+            return Err(WorkflowWriteError::UnknownInputType(id));
+        };
+        if ty.kind != caviar_protocol::types::CustomTypeKind::Struct {
+            return Err(WorkflowWriteError::InputTypeNotStruct(ty.name));
+        }
+    }
+    if let Some(fid) = folder_id
+        && !crate::workflow_folders::exists_in(tx, fid).await?
+    {
+        return Err(WorkflowWriteError::UnknownFolder(fid));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkflowRepo {
     pool: SqlitePool,
@@ -115,52 +237,73 @@ impl WorkflowRepo {
         Self { pool }
     }
 
-    pub async fn create(&self, wf: &WorkflowRow) -> Result<(), StorageError> {
-        sqlx::query(
-            "INSERT INTO workflows (id, name, description, status, validation_errors_json, cron,
-                                    subscribed_events_json, input_type_id, folder_id,
-                                    definition_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(wf.id.to_string())
-        .bind(&wf.name)
-        .bind(&wf.description)
-        .bind(wf.status.as_str())
-        .bind(errors_json(&wf.validation_errors)?)
-        .bind(&wf.cron)
-        .bind(events_json(&wf.subscribed_events)?)
-        .bind(wf.input_type_id.map(|id| id.to_string()))
-        .bind(wf.folder_id.map(|id| id.to_string()))
-        .bind(&wf.definition_json)
-        .bind(fmt_ts(wf.created_at))
-        .bind(fmt_ts(wf.updated_at))
-        .execute(&self.pool)
-        .await?;
+    /// Atomically checks `input_type_id`, `folder_id`, and global name uniqueness, then inserts.
+    pub async fn create_checked(&self, wf: &WorkflowRow) -> Result<(), WorkflowWriteError> {
+        let mut tx = crate::begin_write(&self.pool).await?;
+        validate_workflow_refs_in(&mut tx, wf.input_type_id, wf.folder_id).await?;
+        if name_exists_in(&mut tx, &wf.name, None).await? {
+            return Err(WorkflowWriteError::DuplicateName(wf.name.clone()));
+        }
+        create_in(&mut tx, wf).await?;
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// Atomically verifies the workflow exists, validates references & unique name, then updates.
+    /// Keeps the existing `created_at` timestamp.
+    pub async fn update_checked(
+        &self,
+        wf: &WorkflowRow,
+    ) -> Result<WorkflowRow, WorkflowWriteError> {
+        let mut tx = crate::begin_write(&self.pool).await?;
+        let Some(current) = get_in(&mut tx, wf.id).await? else {
+            return Err(WorkflowWriteError::NotFound);
+        };
+        validate_workflow_refs_in(&mut tx, wf.input_type_id, wf.folder_id).await?;
+        if name_exists_in(&mut tx, &wf.name, Some(wf.id)).await? {
+            return Err(WorkflowWriteError::DuplicateName(wf.name.clone()));
+        }
+        let mut next = wf.clone();
+        next.created_at = current.created_at;
+        update_in(&mut tx, &next).await?;
+        tx.commit().await?;
+        Ok(next)
+    }
+
+    /// Atomically checks workflow existence, validates `folder_id`, updates `folder_id`, and
+    /// returns the updated row.
+    pub async fn move_folder_checked(
+        &self,
+        id: Uuid,
+        folder_id: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRow, WorkflowWriteError> {
+        let mut tx = crate::begin_write(&self.pool).await?;
+        if get_in(&mut tx, id).await?.is_none() {
+            return Err(WorkflowWriteError::NotFound);
+        }
+        if let Some(fid) = folder_id
+            && !crate::workflow_folders::exists_in(&mut tx, fid).await?
+        {
+            return Err(WorkflowWriteError::UnknownFolder(fid));
+        }
+        set_folder_in(&mut tx, id, folder_id, now).await?;
+        let updated = get_in(&mut tx, id)
+            .await?
+            .ok_or(WorkflowWriteError::NotFound)?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    pub async fn create(&self, wf: &WorkflowRow) -> Result<(), StorageError> {
+        let mut conn = self.pool.acquire().await?;
+        create_in(&mut conn, wf).await
     }
 
     /// Replaces every editable column. Returns `false` if the workflow does not exist.
     pub async fn update(&self, wf: &WorkflowRow) -> Result<bool, StorageError> {
-        let res = sqlx::query(
-            "UPDATE workflows SET name = ?, description = ?, status = ?, validation_errors_json = ?,
-                    cron = ?, subscribed_events_json = ?, input_type_id = ?, folder_id = ?,
-                    definition_json = ?, updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(&wf.name)
-        .bind(&wf.description)
-        .bind(wf.status.as_str())
-        .bind(errors_json(&wf.validation_errors)?)
-        .bind(&wf.cron)
-        .bind(events_json(&wf.subscribed_events)?)
-        .bind(wf.input_type_id.map(|id| id.to_string()))
-        .bind(wf.folder_id.map(|id| id.to_string()))
-        .bind(&wf.definition_json)
-        .bind(fmt_ts(wf.updated_at))
-        .bind(wf.id.to_string())
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected() > 0)
+        let mut conn = self.pool.acquire().await?;
+        update_in(&mut conn, wf).await
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<WorkflowRow>, StorageError> {
@@ -184,13 +327,8 @@ impl WorkflowRepo {
         name: &str,
         exclude_id: Option<Uuid>,
     ) -> Result<bool, StorageError> {
-        let names: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM workflows WHERE ?1 IS NULL OR id != ?1")
-                .bind(exclude_id.map(|id| id.to_string()))
-                .fetch_all(&self.pool)
-                .await?;
-        let wanted = name_key(name);
-        Ok(names.iter().any(|n| name_key(n) == wanted))
+        let mut conn = self.pool.acquire().await?;
+        name_exists_in(&mut conn, name, exclude_id).await
     }
 
     /// Moves a workflow to a folder (`None` = root). Returns `false` if it does not exist.
@@ -200,13 +338,8 @@ impl WorkflowRepo {
         folder_id: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<bool, StorageError> {
-        let res = sqlx::query("UPDATE workflows SET folder_id = ?, updated_at = ? WHERE id = ?")
-            .bind(folder_id.map(|id| id.to_string()))
-            .bind(fmt_ts(now))
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-        Ok(res.rows_affected() > 0)
+        let mut conn = self.pool.acquire().await?;
+        set_folder_in(&mut conn, id, folder_id, now).await
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool, StorageError> {

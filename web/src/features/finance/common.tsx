@@ -7,14 +7,16 @@ export function UserSelect({
   value,
   onChange,
   id,
+  ariaLabel,
 }: {
   users: FinanceUser[];
   value: string | null | undefined;
   onChange: (userId: string | null) => void;
   id?: string;
+  ariaLabel?: string;
 }) {
   return (
-    <select id={id} className={inputClass} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+    <select id={id} aria-label={ariaLabel} className={inputClass} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
       <option value="">Shared</option>
       {users.map((u) => (
         <option key={u.id} value={u.id}>
