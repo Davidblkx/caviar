@@ -720,6 +720,63 @@ impl Node for LookupCategory {
     }
 }
 
+/// Every category, with lookup shapes for classification nodes.
+pub struct ListCategories;
+
+#[async_trait]
+impl Node for ListCategories {
+    node_meta!(
+        "finance_list_categories",
+        "List categories",
+        "Lists all finance categories, plus ready-to-use `names` and `by_name` lookup maps \
+         for classification nodes."
+    );
+    fn inputs(&self) -> Vec<NodeField> {
+        vec![field(
+            "search",
+            T::String,
+            "Only categories whose name contains this text",
+        )]
+    }
+    fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
+        let output = || {
+            vec![
+                NodeField::required("categories", T::Array, "Categories"),
+                NodeField::required("names", T::Array, "Category names"),
+                NodeField::required(
+                    "by_name",
+                    T::Map,
+                    "Category id by name, e.g. {{get(cats.by_name, decision.choice)}}",
+                ),
+                NodeField::required("count", T::Int, "Number of categories"),
+            ]
+        };
+        vec![
+            NodeBranch::new("ok", "Categories", "One or more categories").with_output(output()),
+            NodeBranch::new("empty", "None", "No categories found").with_output(output()),
+        ]
+    }
+    async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
+        let mut categories = try_domain!(ctx.domain.finance.list_categories().await);
+        if let Some(search) = opt_nonempty(&input, "search") {
+            let search = search.to_lowercase();
+            categories.retain(|c| c.name.to_lowercase().contains(&search));
+        }
+        let names: Vec<&str> = categories.iter().map(|c| c.name.as_str()).collect();
+        let by_name: HashMap<&str, Uuid> =
+            categories.iter().map(|c| (c.name.as_str(), c.id)).collect();
+        NodeOutcome::next(
+            if categories.is_empty() { "empty" } else { "ok" },
+            map([
+                ("names", to_rr(&names)),
+                ("by_name", to_rr(&by_name)),
+                ("count", RRValue::from(categories.len() as i64)),
+                ("categories", to_rr(&categories)),
+            ]),
+        )
+    }
+}
+
 /// Current-period spending of budgets.
 pub struct BudgetStatus;
 

@@ -12,6 +12,7 @@ pub mod gemini;
 pub mod human;
 pub mod packages;
 pub mod proton;
+pub mod sql;
 mod util;
 
 /// Version of this crate, as declared in the workspace manifest.
@@ -36,7 +37,7 @@ pub fn register_flow_and_human_nodes(registry: &mut NodeRegistry) -> Result<(), 
 }
 
 /// Registers `proton_mail_reader`, `proton_mail_download`, `pdf_reader`, `csv_reader`,
-/// `backup`, `openrouter`, `gemini`, `telegram` and `request`. HTTP nodes share `http`.
+/// `backup`, `sql_query`, `openrouter`, `gemini`, `telegram` and `request`. HTTP nodes share `http`.
 pub fn register_io_external_nodes(
     registry: &mut NodeRegistry,
     http: reqwest::Client,
@@ -46,6 +47,7 @@ pub fn register_io_external_nodes(
     registry.register(Arc::new(files::PdfReader::default()))?;
     registry.register(Arc::new(files::CsvReader))?;
     registry.register(Arc::new(files::Backup))?;
+    registry.register(Arc::new(sql::SqlQuery))?;
     registry.register(Arc::new(external::OpenRouter::new(http.clone())))?;
     registry.register(Arc::new(gemini::Gemini::new(http.clone())))?;
     registry.register(Arc::new(external::Telegram::new(http.clone())))?;
@@ -62,6 +64,7 @@ pub fn register_domain_nodes(registry: &mut NodeRegistry) -> Result<(), Registry
     registry.register(Arc::new(finance::CreateLedgerRow))?;
     registry.register(Arc::new(finance::FindLedgerRows))?;
     registry.register(Arc::new(finance::LookupCategory))?;
+    registry.register(Arc::new(finance::ListCategories))?;
     registry.register(Arc::new(finance::BudgetStatus))?;
     registry.register(Arc::new(packages::PackageCreate))?;
     registry.register(Arc::new(packages::PackageUpdate))?;

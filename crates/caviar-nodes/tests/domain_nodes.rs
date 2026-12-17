@@ -415,3 +415,32 @@ async fn entity_branches_declare_their_output() {
     .await;
     check("package_update", &branch, &moved);
 }
+
+#[tokio::test]
+async fn categories_are_listed_with_lookup_shapes() {
+    let h = harness().await;
+    let key = "finance_list_categories";
+    let (branch, out) = step(&h, key, json!({})).await;
+    assert_eq!(branch, "empty");
+    assert_eq!(
+        out,
+        json!({ "categories": [], "names": [], "by_name": {}, "count": 0 })
+    );
+
+    let finance = &h.engine.domain().finance;
+    let mut ids = Vec::new();
+    for name in ["Utilities", "Água"] {
+        let category = from_value(json!({ "name": name }));
+        ids.push(finance.create_category(category).await.unwrap().id);
+    }
+    let (branch, out) = step(&h, key, json!({ "search": "" })).await;
+    assert_eq!((branch.as_str(), &out["count"]), ("ok", &json!(2)));
+    assert_eq!(out["names"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        out["by_name"],
+        json!({ "Utilities": ids[0], "Água": ids[1] })
+    );
+    let (_, out) = step(&h, key, json!({ "search": "ÁGUA" })).await;
+    assert_eq!(out["names"], json!(["Água"]));
+    assert_eq!(out["categories"][0]["id"], json!(ids[1]));
+}

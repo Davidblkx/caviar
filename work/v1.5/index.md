@@ -66,7 +66,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 | 07 | [07-workflow-folders-backend.md](./07-workflow-folders-backend.md) | — | Migration `0008`, `workflow_folders` CRUD, reparent-on-delete, `PATCH /workflows/{id}/folder`, unique names | ☑ |
 | 08 | [08-workflow-folders-ui.md](./08-workflow-folders-ui.md) | 07 | Frontend breadcrumb folder explorer, global search, drag-and-drop move, Studio settings folder picker | ☑ |
 | 09 | [09-reusable-enum-types.md](./09-reusable-enum-types.md) | 07 (migration order) | Migration `0009`, standalone Enum types (`kind`, `enum_values`, `EnumRef`) + Types UI & `TypePicker` filter | ☑ |
-| 10 | [10-sql-query-and-list-categories-nodes.md](./10-sql-query-and-list-categories-nodes.md) | — | Backend `finance_list_categories` node, read-only `sql_query` node, `get()` expr function + docs | ☐ |
+| 10 | [10-sql-query-and-list-categories-nodes.md](./10-sql-query-and-list-categories-nodes.md) | — | Backend `finance_list_categories` node, read-only `sql_query` node, `get()` expr function + docs | ☑ |
 | 11 | [11-gemini-decision-backend.md](./11-gemini-decision-backend.md) | 09 | Backend `gemini_decision` node (`v1beta/decisions`, `noul`/`choice`/`score`, batch `items`, `min_confidence`) | ☐ |
 | 12 | [12-gemini-decision-studio-ui.md](./12-gemini-decision-studio-ui.md) | 09, 11 | Frontend `DecisionQuestionsEditor`, Studio variable hints, used-type pinning + docs | ☐ |
 
@@ -80,6 +80,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 - **07**: folder storage lives in its own module (`caviar-storage/src/workflow_folders.rs`). Workflow and folder names are compared in Rust instead of SQL, because SQLite's `lower()` only folds ASCII (`Água` / `água`). On delete, subfolders that can keep their name move first, so a generated `Sub (2)` never takes the name of an existing one.
 - **08**: `folderTreeOptions` labels each folder with its full path and has no separate `depth`; the modals' submit callbacks resolve to whether the change was saved, so a failed save (e.g. a duplicate name) keeps the modal open.
 - **09**: the kind checks live in `CustomTypeService::get_struct` / `get_enum_options`, which take the setting's name for the error message. The JSON importer can also use `enum_ref` fields, since it shares the list of field kinds. A field's own description replaces the enum's in the JSON Schema; option descriptions are not added to it.
+- **10**: the SQL guard and runner live in `caviar-storage/src/readonly.rs` (which already depends on `sqlx`) instead of the node crate. Beyond the spec: a cancelled query never returns a read-only connection to the pool, queries stop after 30 s, the number of `params` must match the placeholders, and single-quoted table names (`FROM 'sessions'`, valid in SQLite) are blocked too. The `replace()` string function is allowed; `REPLACE INTO` is not.
 
 ## Standard Verification Checklist (Every Task)
 

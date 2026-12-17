@@ -11,6 +11,7 @@ pub mod files;
 pub mod finance;
 pub mod jobs;
 pub mod packages;
+pub mod readonly;
 pub mod time;
 pub mod workflow_folders;
 pub mod workflows;

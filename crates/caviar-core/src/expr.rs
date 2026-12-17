@@ -139,6 +139,7 @@ pub enum Func {
     RegexExtract,
     First,
     Last,
+    Get,
     Pluck,
     Filter,
     Map,
@@ -278,6 +279,14 @@ const CATALOG: &[ExprFunctionMeta] = &[
         example: "last($messages)",
     },
     ExprFunctionMeta {
+        func: Func::Get,
+        name: "get",
+        category: "collection",
+        signature: "get(collection, key)",
+        description: "Looks up a dynamic key in a map, or a 0-based index in an array. Returns `null` if it is missing.",
+        example: "get(cats.by_name, classify.choice)",
+    },
+    ExprFunctionMeta {
         func: Func::Pluck,
         name: "pluck",
         category: "collection",
@@ -350,6 +359,7 @@ impl Func {
             Self::Contains
             | Self::StartsWith
             | Self::EndsWith
+            | Self::Get
             | Self::Pluck
             | Self::Filter
             | Self::Map
@@ -1049,6 +1059,27 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
             .last()
             .cloned()
             .unwrap_or(RRValue::None),
+        Func::Get => match (arg(0), arg(1)) {
+            (RRValue::None, _) | (RRValue::Map(_) | RRValue::Array(_), RRValue::None) => {
+                RRValue::None
+            }
+            (RRValue::Map(map), RRValue::String(key)) => {
+                map.get(key.as_str()).cloned().unwrap_or(RRValue::None)
+            }
+            (RRValue::Array(items), RRValue::Int(index)) => usize::try_from(*index)
+                .ok()
+                .and_then(|i| items.get(i))
+                .cloned()
+                .unwrap_or(RRValue::None),
+            (collection, key) => {
+                return Err(ExprError::Type(format!(
+                    "get expects a map and a string key, or an array and an integer index, \
+                     found {} and {}",
+                    type_name(collection),
+                    type_name(key)
+                )));
+            }
+        },
         Func::Pluck => {
             let path = as_str(arg(1), "pluck")?;
             RRValue::Array(
@@ -1645,7 +1676,7 @@ mod tests {
     #[test]
     fn catalog_documents_every_function() {
         let catalog = Func::catalog();
-        assert_eq!(catalog.len(), 21);
+        assert_eq!(catalog.len(), 22);
         let names: std::collections::HashSet<_> = catalog.iter().map(|m| m.name).collect();
         assert_eq!(names.len(), catalog.len(), "duplicate names");
         for meta in catalog {
@@ -1705,6 +1736,27 @@ mod tests {
             ),
             RRValue::Int(6)
         );
+    }
+
+    #[test]
+    fn get_looks_up_dynamic_keys() {
+        let f = Fixture::new();
+        for (src, expected) in [
+            (r#"get({a: 1, "b c": 2}, "b c")"#, RRValue::Int(2)),
+            (r#"get({a: 1}, "z")"#, RRValue::None),
+            (r#"get(null, "a")"#, RRValue::None),
+            ("get({a: 1}, null)", RRValue::None),
+            ("get([1], null)", RRValue::None),
+            ("get([1, 2], 1)", RRValue::Int(2)),
+            ("get([1, 2], 2)", RRValue::None),
+            ("get([1, 2], -1)", RRValue::None),
+        ] {
+            assert_eq!(f.eval(src), Ok(expected), "{src}");
+        }
+        for src in [r#"get("abc", 0)"#, "get({a: 1}, 0)", r#"get([1], "0")"#] {
+            assert!(matches!(f.eval(src), Err(ExprError::Type(_))), "{src}");
+        }
+        assert!(Func::catalog().iter().any(|m| m.name == "get"));
     }
 
     #[test]

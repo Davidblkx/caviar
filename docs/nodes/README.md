@@ -35,6 +35,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [PDF reader](pdf_reader.md) | `pdf_reader` | Extracts layout-preserved text from workspace PDFs via `pdftotext` |
 | [CSV reader](csv_reader.md) | `csv_reader` | Parses a workspace CSV (UTF-8 / BOM / Latin-1) into row maps |
 | [Backup](backup.md) | `backup` | Copies workspace files into permanent storage (`file_ids`) |
+| [SQL query](sql_query.md) | `sql_query` | Runs a read-only `SELECT` against Caviar's database |
 | [OpenRouter LLM](openrouter.md) | `openrouter` | Sends prompts to any OpenRouter model, with optional JSON parsing |
 | [Gemini LLM](gemini.md) | `gemini` | Calls Google Gemini, with structured JSON output enforced by a Complex Type |
 | [Telegram](telegram.md) | `telegram` | Sends a formatted notification through your configured Telegram bot |
@@ -51,6 +52,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [Create ledger row](finance_create_ledger_row.md) | `finance_create_ledger_row` | Records an expense or income row with fingerprint deduplication |
 | [Find ledger rows](finance_find_ledger_rows.md) | `finance_find_ledger_rows` | Queries ledger rows and computes their `total_cents` |
 | [Lookup category](finance_lookup_category.md) | `finance_lookup_category` | Matches a provider/merchant against your provider category mappings |
+| [List categories](finance_list_categories.md) | `finance_list_categories` | Lists categories with the lookup maps classification nodes need |
 | [Budget status](finance_budget_status.md) | `finance_budget_status` | Computes current-period budget spending and flags over-threshold alerts |
 
 ## Packages
