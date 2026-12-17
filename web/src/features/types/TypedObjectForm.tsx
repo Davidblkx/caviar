@@ -185,6 +185,8 @@ function ValueEditor({
         />
       );
     case "enum":
+    case "enum_ref": {
+      const options = kind.kind === "enum" ? kind.values.map((v) => ({ value: v, description: "" })) : (types.get(kind.type_id)?.enum_values ?? []);
       return (
         <select
           className={inputClass}
@@ -193,13 +195,14 @@ function ValueEditor({
           aria-label={ariaLabel}
         >
           <option value="">Choose…</option>
-          {kind.values.map((v) => (
-            <option key={v} value={v}>
-              {v}
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.description ? `${o.value} — ${o.description}` : o.value}
             </option>
           ))}
         </select>
       );
+    }
     case "struct":
       return (
         <StructFields typeId={kind.type_id} types={types} value={asObj(value)} onChange={onChange} depth={depth + 1} />

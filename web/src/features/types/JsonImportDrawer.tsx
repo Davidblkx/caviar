@@ -80,7 +80,7 @@ function ImportForm({
   const active = useMemo(() => activeDraftIds(drafts), [drafts]);
   const errors = useMemo(() => validateDrafts(drafts, typesById), [drafts, typesById]);
   const existing = useMemo(
-    () => [...typesById.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    () => [...typesById.values()].filter((t) => t.kind === "struct").sort((a, b) => a.name.localeCompare(b.name)),
     [typesById],
   );
   const toCreate = drafts.filter((d) => active.has(d.clientId));
@@ -208,6 +208,9 @@ interface Choice {
   label: string;
 }
 
+/** Types a field may refer to, by what it expects. */
+type RefChoices = Record<"struct" | "enum_ref", Choice[]>;
+
 function DraftCard({
   draft,
   drafts,
@@ -221,6 +224,7 @@ function DraftCard({
   drafts: InferredTypeDraft[];
   /** Client ids of the drafts that will be created. */
   active: Set<string>;
+  /** Stored struct types. */
   existing: CustomType[];
   typesById: TypesById;
   errors: string[];
@@ -234,16 +238,22 @@ function DraftCard({
   const nameInvalid = !TYPE_NAME_RE.test(name);
 
   // Struct targets: other drafts of this import, then existing types.
-  const structChoices: Choice[] = useMemo(
-    () => [
-      ...drafts
-        .filter((o) => o.clientId !== draft.clientId)
-        .map((o) => ({
-          id: o.clientId,
-          label: o.reuseTypeId !== null ? `${typesById.get(o.reuseTypeId)?.name ?? "?"} (existing)` : `${o.name} (new)`,
-        })),
-      ...existing.map((t) => ({ id: t.id, label: t.name })),
-    ],
+  const choices: RefChoices = useMemo(
+    () => ({
+      struct: [
+        ...drafts
+          .filter((o) => o.clientId !== draft.clientId)
+          .map((o) => ({
+            id: o.clientId,
+            label: o.reuseTypeId !== null ? `${typesById.get(o.reuseTypeId)?.name ?? "?"} (existing)` : `${o.name} (new)`,
+          })),
+        ...existing.map((t) => ({ id: t.id, label: t.name })),
+      ],
+      enum_ref: [...typesById.values()]
+        .filter((t) => t.kind === "enum")
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((t) => ({ id: t.id, label: t.name })),
+    }),
     [drafts, draft.clientId, existing, typesById],
   );
 
@@ -319,7 +329,7 @@ function DraftCard({
               <FieldRow
                 key={f.key}
                 field={f}
-                structChoices={structChoices}
+                choices={choices}
                 canRemove={draft.fields.length > 1}
                 onChange={(patch) => updateField(f.key, patch)}
                 onRemove={() => onChange({ fields: draft.fields.filter((x) => x.key !== f.key) })}
@@ -344,13 +354,13 @@ function DraftCard({
 
 function FieldRow({
   field,
-  structChoices,
+  choices,
   canRemove,
   onChange,
   onRemove,
 }: {
   field: DraftField;
-  structChoices: Choice[];
+  choices: RefChoices;
   canRemove: boolean;
   onChange: (patch: Partial<DraftField>) => void;
   onRemove: () => void;
@@ -379,7 +389,7 @@ function FieldRow({
         </select>
         <KindDetail
           kind={field.field_type}
-          structChoices={structChoices}
+          choices={choices}
           onChange={(field_type) => onChange({ field_type })}
         />
         <label className="flex items-center gap-1.5 text-[12px]">
@@ -412,21 +422,21 @@ function FieldRow({
   );
 }
 
-/** The kind's extra setting: enum values, array item kind, or struct target. */
+/** The kind's extra setting: enum values, array item kind, or the type it refers to. */
 function KindDetail({
   kind,
-  structChoices,
+  choices,
   onChange,
 }: {
   kind: TypeFieldKind;
-  structChoices: Choice[];
+  choices: RefChoices;
   onChange: (kind: TypeFieldKind) => void;
 }) {
   if (kind.kind === "enum") {
     return <EnumValuesInput values={kind.values} onChange={(values) => onChange({ kind: "enum", values })} />;
   }
-  if (kind.kind === "struct") {
-    return <StructSelect value={kind.type_id} choices={structChoices} onChange={(type_id) => onChange({ kind: "struct", type_id })} />;
+  if (kind.kind === "struct" || kind.kind === "enum_ref") {
+    return <RefSelect value={kind.type_id} choices={choices[kind.kind]} onChange={(type_id) => onChange({ kind: kind.kind, type_id })} />;
   }
   if (kind.kind === "array") {
     const items = kind.items;
@@ -444,11 +454,11 @@ function KindDetail({
             </option>
           ))}
         </select>
-        {items.kind === "struct" && (
-          <StructSelect
+        {(items.kind === "struct" || items.kind === "enum_ref") && (
+          <RefSelect
             value={items.type_id}
-            choices={structChoices}
-            onChange={(type_id) => onChange({ kind: "array", items: { kind: "struct", type_id } })}
+            choices={choices[items.kind]}
+            onChange={(type_id) => onChange({ kind: "array", items: { kind: items.kind, type_id } })}
           />
         )}
         {items.kind === "enum" && (
@@ -460,7 +470,7 @@ function KindDetail({
   return <span />;
 }
 
-function StructSelect({ value, choices, onChange }: { value: string; choices: Choice[]; onChange: (id: string) => void }) {
+function RefSelect({ value, choices, onChange }: { value: string; choices: Choice[]; onChange: (id: string) => void }) {
   return (
     <select className={inputCls("min-w-0 flex-1")} value={value} onChange={(e) => onChange(e.target.value)} aria-label="Nested type">
       <option value="">Choose a type…</option>

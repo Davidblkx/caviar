@@ -5081,7 +5081,7 @@
             }
           }
         ],
-        "description": "One type inside a batch creation request.\n\n`client_id` is a placeholder chosen by the caller, unique within the batch. Other items\nof the same batch may refer to it through `struct` fields; the server allocates a fresh\nid for every created type and rewrites those references before persisting."
+        "description": "One type inside a batch creation request.\n\n`client_id` is a placeholder chosen by the caller, unique within the batch. Other items\nof the same batch may refer to it through `struct` or `enum_ref` fields; the server allocates a fresh\nid for every created type and rewrites those references before persisting."
       },
       "BatchCreateTypesRequest": {
         "type": "object",
@@ -5896,7 +5896,9 @@
           "id",
           "name",
           "description",
+          "kind",
           "fields",
+          "enum_values",
           "created_at",
           "updated_at"
         ],
@@ -5908,15 +5910,26 @@
           "description": {
             "type": "string"
           },
+          "enum_values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnumOptionSpec"
+            },
+            "description": "Empty for structs."
+          },
           "fields": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TypeFieldSpec"
-            }
+            },
+            "description": "Empty for enums."
           },
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CustomTypeKind"
           },
           "name": {
             "type": "string"
@@ -5929,26 +5942,44 @@
       },
       "CustomTypeInput": {
         "type": "object",
-        "description": "Body of `POST /types` and `PUT /types/{id}` (full replacement).",
+        "description": "Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change).",
         "required": [
-          "name",
-          "fields"
+          "name"
         ],
         "properties": {
           "description": {
             "type": "string"
           },
+          "enum_values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnumOptionSpec"
+            },
+            "description": "Enums need at least one option, each with a different `value`."
+          },
           "fields": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TypeFieldSpec"
-            }
+            },
+            "description": "Structs need at least one field."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CustomTypeKind"
           },
           "name": {
             "type": "string",
             "description": "Letters, digits, `_` and `-`; at most 64 characters; unique."
           }
         }
+      },
+      "CustomTypeKind": {
+        "type": "string",
+        "description": "Whether a Complex Type is a struct (fields) or an enum (options).",
+        "enum": [
+          "struct",
+          "enum"
+        ]
       },
       "DebugAdvanceAction": {
         "type": "string",
@@ -6240,6 +6271,22 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        }
+      },
+      "EnumOptionSpec": {
+        "type": "object",
+        "description": "One option of an enum type.",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "When to choose it (guidance for people and for AI classification)."
+          },
+          "value": {
+            "type": "string"
           }
         }
       },
@@ -8375,7 +8422,7 @@
           },
           {
             "type": "object",
-            "description": "Another Complex Type, nested (cycles are rejected).",
+            "description": "A struct type, nested (cycles are rejected).",
             "required": [
               "type_id",
               "kind"
@@ -8385,6 +8432,26 @@
                 "type": "string",
                 "enum": [
                   "struct"
+                ]
+              },
+              "type_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One of the options of an enum type.",
+            "required": [
+              "type_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "enum_ref"
                 ]
               },
               "type_id": {

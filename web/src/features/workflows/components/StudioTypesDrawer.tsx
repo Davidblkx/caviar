@@ -6,7 +6,8 @@ import { useToast } from "../../../components/Toast.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner, inputClass } from "../../../components/ui.tsx";
 import JsonImportDrawer from "../../types/JsonImportDrawer.tsx";
 import TypeFormDrawer from "../../types/TypeFormDrawer.tsx";
-import { kindLabel, type TypesById } from "../../types/typeModel.ts";
+import { TypeContents, TypeKindBadge, typeSize } from "../../types/TypeSummary.tsx";
+import type { TypesById } from "../../types/typeModel.ts";
 import { useCreateCustomType, useCustomTypes, useTypesById, useUpdateCustomType } from "../../types/typesApi.ts";
 
 export interface StudioTypesDrawerProps {
@@ -32,7 +33,7 @@ export default function StudioTypesDrawer({ usedTypeIds, onClose }: StudioTypesD
   const { used, others } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = (t: CustomType) =>
-      !q || t.name.toLowerCase().includes(q) || t.fields.some((f) => f.name.toLowerCase().includes(q));
+      !q || [t.name, ...t.fields.map((f) => f.name), ...t.enum_values.map((o) => o.value)].some((s) => s.toLowerCase().includes(q));
     const all = [...(types.data ?? [])].filter(matches).sort((a, b) => a.name.localeCompare(b.name));
     return { used: all.filter((t) => usedTypeIds.has(t.id)), others: all.filter((t) => !usedTypeIds.has(t.id)) };
   }, [types.data, query, usedTypeIds]);
@@ -59,7 +60,7 @@ export default function StudioTypesDrawer({ usedTypeIds, onClose }: StudioTypesD
             className={inputClass}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search types or fields…"
+            placeholder="Search types, fields or options…"
             aria-label="Search types"
           />
           <Button size="sm" icon={Plus} onClick={() => open("new")}>
@@ -125,27 +126,19 @@ function TypeSection({
         {types.map((t) => (
           <li key={t.id} className="flex items-start gap-2 px-3 py-2 hover:bg-hover/40">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <button
-                type="button"
-                onClick={() => onEdit(t)}
-                className="self-start font-mono text-[13px] text-bright hover:text-accent-blue"
-              >
-                {t.name}
-              </button>
-              {t.description && <p className="text-[12px] text-muted">{t.description}</p>}
-              <div className="flex flex-wrap gap-1">
-                {t.fields.map((f) => (
-                  <span
-                    key={f.name}
-                    className="rounded border border-subtle bg-elevated px-1.5 py-0.5 font-mono text-[11px]"
-                    title={f.description}
-                  >
-                    <span className="text-bright">{f.name}</span>
-                    {f.required && <span className="text-accent-red">*</span>}
-                    <span className="text-muted">: {kindLabel(f.field_type, typesById)}</span>
-                  </span>
-                ))}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onEdit(t)}
+                  className="truncate font-mono text-[13px] text-bright hover:text-accent-blue"
+                >
+                  {t.name}
+                </button>
+                <TypeKindBadge kind={t.kind} />
+                <span className="text-[11px] text-muted">{typeSize(t)}</span>
               </div>
+              {t.description && <p className="text-[12px] text-muted">{t.description}</p>}
+              <TypeContents type={t} typesById={typesById} />
             </div>
             <Button size="sm" variant="ghost" icon={Pencil} onClick={() => onEdit(t)} aria-label={`Edit ${t.name}`} />
           </li>

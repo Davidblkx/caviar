@@ -47,6 +47,7 @@ export type EventCatalogEntry = S["EventCatalogEntryDto"];
 
 export type CustomType = S["CustomTypeDto"];
 export type CustomTypeInput = S["CustomTypeInput"];
+export type CustomTypeKind = S["CustomTypeKind"];
 export type BatchCreateTypeItem = S["BatchCreateTypeItem"];
 export type BatchCreateTypesRequest = S["BatchCreateTypesRequest"];
 export type TypeFieldSpec = S["TypeFieldSpec"];

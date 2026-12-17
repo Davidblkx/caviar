@@ -17,24 +17,31 @@ export const KINDS: { kind: Kind; label: string }[] = [
   { kind: "enum", label: "Enum" },
   { kind: "array", label: "Array" },
   { kind: "struct", label: "Struct" },
+  { kind: "enum_ref", label: "Enum type" },
 ];
 
 /** Type and field names: identifiers as the server checks them. */
 export const TYPE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const FIELD_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** A blank field kind of the given `kind`. */
-export function blankKind(kind: Kind, structId = ""): TypeFieldKind {
+/** A blank field kind of the given `kind`; `typeId` is what a struct or enum type refers to. */
+export function blankKind(kind: Kind, typeId = ""): TypeFieldKind {
   switch (kind) {
     case "enum":
       return { kind, values: [] };
     case "array":
       return { kind, items: { kind: "string" } };
     case "struct":
-      return { kind, type_id: structId };
+    case "enum_ref":
+      return { kind, type_id: typeId };
     default:
       return { kind };
   }
+}
+
+/** Option values of an enum type (none if it was deleted). */
+export function enumValues(typeId: string, types: TypesById): string[] {
+  return types.get(typeId)?.enum_values.map((o) => o.value) ?? [];
 }
 
 /** Short type label: `string`, `enum`, `Line[]`, `Address`. */
@@ -43,6 +50,7 @@ export function kindLabel(kind: TypeFieldKind, types: TypesById): string {
     case "array":
       return `${kindLabel(kind.items, types)}[]`;
     case "struct":
+    case "enum_ref":
       return types.get(kind.type_id)?.name ?? "missing type";
     default:
       return kind.kind;
@@ -86,6 +94,11 @@ export function compileSchema(id: string, types: TypesById, depth = 0): unknown 
   const t = types.get(id);
   if (!t) return { error: `unknown type ${id}` };
   if (depth > MAX_DEPTH) return { error: "nested too deeply" };
+  if (t.kind === "enum") {
+    const schema: Record<string, unknown> = { type: "string", enum: t.enum_values.map((o) => o.value) };
+    if (t.description) schema.description = t.description;
+    return schema;
+  }
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
   for (const f of t.fields) {
@@ -105,6 +118,7 @@ function compileKind(kind: TypeFieldKind, types: TypesById, depth: number): unkn
     case "array":
       return { type: "array", items: compileKind(kind.items, types, depth) };
     case "struct":
+    case "enum_ref":
       return compileSchema(kind.type_id, types, depth + 1);
     default:
       return { type: kind.kind };
@@ -138,11 +152,12 @@ export function expandTypeFields(typeId: string, types: TypesById, prefix = "", 
   const out: NodeField[] = [];
   for (const f of t.fields) {
     const name = prefix ? `${prefix}.${f.name}` : f.name;
-    const label = kindLabel(f.field_type, types);
+    const kind = f.field_type;
+    const options = kind.kind === "enum" ? kind.values : kind.kind === "enum_ref" ? enumValues(kind.type_id, types) : [];
     out.push({
       name,
       value_type: valueType(f.field_type),
-      description: [f.description, f.field_type.kind === "enum" ? f.field_type.values.join(" | ") : label]
+      description: [f.description, options.length > 0 ? options.join(" | ") : kindLabel(kind, types)]
         .filter(Boolean)
         .join(" · "),
       required: f.required === true,
@@ -163,7 +178,7 @@ export interface PromptFieldSpec {
 }
 
 /** Form fields for a type's top-level scalar and enum fields (like the server's helper). */
-export function promptFieldsFromType(t: CustomType): PromptFieldSpec[] {
+export function promptFieldsFromType(t: CustomType, types: TypesById): PromptFieldSpec[] {
   return t.fields.flatMap((f): PromptFieldSpec[] => {
     const base = { name: f.name, label: labelOf(f.name), required: f.required === true };
     switch (f.field_type.kind) {
@@ -176,6 +191,8 @@ export function promptFieldsFromType(t: CustomType): PromptFieldSpec[] {
         return [{ ...base, field_type: "bool" }];
       case "enum":
         return [{ ...base, field_type: "select", options: f.field_type.values }];
+      case "enum_ref":
+        return [{ ...base, field_type: "select", options: enumValues(f.field_type.type_id, types) }];
       default:
         return [];
     }

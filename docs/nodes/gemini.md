@@ -13,7 +13,7 @@ Configure your API key and default model in **Settings → Gemini** (`nodes.gemi
 | `prompt` | `string` | Yes | — | User prompt (supports `{{ ... }}` templates). |
 | `system_prompt` | `string` | No | — | System instructions (`systemInstruction`). |
 | `model` | `string` | No | `nodes.gemini.default_model` | Model id (e.g. `"gemini-3.5-flash-lite"`). |
-| `output_type_id` | `string` | No | — | Complex Type enforced as the reply's JSON Schema. Implies `expect_json`. Choose it from the dropdown in the Studio inspector. |
+| `output_type_id` | `string` | No | — | Complex Type (a struct) enforced as the reply's JSON Schema. Implies `expect_json`. Choose it from the dropdown in the Studio inspector. |
 | `expect_json` | `bool` | No | `false` | Request `application/json` and parse the reply into `parsed`. Invalid JSON triggers an automatic retry. |
 | `temperature` | `float` | No | Model default | Sampling temperature (use `0` for deterministic extraction). |
 | `max_output_tokens` | `int` | No | Model default | Maximum tokens in the reply. |

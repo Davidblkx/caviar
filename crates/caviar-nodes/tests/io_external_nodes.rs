@@ -912,6 +912,7 @@ async fn gemini_structured_output_and_errors() {
                 required: true,
                 field_type: TypeFieldKind::String,
             }],
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -995,7 +996,7 @@ async fn gemini_structured_output_and_errors() {
         .await;
     let (status, error) = live_error(&h, job).await;
     assert_eq!(status, JobStatus::Failed);
-    assert!(error.contains("does not exist"), "{error}");
+    assert!(error.contains("unknown type"), "{error}");
 
     h.set_config(json!({ "nodes": { "gemini": { "api_key": "" } } }))
         .await;

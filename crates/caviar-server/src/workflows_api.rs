@@ -114,15 +114,12 @@ async fn load(state: &AppState, id: Uuid) -> Result<WorkflowRecord, ApiError> {
     WorkflowRecord::from_row(row).map_err(ApiError::internal)
 }
 
-/// A workflow's input type must be a stored Complex Type.
+/// A workflow's input type must be a stored struct type.
 async fn check_input_type(state: &AppState, input: &WorkflowInput) -> Result<(), ApiError> {
-    match input.input_type_id {
-        Some(id) if !state.types.exists(id).await? => Err(ApiError::unprocessable(
-            "invalid_input",
-            format!("`input_type_id` refers to unknown type {id}"),
-        )),
-        _ => Ok(()),
+    if let Some(id) = input.input_type_id {
+        state.types.get_struct("`input_type_id`", id).await?;
     }
+    Ok(())
 }
 
 /// A referenced folder (`field` of the request) must exist.

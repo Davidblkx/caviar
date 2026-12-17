@@ -1,8 +1,9 @@
-//! Complex Types ("structs"): validation, cycle detection, the JSON Schema compiler and
-//! conversion to `await_input` form fields.
+//! Complex Types (structs and enums): validation, cycle detection, the JSON Schema compiler
+//! and conversion to `await_input` form fields.
 //!
-//! Types are global (shared by every workflow) and may nest other types through
-//! `struct` fields, directly or as array items. References must exist and must never form
+//! Types are global (shared by every workflow). Structs may nest other structs through
+//! `struct` fields and use enums through `enum_ref` fields, directly or as array items.
+//! References must exist and must never form
 //! a cycle, so every type compiles to a finite, self-contained JSON Schema (usable as an
 //! LLM structured-output schema such as Gemini's `responseJsonSchema`).
 
@@ -10,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use caviar_protocol::sse::SseEvent;
 use caviar_protocol::types::{
-    BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput, TypeFieldKind, TypeFieldSpec,
+    BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput, CustomTypeKind, EnumOptionSpec,
+    TypeFieldKind, TypeFieldSpec,
 };
 use caviar_storage::custom_types as db;
 use caviar_storage::{SqlitePool, begin_write, time};
@@ -50,20 +52,59 @@ fn is_field_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The struct type ids a field kind refers to (through arrays, too).
-fn referenced_type(kind: &TypeFieldKind) -> Option<Uuid> {
+/// The type a field kind refers to (through arrays, too) and the kind that type must have.
+fn referenced_type(kind: &TypeFieldKind) -> Option<(Uuid, CustomTypeKind)> {
     match kind {
-        TypeFieldKind::Struct { type_id } => Some(*type_id),
+        TypeFieldKind::Struct { type_id } => Some((*type_id, CustomTypeKind::Struct)),
+        TypeFieldKind::EnumRef { type_id } => Some((*type_id, CustomTypeKind::Enum)),
         TypeFieldKind::Array { items } => referenced_type(items),
         _ => None,
     }
 }
 
 fn references(fields: &[TypeFieldSpec]) -> impl Iterator<Item = Uuid> + '_ {
-    fields.iter().filter_map(|f| referenced_type(&f.field_type))
+    fields
+        .iter()
+        .filter_map(|f| referenced_type(&f.field_type))
+        .map(|(id, _)| id)
 }
 
-/// Trims names and descriptions; checks names, fields and enums. References and cycles
+/// `a struct type` / `an enum type`.
+fn kind_name(kind: CustomTypeKind) -> &'static str {
+    match kind {
+        CustomTypeKind::Struct => "a struct type",
+        CustomTypeKind::Enum => "an enum type",
+    }
+}
+
+fn expect_kind(what: &str, ty: &CustomTypeDto, expected: CustomTypeKind) -> Res<()> {
+    if ty.kind == expected {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "{what} expects {}, but `{}` is {}",
+        kind_name(expected),
+        ty.name,
+        kind_name(ty.kind)
+    )))
+}
+
+/// A field may only refer to an existing type of the right kind. `label` names the field.
+fn check_reference(
+    label: &str,
+    kind: &TypeFieldKind,
+    by_id: &HashMap<Uuid, &CustomTypeDto>,
+) -> Res<()> {
+    let Some((type_id, expected)) = referenced_type(kind) else {
+        return Ok(());
+    };
+    let target = by_id
+        .get(&type_id)
+        .ok_or_else(|| invalid(format!("field `{label}` refers to unknown type {type_id}")))?;
+    expect_kind(&format!("field `{label}`"), target, expected)
+}
+
+/// Trims names and descriptions; checks names, fields and options. References and cycles
 /// need the other types: see [`validate_custom_type`].
 fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
     let name = input.name.trim().to_owned();
@@ -72,12 +113,49 @@ fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
             "type name `{name}` must be 1–{MAX_NAME_LEN} letters, digits, `_` or `-`"
         )));
     }
-    if input.fields.is_empty() {
-        return Err(invalid("a type needs at least one field"));
+    // Only what belongs to the kind is kept.
+    let (fields, enum_values) = match input.kind {
+        CustomTypeKind::Struct => (clean_fields(input.fields)?, Vec::new()),
+        CustomTypeKind::Enum => (Vec::new(), clean_options(input.enum_values)?),
+    };
+    Ok(CustomTypeInput {
+        name,
+        description: input.description.trim().to_owned(),
+        kind: input.kind,
+        fields,
+        enum_values,
+    })
+}
+
+fn clean_options(options: Vec<EnumOptionSpec>) -> Res<Vec<EnumOptionSpec>> {
+    if options.is_empty() {
+        return Err(invalid("an enum type needs at least one option"));
     }
     let mut seen = HashSet::new();
-    let mut fields = Vec::with_capacity(input.fields.len());
-    for field in input.fields {
+    let mut cleaned = Vec::with_capacity(options.len());
+    for option in options {
+        let value = option.value.trim().to_owned();
+        if value.is_empty() {
+            return Err(invalid("an enum option has an empty value"));
+        }
+        if !seen.insert(value.clone()) {
+            return Err(invalid(format!("option `{value}` is listed twice")));
+        }
+        cleaned.push(EnumOptionSpec {
+            value,
+            description: option.description.trim().to_owned(),
+        });
+    }
+    Ok(cleaned)
+}
+
+fn clean_fields(input: Vec<TypeFieldSpec>) -> Res<Vec<TypeFieldSpec>> {
+    if input.is_empty() {
+        return Err(invalid("a struct type needs at least one field"));
+    }
+    let mut seen = HashSet::new();
+    let mut fields = Vec::with_capacity(input.len());
+    for field in input {
         let field_name = field.name.trim().to_owned();
         if !is_field_name(&field_name) {
             return Err(invalid(format!(
@@ -94,11 +172,7 @@ fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
             ..field
         });
     }
-    Ok(CustomTypeInput {
-        name,
-        description: input.description.trim().to_owned(),
-        fields,
-    })
+    Ok(fields)
 }
 
 fn check_kind(field: &str, kind: &TypeFieldKind) -> Res<()> {
@@ -127,8 +201,8 @@ fn check_kind(field: &str, kind: &TypeFieldKind) -> Res<()> {
     }
 }
 
-/// Checks a type against all the others: unique name, existing struct references and no
-/// reference cycle. `types` holds every stored type; `candidate` replaces the stored one
+/// Checks a type against all the others: unique name, references to existing types of the
+/// right kind and no reference cycle. `types` holds every stored type; `candidate` replaces the stored one
 /// with the same id (or is new).
 pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) -> Res<()> {
     if let Some(other) = types
@@ -143,14 +217,7 @@ pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) 
     let mut by_id: HashMap<Uuid, &CustomTypeDto> = types.iter().map(|t| (t.id, t)).collect();
     by_id.insert(candidate.id, candidate);
     for field in &candidate.fields {
-        if let Some(type_id) = referenced_type(&field.field_type)
-            && !by_id.contains_key(&type_id)
-        {
-            return Err(invalid(format!(
-                "field `{}` refers to unknown type {type_id}",
-                field.name
-            )));
-        }
+        check_reference(&field.name, &field.field_type, &by_id)?;
     }
     // Stored types are acyclic, so any new cycle goes through the candidate.
     if let Some(path) = find_cycle(candidate.id, &by_id) {
@@ -184,14 +251,8 @@ pub fn validate_batch(batch: &[CustomTypeDto], existing: &[CustomTypeDto]) -> Re
         existing.iter().chain(batch).map(|t| (t.id, t)).collect();
     for ty in batch {
         for field in &ty.fields {
-            if let Some(type_id) = referenced_type(&field.field_type)
-                && !by_id.contains_key(&type_id)
-            {
-                return Err(invalid(format!(
-                    "field `{}.{}` refers to unknown type {type_id}",
-                    ty.name, field.name
-                )));
-            }
+            let label = format!("{}.{}", ty.name, field.name);
+            check_reference(&label, &field.field_type, &by_id)?;
         }
     }
     // Stored types are acyclic, so any new cycle goes through a batch type.
@@ -206,10 +267,10 @@ pub fn validate_batch(batch: &[CustomTypeDto], existing: &[CustomTypeDto]) -> Re
     Ok(())
 }
 
-/// Replaces `struct` references found in `ids` (through arrays, too).
+/// Replaces type references found in `ids` (through arrays, too).
 fn remap_kind(kind: &mut TypeFieldKind, ids: &HashMap<Uuid, Uuid>) {
     match kind {
-        TypeFieldKind::Struct { type_id } => {
+        TypeFieldKind::Struct { type_id } | TypeFieldKind::EnumRef { type_id } => {
             if let Some(new_id) = ids.get(type_id) {
                 *type_id = *new_id;
             }
@@ -259,15 +320,16 @@ fn find_cycle(start: Uuid, by_id: &HashMap<Uuid, &CustomTypeDto>) -> Option<Vec<
 }
 
 /// Compiles a type into a self-contained JSON Schema: nested types are inlined, objects
-/// list `required` fields and forbid other properties, and descriptions are kept.
+/// list `required` fields and forbid other properties, enums are strings restricted to
+/// their option values, and descriptions are kept.
 pub fn compile_type_to_json_schema(
     root_id: Uuid,
     types_by_id: &HashMap<Uuid, CustomTypeDto>,
 ) -> Res<Value> {
-    compile_struct(root_id, types_by_id, 0)
+    compile_type(root_id, types_by_id, 0)
 }
 
-fn compile_struct(id: Uuid, types: &HashMap<Uuid, CustomTypeDto>, depth: usize) -> Res<Value> {
+fn compile_type(id: Uuid, types: &HashMap<Uuid, CustomTypeDto>, depth: usize) -> Res<Value> {
     if depth > MAX_SCHEMA_DEPTH {
         return Err(invalid(format!(
             "types are nested more than {MAX_SCHEMA_DEPTH} levels deep"
@@ -276,6 +338,25 @@ fn compile_struct(id: Uuid, types: &HashMap<Uuid, CustomTypeDto>, depth: usize) 
     let ty = types
         .get(&id)
         .ok_or_else(|| invalid(format!("unknown type {id}")))?;
+    let mut schema = match ty.kind {
+        CustomTypeKind::Struct => compile_fields(ty, types, depth)?,
+        CustomTypeKind::Enum => json!({ "type": "string", "enum": option_values(ty) }),
+    };
+    if !ty.description.is_empty() {
+        schema["description"] = json!(ty.description);
+    }
+    Ok(schema)
+}
+
+fn option_values(ty: &CustomTypeDto) -> Vec<String> {
+    ty.enum_values.iter().map(|o| o.value.clone()).collect()
+}
+
+fn compile_fields(
+    ty: &CustomTypeDto,
+    types: &HashMap<Uuid, CustomTypeDto>,
+    depth: usize,
+) -> Res<Value> {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for field in &ty.fields {
@@ -288,16 +369,12 @@ fn compile_struct(id: Uuid, types: &HashMap<Uuid, CustomTypeDto>, depth: usize) 
             required.push(json!(field.name));
         }
     }
-    let mut schema = json!({
+    Ok(json!({
         "type": "object",
         "properties": properties,
         "required": required,
         "additionalProperties": false,
-    });
-    if !ty.description.is_empty() {
-        schema["description"] = json!(ty.description);
-    }
-    Ok(schema)
+    }))
 }
 
 fn compile_kind(
@@ -314,7 +391,9 @@ fn compile_kind(
         TypeFieldKind::Array { items } => {
             json!({ "type": "array", "items": compile_kind(items, types, depth)? })
         }
-        TypeFieldKind::Struct { type_id } => compile_struct(*type_id, types, depth + 1)?,
+        TypeFieldKind::Struct { type_id } | TypeFieldKind::EnumRef { type_id } => {
+            compile_type(*type_id, types, depth + 1)?
+        }
     })
 }
 
@@ -330,8 +409,11 @@ fn label_of(name: &str) -> String {
 }
 
 /// `await_input` form fields for a type's top-level scalar and enum fields (arrays and
-/// nested types have no form control and are skipped).
-pub fn to_prompt_input_fields(ty: &CustomTypeDto) -> Vec<PromptInputField> {
+/// nested structs have no form control and are skipped).
+pub fn to_prompt_input_fields(
+    ty: &CustomTypeDto,
+    types_by_id: &HashMap<Uuid, CustomTypeDto>,
+) -> Vec<PromptInputField> {
     ty.fields
         .iter()
         .filter_map(|field| {
@@ -342,6 +424,10 @@ pub fn to_prompt_input_fields(ty: &CustomTypeDto) -> Vec<PromptInputField> {
                 }
                 TypeFieldKind::Boolean => (PromptFieldType::Bool, Vec::new()),
                 TypeFieldKind::Enum { values } => (PromptFieldType::Select, values.clone()),
+                TypeFieldKind::EnumRef { type_id } => (
+                    PromptFieldType::Select,
+                    option_values(types_by_id.get(type_id)?),
+                ),
                 TypeFieldKind::Array { .. } | TypeFieldKind::Struct { .. } => return None,
             };
             Some(PromptInputField {
@@ -395,11 +481,26 @@ impl CustomTypeService {
             .ok_or(DomainError::NotFound("type"))
     }
 
-    /// Whether a type with this id exists.
-    pub async fn exists(&self, id: Uuid) -> Res<bool> {
-        Ok(db::get(&mut *self.pool.acquire().await?, id)
-            .await?
-            .is_some())
+    /// A type that must be a struct. `what` names the setting that uses it in the error.
+    pub async fn get_struct(&self, what: &str, id: Uuid) -> Res<CustomTypeDto> {
+        self.get_of_kind(what, id, CustomTypeKind::Struct).await
+    }
+
+    /// The options of an enum type. `what` names the setting that uses it in the error.
+    pub async fn get_enum_options(&self, what: &str, id: Uuid) -> Res<Vec<EnumOptionSpec>> {
+        let ty = self.get_of_kind(what, id, CustomTypeKind::Enum).await?;
+        Ok(ty.enum_values)
+    }
+
+    async fn get_of_kind(&self, what: &str, id: Uuid, kind: CustomTypeKind) -> Res<CustomTypeDto> {
+        let ty = match self.get(id).await {
+            Err(DomainError::NotFound(_)) => {
+                return Err(invalid(format!("{what} refers to unknown type {id}")));
+            }
+            other => other?,
+        };
+        expect_kind(what, &ty, kind)?;
+        Ok(ty)
     }
 
     /// Every type by id, as [`compile_type_to_json_schema`] needs them.
@@ -464,7 +565,9 @@ impl CustomTypeService {
             let input = CustomTypeInput {
                 name: ty.name,
                 description: ty.description,
+                kind: ty.kind,
                 fields: ty.fields,
+                enum_values: ty.enum_values,
             };
             created.push(db::create(&mut tx, ty.id, &input, now).await?);
         }
@@ -473,14 +576,23 @@ impl CustomTypeService {
         Ok(created)
     }
 
-    /// Replaces a type. Workflows and other types keep referring to it by id.
+    /// Replaces a type. Workflows and other types keep referring to it by id, so its kind
+    /// cannot change.
     pub async fn update(&self, id: Uuid, input: CustomTypeInput) -> Res<CustomTypeDto> {
         let input = clean(input)?;
         let now = time::now();
         let mut tx = begin_write(&self.pool).await?;
         let all = db::list(&mut tx).await?;
-        if !all.iter().any(|t| t.id == id) {
-            return Err(DomainError::NotFound("type"));
+        let current = all
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or(DomainError::NotFound("type"))?;
+        if current.kind != input.kind {
+            return Err(invalid(format!(
+                "`{}` is {}; the kind of a type cannot change",
+                current.name,
+                kind_name(current.kind)
+            )));
         }
         validate_custom_type(&candidate(id, &input, now), &all)?;
         let dto = db::update(&mut tx, id, &input, now)
@@ -491,7 +603,7 @@ impl CustomTypeService {
         Ok(dto)
     }
 
-    /// Deletes a type unless another type nests it. Workflows using it as their input type
+    /// Deletes a type unless another type refers to it. Workflows using it as their input type
     /// lose that type.
     pub async fn delete(&self, id: Uuid) -> Res<()> {
         let mut tx = begin_write(&self.pool).await?;
@@ -525,7 +637,9 @@ fn candidate(
         id,
         name: input.name.clone(),
         description: input.description.clone(),
+        kind: input.kind,
         fields: input.fields.clone(),
+        enum_values: input.enum_values.clone(),
         created_at: now,
         updated_at: now,
     }
@@ -551,6 +665,7 @@ mod tests {
                 name: name.into(),
                 description: String::new(),
                 fields,
+                ..Default::default()
             },
             time::now(),
         )
@@ -565,7 +680,32 @@ mod tests {
             name: name.into(),
             description: String::new(),
             fields,
+            ..Default::default()
         }
+    }
+
+    fn option(value: &str) -> EnumOptionSpec {
+        EnumOptionSpec {
+            value: value.into(),
+            description: String::new(),
+        }
+    }
+
+    fn enum_input(name: &str, values: &[&str]) -> CustomTypeInput {
+        CustomTypeInput {
+            name: name.into(),
+            kind: CustomTypeKind::Enum,
+            enum_values: values.iter().map(|v| option(v)).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn enum_ty(name: &str, values: &[&str]) -> CustomTypeDto {
+        candidate(Uuid::now_v7(), &enum_input(name, values), time::now())
+    }
+
+    fn pick(type_id: Uuid) -> TypeFieldKind {
+        TypeFieldKind::EnumRef { type_id }
     }
 
     #[test]
@@ -739,7 +879,10 @@ mod tests {
             }),
         };
         remap_kind(&mut kind, &ids);
-        assert_eq!(referenced_type(&kind), Some(to));
+        assert_eq!(referenced_type(&kind), Some((to, CustomTypeKind::Struct)));
+        let mut choice = pick(from);
+        remap_kind(&mut choice, &ids);
+        assert_eq!(choice, pick(to));
         let mut kept = nest(other);
         remap_kind(&mut kept, &ids);
         assert_eq!(kept, nest(other));
@@ -829,6 +972,141 @@ mod tests {
     }
 
     #[test]
+    fn enum_types_need_distinct_options() {
+        let mut ok = enum_input("Status", &[" open ", "Open"]);
+        ok.enum_values[0].description = " Not paid ".into();
+        // Contents of the other kind are dropped.
+        ok.fields = vec![field("x", false, TypeFieldKind::String)];
+        let ok = clean(ok).unwrap();
+        assert!(ok.fields.is_empty());
+        assert_eq!(
+            ok.enum_values,
+            [
+                EnumOptionSpec {
+                    value: "open".into(),
+                    description: "Not paid".into()
+                },
+                option("Open"),
+            ]
+        );
+        for bad in [&[][..], &["a", " "], &["a", "a "]] {
+            assert!(
+                matches!(clean(enum_input("E", bad)), Err(DomainError::Invalid(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn references_must_match_the_kind() {
+        let status = enum_ty("Status", &["open", "paid"]);
+        let line = ty("Line", vec![field("x", false, TypeFieldKind::String)]);
+        let all = vec![status.clone(), line.clone()];
+        let list = |items| TypeFieldKind::Array {
+            items: Box::new(items),
+        };
+        let good = ty(
+            "Good",
+            vec![
+                field("status", false, pick(status.id)),
+                field("history", false, list(pick(status.id))),
+                field("line", false, nest(line.id)),
+            ],
+        );
+        validate_custom_type(&good, &all).unwrap();
+        validate_batch(&[good], &all).unwrap();
+        for (kind, expected) in [
+            (nest(status.id), "expects a struct type"),
+            (list(pick(line.id)), "expects an enum type"),
+            (pick(Uuid::now_v7()), "unknown type"),
+        ] {
+            let bad = ty("Bad", vec![field("x", false, kind)]);
+            for result in [
+                validate_custom_type(&bad, &all),
+                validate_batch(std::slice::from_ref(&bad), &all),
+            ] {
+                assert!(
+                    matches!(&result, Err(DomainError::Invalid(m)) if m.contains(expected)),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enums_compile_to_restricted_strings() {
+        let mut status = enum_ty("Status", &["open", "paid"]);
+        status.description = "Payment state".into();
+        let mut described = field("now", true, pick(status.id));
+        described.description = "Current state".into();
+        let t = ty(
+            "Invoice",
+            vec![described, field("before", false, pick(status.id))],
+        );
+        let types: HashMap<_, _> = [status.clone(), t.clone()]
+            .into_iter()
+            .map(|t| (t.id, t))
+            .collect();
+        let schema = compile_type_to_json_schema(t.id, &types).unwrap();
+        assert_eq!(
+            schema["properties"],
+            json!({
+                "now": { "type": "string", "enum": ["open", "paid"], "description": "Current state" },
+                "before": { "type": "string", "enum": ["open", "paid"], "description": "Payment state" },
+            })
+        );
+        assert_eq!(
+            compile_type_to_json_schema(status.id, &types).unwrap(),
+            schema["properties"]["before"]
+        );
+        let fields = to_prompt_input_fields(&t, &types);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].field_type, PromptFieldType::Select);
+        assert_eq!(fields[0].options, ["open", "paid"]);
+    }
+
+    #[tokio::test]
+    async fn service_guards_kinds_and_references() {
+        let pool = caviar_storage::connect_in_memory().await.unwrap();
+        let service = CustomTypeService::new(pool, SseHub::new());
+        let status = service
+            .create(enum_input("Status", &["open", "paid"]))
+            .await
+            .unwrap();
+        let invoice = service
+            .create(input(
+                "Invoice",
+                vec![field("status", false, pick(status.id))],
+            ))
+            .await
+            .unwrap();
+
+        let options = service.get_enum_options("`x`", status.id).await.unwrap();
+        assert_eq!(options, [option("open"), option("paid")]);
+        assert!(service.get_struct("`x`", invoice.id).await.is_ok());
+        for result in [
+            service
+                .get_enum_options("`x`", invoice.id)
+                .await
+                .map(|_| ()),
+            service.get_struct("`x`", status.id).await.map(|_| ()),
+            service.get_struct("`x`", Uuid::now_v7()).await.map(|_| ()),
+            service
+                .update(status.id, input("Status", invoice.fields.clone()))
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(matches!(result, Err(DomainError::Invalid(_))), "{result:?}");
+        }
+        assert!(matches!(
+            service.delete(status.id).await,
+            Err(DomainError::Conflict(m)) if m.contains("Invoice")
+        ));
+        service.delete(invoice.id).await.unwrap();
+        service.delete(status.id).await.unwrap();
+    }
+
+    #[test]
     fn prompt_fields_cover_top_level_scalars() {
         let t = ty(
             "Form",
@@ -854,7 +1132,7 @@ mod tests {
                 field("nested", false, nest(Uuid::now_v7())),
             ],
         );
-        let fields = to_prompt_input_fields(&t);
+        let fields = to_prompt_input_fields(&t, &HashMap::new());
         let summary: Vec<_> = fields
             .iter()
             .map(|f| (f.name.as_str(), f.label.as_str(), f.field_type, f.required))

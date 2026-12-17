@@ -7,7 +7,7 @@ import { useToast } from "../components/Toast.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner } from "../components/ui.tsx";
 import JsonImportDrawer from "../features/types/JsonImportDrawer.tsx";
 import TypeFormDrawer from "../features/types/TypeFormDrawer.tsx";
-import { kindLabel } from "../features/types/typeModel.ts";
+import { TypeContents, TypeKindBadge, typeSize } from "../features/types/TypeSummary.tsx";
 import {
   useCreateCustomType,
   useCustomTypes,
@@ -16,7 +16,7 @@ import {
   useUpdateCustomType,
 } from "../features/types/typesApi.ts";
 
-/** Global Complex Types: reusable structs for workflow inputs, node outputs and LLM schemas. */
+/** Global Complex Types: reusable structs and enums for workflows, forms and LLM schemas. */
 export default function TypesPage() {
   const types = useCustomTypes();
   const typesById = useTypesById();
@@ -68,7 +68,8 @@ export default function TypesPage() {
       <div className="flex flex-col gap-3 p-6">
         <p className="text-[12px] text-muted">
           Complex Types describe structured data once and reuse it everywhere: as a workflow's input (typed run
-          forms), a node's output (variable hints) or an LLM's structured output.
+          forms), a node's output (variable hints) or an LLM's structured output. Enums are option lists that
+          structs can share.
         </p>
         {types.error ? (
           <ErrorBanner error={types.error} onRetry={() => void types.refetch()} />
@@ -82,7 +83,7 @@ export default function TypesPage() {
               <thead className="bg-elevated/50 text-left text-[11px] tracking-wide text-muted uppercase">
                 <tr>
                   <th className="px-3 py-2 font-semibold">Name</th>
-                  <th className="px-3 py-2 font-semibold">Fields</th>
+                  <th className="px-3 py-2 font-semibold">Contents</th>
                   <th className="w-24 px-3 py-2" />
                 </tr>
               </thead>
@@ -90,25 +91,17 @@ export default function TypesPage() {
                 {types.data.map((t) => (
                   <tr key={t.id} className="border-t border-subtle align-top hover:bg-hover/40">
                     <td className="px-3 py-2">
-                      <button type="button" onClick={() => open(t)} className="font-mono text-bright hover:text-accent-blue">
-                        {t.name}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={() => open(t)} className="font-mono text-bright hover:text-accent-blue">
+                          {t.name}
+                        </button>
+                        <TypeKindBadge kind={t.kind} />
+                        <span className="text-[11px] whitespace-nowrap text-muted">{typeSize(t)}</span>
+                      </div>
                       {t.description && <p className="text-[12px] text-muted">{t.description}</p>}
                     </td>
                     <td className="px-3 py-2">
-                      <div className="flex flex-wrap gap-1">
-                        {t.fields.map((f) => (
-                          <span
-                            key={f.name}
-                            className="rounded border border-subtle bg-elevated px-1.5 py-0.5 font-mono text-[11px]"
-                            title={f.description}
-                          >
-                            <span className="text-bright">{f.name}</span>
-                            {f.required && <span className="text-accent-red">*</span>}
-                            <span className="text-muted">: {kindLabel(f.field_type, typesById)}</span>
-                          </span>
-                        ))}
-                      </div>
+                      <TypeContents type={t} typesById={typesById} />
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex justify-end gap-1">

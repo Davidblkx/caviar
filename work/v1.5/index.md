@@ -65,7 +65,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 | 06 | [06-invokable-workflows.md](./06-invokable-workflows.md) | — | Backend `invoke_workflow` node + single-child engine collection + Studio `SubWorkflowPicker` + docs | ☑ |
 | 07 | [07-workflow-folders-backend.md](./07-workflow-folders-backend.md) | — | Migration `0008`, `workflow_folders` CRUD, reparent-on-delete, `PATCH /workflows/{id}/folder`, unique names | ☑ |
 | 08 | [08-workflow-folders-ui.md](./08-workflow-folders-ui.md) | 07 | Frontend breadcrumb folder explorer, global search, drag-and-drop move, Studio settings folder picker | ☑ |
-| 09 | [09-reusable-enum-types.md](./09-reusable-enum-types.md) | 07 (migration order) | Migration `0009`, standalone Enum types (`kind`, `enum_values`, `EnumRef`) + Types UI & `TypePicker` filter | ☐ |
+| 09 | [09-reusable-enum-types.md](./09-reusable-enum-types.md) | 07 (migration order) | Migration `0009`, standalone Enum types (`kind`, `enum_values`, `EnumRef`) + Types UI & `TypePicker` filter | ☑ |
 | 10 | [10-sql-query-and-list-categories-nodes.md](./10-sql-query-and-list-categories-nodes.md) | — | Backend `finance_list_categories` node, read-only `sql_query` node, `get()` expr function + docs | ☐ |
 | 11 | [11-gemini-decision-backend.md](./11-gemini-decision-backend.md) | 09 | Backend `gemini_decision` node (`v1beta/decisions`, `noul`/`choice`/`score`, batch `items`, `min_confidence`) | ☐ |
 | 12 | [12-gemini-decision-studio-ui.md](./12-gemini-decision-studio-ui.md) | 09, 11 | Frontend `DecisionQuestionsEditor`, Studio variable hints, used-type pinning + docs | ☐ |
@@ -79,6 +79,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 - **05**: the palette and the picker share one `groupNodes` search helper, so the palette now also matches category names. The shortcut is ignored while any modal overlay is open (checked through `aria-modal`) instead of listing each modal's state.
 - **07**: folder storage lives in its own module (`caviar-storage/src/workflow_folders.rs`). Workflow and folder names are compared in Rust instead of SQL, because SQLite's `lower()` only folds ASCII (`Água` / `água`). On delete, subfolders that can keep their name move first, so a generated `Sub (2)` never takes the name of an existing one.
 - **08**: `folderTreeOptions` labels each folder with its full path and has no separate `depth`; the modals' submit callbacks resolve to whether the change was saved, so a failed save (e.g. a duplicate name) keeps the modal open.
+- **09**: the kind checks live in `CustomTypeService::get_struct` / `get_enum_options`, which take the setting's name for the error message. The JSON importer can also use `enum_ref` fields, since it shares the list of field kinds. A field's own description replaces the enum's in the JSON Schema; option descriptions are not added to it.
 
 ## Standard Verification Checklist (Every Task)
 

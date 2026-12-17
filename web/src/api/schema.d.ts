@@ -1433,7 +1433,7 @@ export interface components {
          * @description One type inside a batch creation request.
          *
          *     `client_id` is a placeholder chosen by the caller, unique within the batch. Other items
-         *     of the same batch may refer to it through `struct` fields; the server allocates a fresh
+         *     of the same batch may refer to it through `struct` or `enum_ref` fields; the server allocates a fresh
          *     id for every created type and rewrites those references before persisting.
          */
         BatchCreateTypeItem: components["schemas"]["CustomTypeInput"] & {
@@ -1693,20 +1693,33 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             description: string;
+            /** @description Empty for structs. */
+            enum_values: components["schemas"]["EnumOptionSpec"][];
+            /** @description Empty for enums. */
             fields: components["schemas"]["TypeFieldSpec"][];
             /** Format: uuid */
             id: string;
+            kind: components["schemas"]["CustomTypeKind"];
             name: string;
             /** Format: date-time */
             updated_at: string;
         };
-        /** @description Body of `POST /types` and `PUT /types/{id}` (full replacement). */
+        /** @description Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change). */
         CustomTypeInput: {
             description?: string;
-            fields: components["schemas"]["TypeFieldSpec"][];
+            /** @description Enums need at least one option, each with a different `value`. */
+            enum_values?: components["schemas"]["EnumOptionSpec"][];
+            /** @description Structs need at least one field. */
+            fields?: components["schemas"]["TypeFieldSpec"][];
+            kind?: components["schemas"]["CustomTypeKind"];
             /** @description Letters, digits, `_` and `-`; at most 64 characters; unique. */
             name: string;
         };
+        /**
+         * @description Whether a Complex Type is a struct (fields) or an enum (options).
+         * @enum {string}
+         */
+        CustomTypeKind: "struct" | "enum";
         /**
          * @description How to advance a paused (or failed) debug job.
          * @enum {string}
@@ -1795,6 +1808,12 @@ export interface components {
         };
         EmitEventResponse: {
             spawned_job_ids: string[];
+        };
+        /** @description One option of an enum type. */
+        EnumOptionSpec: {
+            /** @description When to choose it (guidance for people and for AI classification). */
+            description?: string;
+            value: string;
         };
         /** @description `GET /api/v1/events/catalog` entry. */
         EventCatalogEntryDto: {
@@ -2504,6 +2523,11 @@ export interface components {
         } | {
             /** @enum {string} */
             kind: "struct";
+            /** Format: uuid */
+            type_id: string;
+        } | {
+            /** @enum {string} */
+            kind: "enum_ref";
             /** Format: uuid */
             type_id: string;
         };

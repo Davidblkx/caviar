@@ -1,4 +1,4 @@
-//! `custom_types` table: global Complex Types. Fields are kept as JSON text; references
+//! `custom_types` table: global Complex Types. Fields and options are kept as JSON text; references
 //! between types and cycles are checked by `caviar-core`.
 
 use caviar_protocol::types::{CustomTypeDto, CustomTypeInput};
@@ -10,16 +10,24 @@ use uuid::Uuid;
 use crate::time::{fmt_ts, parse_ts, parse_uuid};
 use crate::{SqlitePool, StorageError};
 
-const COLUMNS: &str = "id, name, description, fields_json, created_at, updated_at";
+const COLUMNS: &str =
+    "id, name, description, kind, fields_json, enum_values_json, created_at, updated_at";
 
 fn from_row(row: &SqliteRow) -> Result<CustomTypeDto, StorageError> {
+    let kind: &str = row.try_get("kind")?;
     let fields: &str = row.try_get("fields_json")?;
+    let enum_values: &str = row.try_get("enum_values_json")?;
     Ok(CustomTypeDto {
         id: parse_uuid("custom_types.id", row.try_get("id")?)?,
         name: row.try_get("name")?,
         description: row.try_get("description")?,
+        kind: kind
+            .parse()
+            .map_err(|e| StorageError::corrupt("custom_types.kind", e))?,
         fields: serde_json::from_str(fields)
             .map_err(|e| StorageError::corrupt("custom_types.fields_json", e))?,
+        enum_values: serde_json::from_str(enum_values)
+            .map_err(|e| StorageError::corrupt("custom_types.enum_values_json", e))?,
         created_at: parse_ts("custom_types.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("custom_types.updated_at", row.try_get("updated_at")?)?,
     })
@@ -28,6 +36,11 @@ fn from_row(row: &SqliteRow) -> Result<CustomTypeDto, StorageError> {
 fn fields_json(input: &CustomTypeInput) -> Result<String, StorageError> {
     serde_json::to_string(&input.fields)
         .map_err(|e| StorageError::corrupt("custom_types.fields_json", e))
+}
+
+fn enum_values_json(input: &CustomTypeInput) -> Result<String, StorageError> {
+    serde_json::to_string(&input.enum_values)
+        .map_err(|e| StorageError::corrupt("custom_types.enum_values_json", e))
 }
 
 /// Every type, by name.
@@ -73,13 +86,16 @@ pub async fn create(
     now: DateTime<Utc>,
 ) -> Result<CustomTypeDto, StorageError> {
     sqlx::query(
-        "INSERT INTO custom_types (id, name, description, fields_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO custom_types (id, name, description, kind, fields_json, enum_values_json,
+                                   created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(&input.name)
     .bind(&input.description)
+    .bind(input.kind.as_str())
     .bind(fields_json(input)?)
+    .bind(enum_values_json(input)?)
     .bind(fmt_ts(now))
     .bind(fmt_ts(now))
     .execute(&mut *conn)
@@ -88,13 +104,15 @@ pub async fn create(
         id,
         name: input.name.clone(),
         description: input.description.clone(),
+        kind: input.kind,
         fields: input.fields.clone(),
+        enum_values: input.enum_values.clone(),
         created_at: now,
         updated_at: now,
     })
 }
 
-/// Replaces a type's name, description and fields. `None` if it does not exist.
+/// Replaces a type's contents. `None` if it does not exist.
 pub async fn update(
     conn: &mut SqliteConnection,
     id: Uuid,
@@ -102,12 +120,15 @@ pub async fn update(
     now: DateTime<Utc>,
 ) -> Result<Option<CustomTypeDto>, StorageError> {
     let res = sqlx::query(
-        "UPDATE custom_types SET name = ?, description = ?, fields_json = ?, updated_at = ?
+        "UPDATE custom_types SET name = ?, description = ?, kind = ?, fields_json = ?,
+                                 enum_values_json = ?, updated_at = ?
          WHERE id = ?",
     )
     .bind(&input.name)
     .bind(&input.description)
+    .bind(input.kind.as_str())
     .bind(fields_json(input)?)
+    .bind(enum_values_json(input)?)
     .bind(fmt_ts(now))
     .bind(id.to_string())
     .execute(&mut *conn)
@@ -177,13 +198,14 @@ impl CustomTypeRepo {
 mod tests {
     use super::*;
     use crate::{connect_in_memory, time};
-    use caviar_protocol::types::{TypeFieldKind, TypeFieldSpec};
+    use caviar_protocol::types::{CustomTypeKind, EnumOptionSpec, TypeFieldKind, TypeFieldSpec};
 
     fn input(name: &str, fields: Vec<TypeFieldSpec>) -> CustomTypeInput {
         CustomTypeInput {
             name: name.into(),
             description: format!("{name} type"),
             fields,
+            ..Default::default()
         }
     }
 
@@ -266,6 +288,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+
+        let status = CustomTypeInput {
+            kind: CustomTypeKind::Enum,
+            enum_values: vec![EnumOptionSpec {
+                value: "open".into(),
+                description: "Not paid yet".into(),
+            }],
+            ..input("Status", vec![])
+        };
+        let status = repo.create(Uuid::now_v7(), &status, now).await.unwrap();
+        assert_eq!(status.kind, CustomTypeKind::Enum);
+        assert_eq!(repo.get(status.id).await.unwrap().unwrap(), status);
 
         // A workflow's input type is cleared when the type is deleted.
         sqlx::query(

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Braces, Pencil, Plus, type LucideIcon } from "lucide-react";
-import type { CustomType, CustomTypeInput } from "../../api/types.ts";
+import type { CustomType, CustomTypeInput, CustomTypeKind } from "../../api/types.ts";
 import { useToast } from "../../components/Toast.tsx";
 import { inputCls } from "../../components/ui.tsx";
 import JsonImportDrawer from "./JsonImportDrawer.tsx";
@@ -11,6 +11,8 @@ export interface TypePickerProps {
   /** Currently selected CustomType ID, or null/empty for none. */
   value: string | null;
   onChange: (typeId: string | null) => void;
+  /** Kind of type to offer (default: structs). */
+  filterKind?: CustomTypeKind;
   /** Label for the empty option (default: "None"). */
   emptyLabel?: string;
   /** Accessible label for the <select>. */
@@ -21,9 +23,16 @@ export interface TypePickerProps {
 
 /**
  * A Complex Type `<select>` with inline actions: edit the selected type, create a new one
- * or import one from JSON (both auto-selected once created), without leaving the page.
+ * or import a struct from JSON (both auto-selected once created), without leaving the page.
  */
-export default function TypePicker({ value, onChange, emptyLabel = "None", ariaLabel, className = "" }: TypePickerProps) {
+export default function TypePicker({
+  value,
+  onChange,
+  filterKind = "struct",
+  emptyLabel = "None",
+  ariaLabel,
+  className = "",
+}: TypePickerProps) {
   const types = useCustomTypes();
   const typesById = useTypesById();
   const create = useCreateCustomType();
@@ -31,7 +40,11 @@ export default function TypePicker({ value, onChange, emptyLabel = "None", ariaL
   const toast = useToast();
   const [open, setOpen] = useState<"edit" | "new" | "json" | null>(null);
 
-  const sorted = useMemo(() => [...(types.data ?? [])].sort((a, b) => a.name.localeCompare(b.name)), [types.data]);
+  // A selected type of the other kind (set through the API) stays visible.
+  const sorted = useMemo(
+    () => (types.data ?? []).filter((t) => t.kind === filterKind || t.id === value).sort((a, b) => a.name.localeCompare(b.name)),
+    [types.data, filterKind, value],
+  );
   const selected = value ? typesById.get(value) : undefined;
   const missing = !!value && !!types.data && !selected;
 
@@ -75,12 +88,13 @@ export default function TypePicker({ value, onChange, emptyLabel = "None", ariaL
       </select>
       <PickerButton label={selected ? `Edit ${selected.name}` : "Edit type"} icon={Pencil} disabled={!selected} onClick={() => openForm("edit")} />
       <PickerButton label="New type" icon={Plus} onClick={() => openForm("new")} />
-      <PickerButton label="New type from JSON" icon={Braces} onClick={() => setOpen("json")} />
+      {filterKind === "struct" && <PickerButton label="New type from JSON" icon={Braces} onClick={() => setOpen("json")} />}
 
       {(open === "new" || (open === "edit" && selected)) && (
         <TypeFormDrawer
           key={open === "edit" && selected ? selected.id : "new"}
           type={open === "edit" ? (selected ?? null) : null}
+          defaultKind={filterKind}
           typesById={typesById}
           busy={create.isPending || update.isPending}
           error={open === "new" ? create.error : update.error}

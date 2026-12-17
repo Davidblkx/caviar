@@ -338,6 +338,7 @@ export function validateDrafts(drafts: InferredTypeDraft[], existingTypes: Types
           out.push(`Field "${fname}" refers to an unknown type`);
         }
       }
+      if (kind.kind === "enum_ref" && !kind.type_id) out.push(`Enum field "${fname}" needs a type`);
     }
     if (out.length > 0) errors[d.clientId] = out;
   }

@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
-import type { CustomType, CustomTypeInput, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
+import type { CustomType, CustomTypeInput, CustomTypeKind, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
 import Drawer from "../../components/Drawer.tsx";
 import { Button, ErrorBanner, Field, JsonView, inputCls, inputClass } from "../../components/ui.tsx";
+import { TypeKindBadge } from "./TypeSummary.tsx";
 import {
   FIELD_NAME_RE,
   KINDS,
@@ -20,19 +21,39 @@ interface Row {
   spec: TypeFieldSpec;
 }
 
+interface OptionRow {
+  key: number;
+  value: string;
+  description: string;
+}
+
+/** Types a field may refer to, by what it expects. */
+type RefChoices = Record<"struct" | "enum_ref", CustomType[]>;
+
+const firstChoice = (kind: Kind, choices: RefChoices) =>
+  kind === "struct" || kind === "enum_ref" ? choices[kind][0]?.id : undefined;
+
+function moved<T>(list: T[], index: number, by: -1 | 1): T[] {
+  const next = [...list];
+  const [item] = next.splice(index, 1);
+  if (item !== undefined) next.splice(index + by, 0, item);
+  return next;
+}
+
 const DRAFT_ID = "__draft__";
 
-/** Problems with a field kind (enum without values, struct without a type). */
+/** Problems with a field kind (enum without values, reference without a type). */
 function kindError(kind: TypeFieldKind): string | null {
   if (kind.kind === "enum" && kind.values.length === 0) return "Add at least one value";
-  if (kind.kind === "struct" && !kind.type_id) return "Choose a type";
+  if ((kind.kind === "struct" || kind.kind === "enum_ref") && !kind.type_id) return "Choose a type";
   if (kind.kind === "array") return kindError(kind.items);
   return null;
 }
 
-/** Create or edit a global Complex Type. */
+/** Create or edit a global Complex Type: a struct (fields) or an enum (options). */
 export default function TypeFormDrawer({
   type,
+  defaultKind = "struct",
   typesById,
   busy,
   error,
@@ -40,6 +61,8 @@ export default function TypeFormDrawer({
   onClose,
 }: {
   type: CustomType | null;
+  /** Kind a new type starts as. */
+  defaultKind?: CustomTypeKind;
   typesById: TypesById;
   busy: boolean;
   error: unknown;
@@ -48,28 +71,30 @@ export default function TypeFormDrawer({
 }) {
   const [name, setName] = useState(type?.name ?? "");
   const [description, setDescription] = useState(type?.description ?? "");
+  const [kind, setKind] = useState<CustomTypeKind>(type?.kind ?? defaultKind);
   const [nextKey, setNextKey] = useState(() => (type?.fields.length ?? 0) + 1);
   const [rows, setRows] = useState<Row[]>(() =>
     type ? type.fields.map((spec, i) => ({ key: i, spec })) : [{ key: 0, spec: blankField() }],
+  );
+  const [options, setOptions] = useState<OptionRow[]>(() =>
+    type ? type.enum_values.map((o, i) => ({ key: i, value: o.value, description: o.description ?? "" })) : [{ key: 0, value: "", description: "" }],
   );
   const [touched, setTouched] = useState(false);
   const [preview, setPreview] = useState(false);
 
   // A struct field must not point at this type or at any type that contains it.
-  const structChoices = useMemo(() => {
+  const choices = useMemo((): RefChoices => {
     const excluded = type ? typesContaining(type.id, typesById) : new Set<string>();
-    return [...typesById.values()].filter((t) => !excluded.has(t.id)).sort((a, b) => a.name.localeCompare(b.name));
+    const all = [...typesById.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      struct: all.filter((t) => t.kind === "struct" && !excluded.has(t.id)),
+      enum_ref: all.filter((t) => t.kind === "enum"),
+    };
   }, [type, typesById]);
 
   const update = (key: number, patch: Partial<TypeFieldSpec>) =>
     setRows((all) => all.map((r) => (r.key === key ? { ...r, spec: { ...r.spec, ...patch } } : r)));
-  const move = (index: number, by: -1 | 1) =>
-    setRows((all) => {
-      const next = [...all];
-      const [row] = next.splice(index, 1);
-      if (row) next.splice(index + by, 0, row);
-      return next;
-    });
+  const move = (index: number, by: -1 | 1) => setRows((all) => moved(all, index, by));
   const add = () => {
     setRows((all) => [...all, { key: nextKey, spec: blankField() }]);
     setNextKey((k) => k + 1);
@@ -83,19 +108,25 @@ export default function TypeFormDrawer({
     return kindError(r.spec.field_type);
   });
   const nameError = TYPE_NAME_RE.test(name.trim()) ? null : "1–64 letters, digits, _ or -";
-  const valid = !nameError && rows.length > 0 && fieldErrors.every((e) => !e);
+  const values = options.map((o) => o.value.trim());
+  const optionErrors = values.map((v, i) => (v === "" ? "Enter a value" : values.indexOf(v) !== i ? "Duplicate value" : null));
+  const contentErrors = kind === "enum" ? optionErrors : fieldErrors;
+  const valid = !nameError && contentErrors.length > 0 && contentErrors.every((e) => !e);
 
-  const body: CustomTypeInput = {
-    name: name.trim(),
-    description: description.trim(),
-    fields: rows.map((r) => ({ ...r.spec, name: r.spec.name.trim(), description: (r.spec.description ?? "").trim() })),
+  const contents = {
+    fields:
+      kind === "struct"
+        ? rows.map((r) => ({ ...r.spec, name: r.spec.name.trim(), description: (r.spec.description ?? "").trim() }))
+        : [],
+    enum_values: kind === "enum" ? options.map((o) => ({ value: o.value.trim(), description: o.description.trim() })) : [],
   };
+  const body: CustomTypeInput = { name: name.trim(), description: description.trim(), kind, ...contents };
   // Cheap to compute: rebuilt on every render while the preview is open.
   let schema: unknown = null;
   if (preview) {
     const id = type?.id ?? DRAFT_ID;
     const now = new Date().toISOString();
-    const draft: CustomType = { ...body, description: body.description ?? "", id, created_at: now, updated_at: now };
+    const draft: CustomType = { name: name.trim(), description: description.trim(), kind, ...contents, id, created_at: now, updated_at: now };
     schema = compileSchema(id, new Map(typesById).set(id, draft));
   }
 
@@ -121,76 +152,97 @@ export default function TypeFormDrawer({
     >
       <div className="flex flex-col gap-4">
         {error !== null && error !== undefined && <ErrorBanner error={error} />}
+        {type ? (
+          <TypeKindBadge kind={kind} className="self-start" />
+        ) : (
+          <div className="flex gap-1 self-start rounded border border-subtle bg-canvas p-0.5" role="group" aria-label="Kind of type">
+            {KIND_CHOICES.map((c) => (
+              <button
+                key={c.kind}
+                type="button"
+                aria-pressed={kind === c.kind}
+                onClick={() => setKind(c.kind)}
+                className={`rounded px-3 py-1 text-[12px] ${kind === c.kind ? "bg-elevated font-medium text-bright" : "text-muted hover:text-bright"}`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="grid grid-cols-[minmax(0,14rem)_1fr] gap-3">
           <Field label="Name" required error={touched ? nameError : undefined} hint="Letters, digits, _ or -">
-            <input className={inputCls("font-mono")} value={name} onChange={(e) => setName(e.target.value)} placeholder="InvoiceData" />
+            <input className={inputCls("font-mono")} value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "enum" ? "PackageStatus" : "InvoiceData"} />
           </Field>
           <Field label="Description">
             <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it describes" />
           </Field>
         </div>
 
-        <section className="flex flex-col gap-2">
-          <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Fields</h3>
-          {rows.length === 0 && <p className="text-[12px] text-accent-red">A type needs at least one field.</p>}
-          {rows.map((row, i) => (
-            <div key={row.key} className="flex flex-col gap-2 rounded border border-subtle bg-canvas/40 p-2.5">
-              <div className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-start gap-2">
-                <input
-                  className={inputCls(`font-mono ${touched && fieldErrors[i] && !FIELD_NAME_RE.test(names[i] ?? "") ? "border-accent-red" : ""}`)}
-                  value={row.spec.name}
-                  onChange={(e) => update(row.key, { name: e.target.value })}
-                  placeholder="field_name"
-                  aria-label={`Field ${i + 1} name`}
-                />
-                <select
-                  className={inputClass}
-                  value={row.spec.field_type.kind}
-                  onChange={(e) => update(row.key, { field_type: blankKind(e.target.value as Kind, structChoices[0]?.id) })}
-                  aria-label={`Field ${i + 1} type`}
-                >
-                  {KINDS.map((k) => (
-                    <option key={k.kind} value={k.kind}>
-                      {k.label}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex items-center">
-                  <IconButton label="Move up" disabled={i === 0} onClick={() => move(i, -1)} icon={ArrowUp} />
-                  <IconButton label="Move down" disabled={i === rows.length - 1} onClick={() => move(i, 1)} icon={ArrowDown} />
-                  <IconButton label="Remove field" onClick={() => setRows((all) => all.filter((r) => r.key !== row.key))} icon={Trash2} danger />
-                </div>
-              </div>
-              <KindOptions
-                kind={row.spec.field_type}
-                structChoices={structChoices}
-                onChange={(field_type) => update(row.key, { field_type })}
-              />
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                <input
-                  className={inputClass}
-                  value={row.spec.description ?? ""}
-                  onChange={(e) => update(row.key, { description: e.target.value })}
-                  placeholder="Description (shown in forms and sent to LLMs)"
-                  aria-label={`Field ${i + 1} description`}
-                />
-                <label className="flex items-center gap-1.5 text-[12px]">
+        {kind === "enum" && <OptionsEditor options={options} errors={touched ? optionErrors : []} onChange={setOptions} />}
+
+        {kind === "struct" && (
+          <section className="flex flex-col gap-2">
+            <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Fields</h3>
+            {rows.length === 0 && <p className="text-[12px] text-accent-red">A type needs at least one field.</p>}
+            {rows.map((row, i) => (
+              <div key={row.key} className="flex flex-col gap-2 rounded border border-subtle bg-canvas/40 p-2.5">
+                <div className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-start gap-2">
                   <input
-                    type="checkbox"
-                    checked={row.spec.required === true}
-                    onChange={(e) => update(row.key, { required: e.target.checked })}
-                    className="size-4 accent-[var(--accent-blue)]"
+                    className={inputCls(`font-mono ${touched && fieldErrors[i] && !FIELD_NAME_RE.test(names[i] ?? "") ? "border-accent-red" : ""}`)}
+                    value={row.spec.name}
+                    onChange={(e) => update(row.key, { name: e.target.value })}
+                    placeholder="field_name"
+                    aria-label={`Field ${i + 1} name`}
                   />
-                  Required
-                </label>
+                  <select
+                    className={inputClass}
+                    value={row.spec.field_type.kind}
+                    onChange={(e) => update(row.key, { field_type: blankKind(e.target.value as Kind, firstChoice(e.target.value as Kind, choices)) })}
+                    aria-label={`Field ${i + 1} type`}
+                  >
+                    {KINDS.map((k) => (
+                      <option key={k.kind} value={k.kind}>
+                        {k.label}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex items-center">
+                    <IconButton label="Move up" disabled={i === 0} onClick={() => move(i, -1)} icon={ArrowUp} />
+                    <IconButton label="Move down" disabled={i === rows.length - 1} onClick={() => move(i, 1)} icon={ArrowDown} />
+                    <IconButton label="Remove field" onClick={() => setRows((all) => all.filter((r) => r.key !== row.key))} icon={Trash2} danger />
+                  </div>
+                </div>
+                <KindOptions
+                  kind={row.spec.field_type}
+                  choices={choices}
+                  onChange={(field_type) => update(row.key, { field_type })}
+                />
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                  <input
+                    className={inputClass}
+                    value={row.spec.description ?? ""}
+                    onChange={(e) => update(row.key, { description: e.target.value })}
+                    placeholder="Description (shown in forms and sent to LLMs)"
+                    aria-label={`Field ${i + 1} description`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[12px]">
+                    <input
+                      type="checkbox"
+                      checked={row.spec.required === true}
+                      onChange={(e) => update(row.key, { required: e.target.checked })}
+                      className="size-4 accent-[var(--accent-blue)]"
+                    />
+                    Required
+                  </label>
+                </div>
+                {touched && fieldErrors[i] && <p className="text-[11px] text-accent-red">{fieldErrors[i]}</p>}
               </div>
-              {touched && fieldErrors[i] && <p className="text-[11px] text-accent-red">{fieldErrors[i]}</p>}
-            </div>
-          ))}
-          <Button icon={Plus} size="sm" onClick={add} className="self-start">
-            Add field
-          </Button>
-        </section>
+            ))}
+            <Button icon={Plus} size="sm" onClick={add} className="self-start">
+              Add field
+            </Button>
+          </section>
+        )}
 
         <section className="rounded border border-subtle">
           <button
@@ -236,31 +288,32 @@ function IconButton({
   );
 }
 
-/** Extra settings for enums (values), arrays (item type) and structs (which type). */
+/** Extra settings for enums (values), arrays (item type) and references (which type). */
 function KindOptions({
   kind,
-  structChoices,
+  choices,
   onChange,
   nested = false,
 }: {
   kind: TypeFieldKind;
-  structChoices: CustomType[];
+  choices: RefChoices;
   onChange: (kind: TypeFieldKind) => void;
   nested?: boolean;
 }) {
   if (kind.kind === "enum") {
     return <EnumValuesInput values={kind.values} onChange={(values) => onChange({ kind: "enum", values })} />;
   }
-  if (kind.kind === "struct") {
+  if (kind.kind === "struct" || kind.kind === "enum_ref") {
+    const isEnum = kind.kind === "enum_ref";
     return (
       <select
         className={inputClass}
         value={kind.type_id}
-        onChange={(e) => onChange({ kind: "struct", type_id: e.target.value })}
-        aria-label="Nested type"
+        onChange={(e) => onChange({ kind: kind.kind, type_id: e.target.value })}
+        aria-label={isEnum ? "Enum type" : "Nested type"}
       >
-        <option value="">Choose a type…</option>
-        {structChoices.map((t) => (
+        <option value="">{choices[kind.kind].length > 0 ? "Choose a type…" : `No ${isEnum ? "enum" : "struct"} types yet`}</option>
+        {choices[kind.kind].map((t) => (
           <option key={t.id} value={t.id}>
             {t.name}
           </option>
@@ -277,7 +330,7 @@ function KindOptions({
           <select
             className={inputCls("w-40")}
             value={items.kind}
-            onChange={(e) => onChange({ kind: "array", items: blankKind(e.target.value as Kind, structChoices[0]?.id) })}
+            onChange={(e) => onChange({ kind: "array", items: blankKind(e.target.value as Kind, firstChoice(e.target.value as Kind, choices)) })}
             aria-label="Array item type"
           >
             {KINDS.filter((k) => k.kind !== "array").map((k) => (
@@ -287,11 +340,66 @@ function KindOptions({
             ))}
           </select>
         </label>
-        <KindOptions kind={items} structChoices={structChoices} onChange={(next) => onChange({ kind: "array", items: next })} nested />
+        <KindOptions kind={items} choices={choices} onChange={(next) => onChange({ kind: "array", items: next })} nested />
       </div>
     );
   }
   return null;
+}
+
+const KIND_CHOICES: { kind: CustomTypeKind; label: string }[] = [
+  { kind: "struct", label: "Struct (object)" },
+  { kind: "enum", label: "Enum (options list)" },
+];
+
+/** The options of an enum type: a value and optional guidance each. */
+function OptionsEditor({
+  options,
+  errors,
+  onChange,
+}: {
+  options: OptionRow[];
+  errors: (string | null)[];
+  onChange: (options: OptionRow[]) => void;
+}) {
+  const patch = (key: number, p: Partial<OptionRow>) => onChange(options.map((o) => (o.key === key ? { ...o, ...p } : o)));
+  const add = () => onChange([...options, { key: Math.max(-1, ...options.map((o) => o.key)) + 1, value: "", description: "" }]);
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Options</h3>
+      {options.length === 0 && <p className="text-[12px] text-accent-red">An enum needs at least one option.</p>}
+      {options.map((o, i) => (
+        <div key={o.key} className="flex flex-col gap-1">
+          <div className="grid grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto] items-center gap-2">
+            <input
+              className={inputCls(`font-mono ${errors[i] ? "border-accent-red" : ""}`)}
+              value={o.value}
+              onChange={(e) => patch(o.key, { value: e.target.value })}
+              placeholder="value"
+              aria-label={`Option ${i + 1} value`}
+            />
+            <input
+              className={inputClass}
+              value={o.description}
+              onChange={(e) => patch(o.key, { description: e.target.value })}
+              placeholder="Optional guidance for AI classification"
+              aria-label={`Option ${i + 1} description`}
+            />
+            <div className="flex items-center">
+              <IconButton label="Move up" disabled={i === 0} onClick={() => onChange(moved(options, i, -1))} icon={ArrowUp} />
+              <IconButton label="Move down" disabled={i === options.length - 1} onClick={() => onChange(moved(options, i, 1))} icon={ArrowDown} />
+              <IconButton label="Remove option" onClick={() => onChange(options.filter((x) => x.key !== o.key))} icon={Trash2} danger />
+            </div>
+          </div>
+          {errors[i] && <p className="text-[11px] text-accent-red">{errors[i]}</p>}
+        </div>
+      ))}
+      <Button icon={Plus} size="sm" onClick={add} className="self-start">
+        Add option
+      </Button>
+      {options.length < 2 && <p className="text-[11px] text-muted">Add at least 2 options to use it with Gemini Decision.</p>}
+    </section>
+  );
 }
 
 /** Comma-separated enum values, keeping the text as typed. */

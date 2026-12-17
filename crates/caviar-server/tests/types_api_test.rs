@@ -409,3 +409,73 @@ async fn batch_creates_nested_types_atomically() {
         .await;
     assert_eq!(list_names(&list), ["Address", "Customer", "Line", "Order"]);
 }
+
+#[tokio::test]
+async fn enum_types_are_reusable() {
+    let api = Api::new().await;
+    let status = api
+        .create(
+            json!({ "name": "PackageStatus", "kind": "enum", "enum_values": [
+            { "value": "in_transit", "description": "On its way" },
+            { "value": "delivered" },
+        ] }),
+        )
+        .await;
+    assert_eq!(
+        (&status["kind"], &status["fields"]),
+        (&json!("enum"), &json!([]))
+    );
+    assert_eq!(
+        status["enum_values"][1],
+        json!({ "value": "delivered", "description": "" })
+    );
+    let status_id = status["id"].as_str().unwrap();
+    let package = |field_type: Value| json!({ "name": "Package", "fields": [{ "name": "status", "field_type": field_type }] });
+    let reference = package(json!({ "kind": "enum_ref", "type_id": status_id }));
+    let created = api.create(reference).await;
+    assert_eq!(created["kind"], "struct");
+    let uri = format!("/api/v1/types/{}", created["id"].as_str().unwrap());
+    let schema = api
+        .expect(Method::GET, &format!("{uri}/schema"), None, StatusCode::OK)
+        .await;
+    assert_eq!(
+        schema["properties"]["status"],
+        json!({ "type": "string", "enum": ["in_transit", "delivered"] })
+    );
+
+    // Only structs describe a workflow's input.
+    let body = json!({ "name": "wf", "input_type_id": status_id });
+    let (code, body) = api
+        .call(Method::POST, "/api/v1/workflows", Some(body))
+        .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("struct"), "{body}");
+
+    // Referenced enums cannot be deleted.
+    let status_uri = format!("/api/v1/types/{status_id}");
+    api.expect(Method::DELETE, &status_uri, None, StatusCode::CONFLICT)
+        .await;
+    let plain = package(json!({ "kind": "string" }));
+    api.expect(Method::PUT, &uri, Some(plain), StatusCode::OK)
+        .await;
+    api.expect(Method::DELETE, &status_uri, None, StatusCode::NO_CONTENT)
+        .await;
+
+    // A batch may create an enum together with the struct that uses it.
+    let client_id = "00000000-0000-4000-8000-000000000001";
+    let batch = json!({ "items": [
+        { "client_id": "00000000-0000-4000-8000-000000000002", "name": "Order", "fields": [
+            { "name": "state", "field_type": { "kind": "enum_ref", "type_id": client_id } },
+        ] },
+        { "client_id": client_id, "name": "State", "kind": "enum", "enum_values": [{ "value": "a" }] },
+    ] });
+    let made = api
+        .expect(
+            Method::POST,
+            "/api/v1/types/batch",
+            Some(batch),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(made[0]["fields"][0]["field_type"]["type_id"], made[1]["id"]);
+}

@@ -196,7 +196,7 @@ impl Node for Gemini {
             NodeField::optional(
                 "output_type_id",
                 T::String,
-                "Complex Type enforced as the JSON reply schema (implies expect_json)",
+                "Struct type enforced as the JSON reply schema (implies expect_json)",
             ),
             NodeField::optional(
                 "expect_json",
@@ -279,11 +279,13 @@ impl Node for Gemini {
         };
         let type_id = try_node!(opt_uuid(&input, "output_type_id"));
         if let Some(id) = type_id {
-            match ctx.domain.types.json_schema(id).await {
+            let types = &ctx.domain.types;
+            let schema = match types.get_struct("`output_type_id`", id).await {
+                Ok(_) => types.json_schema(id).await,
+                Err(e) => Err(e),
+            };
+            match schema {
                 Ok(schema) => opts.schema = Some(schema),
-                Err(caviar_core::domain::DomainError::NotFound(_)) => {
-                    return NodeOutcome::fail(format!("output type {id} does not exist"));
-                }
                 Err(caviar_core::domain::DomainError::Invalid(m)) => {
                     return NodeOutcome::fail(m);
                 }
@@ -338,7 +340,7 @@ mod tests {
     use std::collections::HashMap;
 
     use caviar_core::custom_types::compile_type_to_json_schema;
-    use caviar_protocol::types::{CustomTypeDto, TypeFieldKind, TypeFieldSpec};
+    use caviar_protocol::types::{CustomTypeDto, CustomTypeKind, TypeFieldKind, TypeFieldSpec};
     use uuid::Uuid;
 
     use super::*;
@@ -348,6 +350,8 @@ mod tests {
             id: Uuid::nil(),
             name: "Invoice".into(),
             description: String::new(),
+            kind: CustomTypeKind::Struct,
+            enum_values: Vec::new(),
             fields: vec![
                 TypeFieldSpec {
                     name: "provider".into(),

@@ -1,8 +1,50 @@
-//! Complex Types ("structs"): named, reusable field lists shared by every workflow.
+//! Complex Types: named, reusable structs (field lists) and enums (option lists) shared by
+//! every workflow.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Whether a Complex Type is a struct (fields) or an enum (options).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomTypeKind {
+    #[default]
+    Struct,
+    Enum,
+}
+
+impl CustomTypeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+        }
+    }
+}
+
+impl std::str::FromStr for CustomTypeKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "struct" => Ok(Self::Struct),
+            "enum" => Ok(Self::Enum),
+            other => Err(format!("unknown type kind `{other}`")),
+        }
+    }
+}
+
+/// One option of an enum type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EnumOptionSpec {
+    pub value: String,
+    /// When to choose it (guidance for people and for AI classification).
+    #[serde(default)]
+    pub description: String,
+}
 
 /// The type of one field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -21,8 +63,12 @@ pub enum TypeFieldKind {
         #[schema(no_recursion)]
         items: Box<TypeFieldKind>,
     },
-    /// Another Complex Type, nested (cycles are rejected).
+    /// A struct type, nested (cycles are rejected).
     Struct {
+        type_id: Uuid,
+    },
+    /// One of the options of an enum type.
+    EnumRef {
         type_id: Uuid,
     },
 }
@@ -44,25 +90,36 @@ pub struct CustomTypeDto {
     pub id: Uuid,
     pub name: String,
     pub description: String,
+    pub kind: CustomTypeKind,
+    /// Empty for enums.
     pub fields: Vec<TypeFieldSpec>,
+    /// Empty for structs.
+    pub enum_values: Vec<EnumOptionSpec>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Body of `POST /types` and `PUT /types/{id}` (full replacement).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+/// Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CustomTypeInput {
     /// Letters, digits, `_` and `-`; at most 64 characters; unique.
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub kind: CustomTypeKind,
+    /// Structs need at least one field.
+    #[serde(default)]
     pub fields: Vec<TypeFieldSpec>,
+    /// Enums need at least one option, each with a different `value`.
+    #[serde(default)]
+    pub enum_values: Vec<EnumOptionSpec>,
 }
 
 /// One type inside a batch creation request.
 ///
 /// `client_id` is a placeholder chosen by the caller, unique within the batch. Other items
-/// of the same batch may refer to it through `struct` fields; the server allocates a fresh
+/// of the same batch may refer to it through `struct` or `enum_ref` fields; the server allocates a fresh
 /// id for every created type and rewrites those references before persisting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BatchCreateTypeItem {

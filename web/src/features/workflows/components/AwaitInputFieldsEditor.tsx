@@ -83,7 +83,7 @@ export default function AwaitInputFieldsEditor({
     const t = types.find((x) => x.id === typeId);
     if (!t) return onBindType(null);
     if (rows.length && !window.confirm(`Replace the ${rows.length} current field(s) with the fields of ${t.name}?`)) return;
-    const generated = toRows(promptFieldsFromType(t), nextKey);
+    const generated = toRows(promptFieldsFromType(t, new Map(types.map((x) => [x.id, x]))), nextKey);
     setNextKey((k) => k + generated.length);
     setRows(generated);
     onBindType(t.id, generated.map((r) => clean(r.field)));
@@ -101,7 +101,7 @@ export default function AwaitInputFieldsEditor({
           title="Generates the form from a type's scalar and enum fields and sets it as the output type"
         >
           <option value="">— none —</option>
-          {types.map((t) => (
+          {types.filter((t) => t.kind === "struct").map((t) => (
             <option key={t.id} value={t.id}>
               {t.name}
             </option>
