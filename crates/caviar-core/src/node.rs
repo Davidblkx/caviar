@@ -223,6 +223,10 @@ pub struct UserPromptSpec {
     pub details: Option<RRValue>,
 }
 
+/// The node running one sub-workflow: the engine returns its child's output directly
+/// instead of a `for_each` summary.
+pub const INVOKE_WORKFLOW_KEY: &str = "invoke_workflow";
+
 /// What a `for_each` step does when a child job fails or is cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

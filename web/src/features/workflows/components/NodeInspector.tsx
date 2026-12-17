@@ -125,14 +125,14 @@ export default function NodeInspector({
                 onRenameBranch={onRenameBranch}
                 scope={scope}
               />
-            ) : entry.key === "for_each" && field.name === "workflow_id" ? (
+            ) : (entry.key === "for_each" || entry.key === "invoke_workflow") && field.name === "workflow_id" ? (
               <StructuredOrRaw
                 key={`${node.id}:workflow_id`}
                 field={field}
                 value={node.data.input.workflow_id}
                 onChange={(v) => setInput("workflow_id", v)}
                 scope={scope}
-                hint="run once per element"
+                hint={entry.key === "for_each" ? "run once per element" : "workflow to run"}
               >
                 <SubWorkflowPicker
                   value={typeof node.data.input.workflow_id === "string" ? node.data.input.workflow_id : ""}
@@ -273,7 +273,7 @@ export default function NodeInspector({
   );
 }
 
-/** Picks the sub-workflow of a `for_each` (never the workflow being edited). */
+/** Picks the sub-workflow of a `for_each` or `invoke_workflow` (never the workflow being edited). */
 function SubWorkflowPicker({
   value,
   currentId,
@@ -288,7 +288,9 @@ function SubWorkflowPicker({
   const workflows = useWorkflows();
   const choices = (workflows.data ?? []).filter((w) => w.id !== currentId);
   const templated = value.includes("{{");
-  const missing = !!value && !templated && workflows.isSuccess && !choices.some((w) => w.id === value);
+  const chosen = choices.find((w) => w.id === value);
+  const missing = !!value && !templated && workflows.isSuccess && !chosen;
+  const expected = chosen?.input_type_id ? typeNames.get(chosen.input_type_id)?.name : undefined;
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
@@ -321,6 +323,11 @@ function SubWorkflowPicker({
           </Link>
         )}
       </div>
+      {expected && (
+        <span className="text-[11px] text-muted">
+          Expects input type: <span className="text-primary">{expected}</span>
+        </span>
+      )}
       {missing && (
         <span className="text-[11px] text-accent-red">
           {value === currentId

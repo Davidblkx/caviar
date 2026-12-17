@@ -16,6 +16,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [Delay](delay.md) | `delay` | Pauses a job for a duration or until an RFC 3339 timestamp (survives restarts) |
 | [Transform](transform.md) | `transform` | Builds a new map from templates or expressions |
 | [For each](for_each.md) | `for_each` | Runs a sub-workflow per array element as child jobs and collects the outputs |
+| [Invoke workflow](invoke_workflow.md) | `invoke_workflow` | Runs another workflow once as a child job and returns its output |
 
 ## Human-in-the-Loop
 

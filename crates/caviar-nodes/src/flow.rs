@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use caviar_core::expr::{eval_bool, eval_expr, parse_expr};
 use caviar_core::interpolate::{resolve_str, resolve_value};
 use caviar_core::node::{
-    ChildErrorPolicy, EmittedEvent, Node, NodeBranch, NodeCategory, NodeContext, NodeField,
-    NodeFieldType as T, NodeOutcome,
+    ChildErrorPolicy, EmittedEvent, INVOKE_WORKFLOW_KEY, Node, NodeBranch, NodeCategory,
+    NodeContext, NodeField, NodeFieldType as T, NodeOutcome,
 };
 use caviar_core::workflow::{SWITCH_DEFAULT_BRANCH, switch_case_expression};
 use caviar_storage::dedup::DedupRepo;
@@ -744,6 +744,56 @@ impl Node for ForEach {
             workflow_id,
             items,
             on_item_error,
+        }
+    }
+}
+
+/// Runs one sub-workflow as a durable child job and returns its output.
+pub struct InvokeWorkflow;
+
+#[async_trait]
+impl Node for InvokeWorkflow {
+    fn key(&self) -> &'static str {
+        INVOKE_WORKFLOW_KEY
+    }
+    fn name(&self) -> &'static str {
+        "Invoke workflow"
+    }
+    fn category(&self) -> NodeCategory {
+        NodeCategory::Flow
+    }
+    fn description(&self) -> &'static str {
+        "Runs another workflow as a durable sub-job with the given input, waits for it to \
+         finish, and returns its output."
+    }
+    fn inputs(&self) -> Vec<NodeField> {
+        vec![
+            NodeField::required("workflow_id", T::String, "Sub-workflow to run (its id)"),
+            NodeField::optional(
+                "input",
+                T::Any,
+                "The sub-workflow's $input, passed as is ({} if left out)",
+            ),
+        ]
+    }
+    fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
+        vec![
+            NodeBranch::new("ok", "Done", "The sub-workflow completed").with_output(vec![
+                out("output", T::Any, "Output of the sub-workflow"),
+                out("job_id", T::String, "The sub-job that ran"),
+            ]),
+        ]
+    }
+    async fn run(&self, _ctx: &NodeContext, input: RRValue) -> NodeOutcome {
+        let workflow_id = try_node!(req_uuid(&input, "workflow_id"));
+        let child_input = match opt(&input, "input") {
+            None | Some(RRValue::None) => RRValue::empty_map(),
+            Some(value) => value.clone(),
+        };
+        NodeOutcome::SpawnChildren {
+            workflow_id,
+            items: vec![child_input],
+            on_item_error: ChildErrorPolicy::FailFast,
         }
     }
 }

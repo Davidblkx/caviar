@@ -12,7 +12,7 @@ use std::time::Duration;
 use caviar_protocol::debug::{DebugAdvanceAction, DebugPreviewResponse};
 use caviar_protocol::jobs::{HistoryStatus, JobStatus, RetryMode, TriggerKind};
 use caviar_protocol::sse::SseEvent;
-use caviar_storage::jobs::{ChildLink, ChildState, JobRecord, JobRepo, NewJob};
+use caviar_storage::jobs::{ChildLink, ChildRecord, ChildState, JobRecord, JobRepo, NewJob};
 use caviar_storage::workflows::WorkflowRepo;
 use caviar_storage::{SqlitePool, time};
 use chrono::{DateTime, Timelike, Utc};
@@ -38,8 +38,8 @@ use crate::interpolate::{
     InterpolationScope, JobMetaRef, StoredNodeResult, resolve_str, resolve_value,
 };
 use crate::node::{
-    ChildErrorPolicy, DebugContext, EmittedEvent, Node, NodeContext, NodeField, NodeOutcome,
-    NodeRegistry, NodeServices, ON_ERROR_BRANCH, RetryPolicy,
+    ChildErrorPolicy, DebugContext, EmittedEvent, INVOKE_WORKFLOW_KEY, Node, NodeContext,
+    NodeField, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH, RetryPolicy,
 };
 use crate::packages::PackageService;
 use crate::workflow::{
@@ -110,6 +110,37 @@ fn children_summary(results: Vec<RRValue>, errors: Vec<RRValue>) -> RRValue {
         m.insert("failed".into(), RRValue::Int(failed));
     }
     value
+}
+
+/// The outcome of an `invoke_workflow` step whose only child has ended.
+fn invoked_outcome(child: Option<ChildRecord>) -> NodeOutcome {
+    let Some(child) = child else {
+        return NodeOutcome::fail("the sub-workflow's job is missing");
+    };
+    let value = |output: RRValue, error: Option<&str>| {
+        let mut value = RRValue::empty_map();
+        if let Some(m) = value.as_map_mut() {
+            m.insert("output".into(), output);
+            m.insert("job_id".into(), RRValue::from(child.id.to_string()));
+            if let Some(error) = error {
+                m.insert("error".into(), RRValue::from(error));
+            }
+        }
+        value
+    };
+    let failed = |verb: &str, error: &str| {
+        NodeOutcome::fail(format!("sub-workflow {verb}: {error}"))
+            .with_output(value(RRValue::None, Some(error)))
+    };
+    match &child.state {
+        ChildState::Completed(output) => NodeOutcome::next(
+            "ok",
+            value(serde_json::from_str(output).unwrap_or(RRValue::None), None),
+        ),
+        ChildState::Failed(error) => failed("failed", error),
+        ChildState::Cancelled(error) => failed("cancelled", error),
+        ChildState::Active => unreachable!("only ended children are collected"),
+    }
 }
 
 type Results = HashMap<String, StoredNodeResult>;
@@ -886,7 +917,7 @@ impl Engine {
         let node = self.registry.get(&step.node_key);
         let outcome = if let Some(batch_id) = job.child_batch_id {
             // The children this step waited for are done: collect them.
-            match self.collect_children(&job, batch_id).await? {
+            match self.collect_children(&job, step, batch_id).await? {
                 Some(outcome) => outcome,
                 None => return Ok(()),
             }
@@ -1184,7 +1215,7 @@ impl Engine {
         }
     }
 
-    // ------------------------------------------------------------------ for_each
+    // ------------------------------------------------------------------ child jobs
 
     /// Checks that `workflow_id` exists, is valid, is not already an ancestor, and fits
     /// within `engine.max_event_depth`.
@@ -1296,12 +1327,13 @@ impl Engine {
         Ok(())
     }
 
-    /// The outcome of a `for_each` step whose child batch is done, or `None` if a child
-    /// became active again meanwhile (e.g. a failed one was retried): the parent then
-    /// waits again.
+    /// The outcome of a `for_each` or `invoke_workflow` step whose child batch is done, or
+    /// `None` if a child became active again meanwhile (e.g. a failed one was retried): the
+    /// parent then waits again.
     async fn collect_children(
         &self,
         job: &JobRecord,
+        step: &WorkflowNode,
         batch_id: Uuid,
     ) -> Result<Option<NodeOutcome>, EngineError> {
         let policy = job
@@ -1330,6 +1362,9 @@ impl Engine {
             return Ok(None);
         }
         drop(tx);
+        if step.node_key == INVOKE_WORKFLOW_KEY {
+            return Ok(Some(invoked_outcome(children.into_iter().next())));
+        }
         let mut results = Vec::with_capacity(children.len());
         let mut errors = Vec::new();
         let mut first_failure: Option<(i64, String)> = None;
