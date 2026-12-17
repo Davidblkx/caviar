@@ -88,6 +88,8 @@ pub struct WorkflowRecord {
     pub subscribed_events: Vec<String>,
     /// Complex Type of the run input (`$input`).
     pub input_type_id: Option<Uuid>,
+    /// Folder the workflow is shown in (`None` = root).
+    pub folder_id: Option<Uuid>,
     pub definition: WorkflowDefinition,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -105,6 +107,7 @@ impl WorkflowRecord {
             cron: row.cron,
             subscribed_events: row.subscribed_events,
             input_type_id: row.input_type_id,
+            folder_id: row.folder_id,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -120,6 +123,7 @@ impl WorkflowRecord {
             cron: self.cron.clone(),
             subscribed_events: self.subscribed_events.clone(),
             input_type_id: self.input_type_id,
+            folder_id: self.folder_id,
             definition_json: serde_json::to_string(&self.definition)?,
             created_at: self.created_at,
             updated_at: self.updated_at,

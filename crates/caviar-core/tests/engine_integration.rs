@@ -270,6 +270,7 @@ impl Harness {
             cron: None,
             subscribed_events: events.iter().map(|e| e.to_string()).collect(),
             input_type_id: None,
+            folder_id: None,
             definition: def(nodes),
             created_at: now,
             updated_at: now,

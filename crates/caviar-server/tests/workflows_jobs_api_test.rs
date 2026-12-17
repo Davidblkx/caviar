@@ -901,11 +901,12 @@ async fn runs_export_without_secrets() {
     };
     let input = json!({ "input": { "amount": "1.50", "api_key": "s3cret", "note": "hi" } });
 
-    for (expr, live) in [
-        ("to_cents($input.amount)", false),
-        ("to_cents($input.note)", true),
+    // Different names (they are unique) with the same slug.
+    for (name, expr, live) in [
+        ("Fatura nº 1!", "to_cents($input.amount)", false),
+        ("Fatura nº 1?", "to_cents($input.note)", true),
     ] {
-        let wf = create_active(&app, &auth, "Fatura nº 1!", nodes(expr)).await;
+        let wf = create_active(&app, &auth, name, nodes(expr)).await;
         let job = call(
             &app,
             &auth,
@@ -1250,4 +1251,106 @@ async fn for_each_children_are_listed() {
         StatusCode::NOT_FOUND,
     )
     .await;
+}
+
+#[tokio::test]
+async fn workflow_folders_and_unique_names() {
+    let (app, auth) = app().await;
+    let send = |method: Method, uri: String, body: Value, expected: u16| {
+        let (app, auth) = (&app, &auth);
+        async move {
+            let expected = StatusCode::from_u16(expected).unwrap();
+            let body = (!body.is_null()).then_some(body);
+            call(app, auth, method, &format!("/api/v1{uri}"), body, expected).await
+        }
+    };
+    let folder = |name: &'static str, parent: Value| {
+        let body = json!({ "name": name, "parent_id": parent });
+        let created = send(Method::POST, "/workflow-folders".into(), body, 201);
+        async move { created.await["id"].clone() }
+    };
+    let path = |base: &str, id: &Value| format!("/{base}/{}", id.as_str().unwrap());
+
+    let finance = folder(" Finance ", Value::Null).await;
+    let invoices = folder("Invoices", finance.clone()).await;
+    let archive = folder("Archive", invoices.clone()).await;
+    // Names are unique among siblings only.
+    folder("Invoices", Value::Null).await;
+    let duplicate = json!({ "name": "INVOICES", "parent_id": finance });
+    let err = send(Method::POST, "/workflow-folders".into(), duplicate, 409).await;
+    assert_eq!(err["code"], "duplicate_folder_name");
+    let unknown = "00000000-0000-0000-0000-000000000000";
+    for bad in [
+        json!({ "name": "  " }),
+        json!({ "name": "x", "parent_id": unknown }),
+    ] {
+        send(Method::POST, "/workflow-folders".into(), bad, 422).await;
+    }
+
+    // Rename and move, but never into itself.
+    let uri = path("workflow-folders", &finance);
+    for inside in [&finance, &invoices, &archive] {
+        let body = json!({ "name": "Finance", "parent_id": inside });
+        send(Method::PUT, uri.clone(), body, 422).await;
+    }
+    let renamed = send(Method::PUT, uri, json!({ "name": "Money" }), 200).await;
+    assert_eq!(renamed["name"], "Money");
+    let missing = format!("/workflow-folders/{unknown}");
+    send(Method::PUT, missing.clone(), json!({ "name": "x" }), 404).await;
+    send(Method::DELETE, missing, Value::Null, 404).await;
+
+    // A workflow in a folder: kept by PUT, moved by PATCH.
+    let body = json!({ "name": "Import", "folder_id": invoices });
+    let wf = send(Method::POST, "/workflows".into(), body.clone(), 201).await;
+    assert_eq!(wf["folder_id"], invoices);
+    let wf_uri = path("workflows", &wf["id"]);
+    let saved = send(Method::PUT, wf_uri.clone(), body, 200).await;
+    assert_eq!(saved["folder_id"], invoices);
+    let move_uri = format!("{wf_uri}/folder");
+    let to_root = json!({ "folder_id": null });
+    let moved = send(Method::PATCH, move_uri.clone(), to_root, 200).await;
+    assert!(moved.get("folder_id").is_none());
+    let bad = json!({ "folder_id": unknown });
+    send(Method::PATCH, move_uri.clone(), bad.clone(), 422).await;
+    let nowhere = format!("/workflows/{unknown}/folder");
+    send(Method::PATCH, nowhere, json!({ "folder_id": null }), 404).await;
+    let into = json!({ "folder_id": invoices });
+    send(Method::PATCH, move_uri, into, 200).await;
+    let body = json!({ "name": "Other", "folder_id": unknown });
+    send(Method::POST, "/workflows".into(), body, 422).await;
+
+    // Workflow names are unique everywhere, ignoring case (not only in ASCII).
+    let err = send(
+        Method::POST,
+        "/workflows".into(),
+        json!({ "name": " IMPORT " }),
+        409,
+    )
+    .await;
+    assert_eq!(err["code"], "duplicate_workflow_name");
+    send(
+        Method::POST,
+        "/workflows".into(),
+        json!({ "name": "Água" }),
+        201,
+    )
+    .await;
+    send(
+        Method::POST,
+        "/workflows".into(),
+        json!({ "name": "ÁGUA" }),
+        409,
+    )
+    .await;
+    send(Method::PUT, wf_uri.clone(), json!({ "name": "água" }), 409).await;
+
+    // Deleting a folder moves what it holds to its parent.
+    let uri = path("workflow-folders", &invoices);
+    send(Method::DELETE, uri, Value::Null, 204).await;
+    let wf = send(Method::GET, wf_uri, Value::Null, 200).await;
+    assert_eq!(wf["folder_id"], finance);
+    let folders = send(Method::GET, "/workflow-folders".into(), Value::Null, 200).await;
+    let folders = folders.as_array().unwrap();
+    let archived = folders.iter().find(|f| f["id"] == archive).unwrap();
+    assert_eq!((folders.len(), &archived["parent_id"]), (3, &finance));
 }

@@ -62,6 +62,7 @@ async fn event_catalog_includes_builtin_and_custom_events() {
         cron: None,
         subscribed_events: vec!["custom.webhook".into()],
         input_type_id: None,
+        folder_id: None,
         definition,
         created_at: now,
         updated_at: now,

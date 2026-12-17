@@ -101,6 +101,7 @@ impl Harness {
             cron: None,
             subscribed_events: events.iter().map(|e| e.to_string()).collect(),
             input_type_id: None,
+            folder_id: None,
             definition: WorkflowDefinition {
                 entry_node_id: None,
                 nodes: nodes.into_iter().map(|n| (n.id.clone(), n)).collect(),

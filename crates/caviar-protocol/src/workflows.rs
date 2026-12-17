@@ -278,6 +278,9 @@ pub struct WorkflowSummaryDto {
     /// Complex Type of the run input (`$input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_type_id: Option<Uuid>,
+    /// Folder the workflow is shown in (absent = root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<Uuid>,
     pub node_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -296,6 +299,9 @@ pub struct WorkflowDto {
     /// Complex Type of the run input (`$input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_type_id: Option<Uuid>,
+    /// Folder the workflow is shown in (absent = root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<Uuid>,
     pub definition: WorkflowDefinitionDto,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -318,12 +324,47 @@ pub struct WorkflowInput {
     /// Complex Type of the run input (`$input`); must exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_type_id: Option<Uuid>,
+    /// Folder the workflow is shown in (`null` = root); must exist.
+    #[serde(default)]
+    pub folder_id: Option<Uuid>,
     #[serde(default)]
     pub definition: WorkflowDefinitionDto,
 }
 
 fn inactive() -> WorkflowStatus {
     WorkflowStatus::Inactive
+}
+
+// ----------------------------------------------------------------- folders
+
+/// A folder of the workflow list. Folders only organize: workflows refer to each other by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowFolderDto {
+    pub id: Uuid,
+    /// Unique among its siblings (ignoring case).
+    pub name: String,
+    /// Enclosing folder (absent = root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Body of `POST /workflow-folders` and `PUT /workflow-folders/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct WorkflowFolderInput {
+    pub name: String,
+    /// Enclosing folder (`null` = root); must exist.
+    #[serde(default)]
+    pub parent_id: Option<Uuid>,
+}
+
+/// Body of `PATCH /workflows/{id}/folder`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MoveWorkflowFolderRequest {
+    /// Target folder, or `null` for the root.
+    #[serde(default)]
+    pub folder_id: Option<Uuid>,
 }
 
 /// Result of `POST /workflows/{id}/validate`.

@@ -4155,6 +4155,174 @@
         }
       }
     },
+    "/api/v1/workflow-folders": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Every workflow folder, by name. `parent_id` gives the tree.",
+        "operationId": "list_folders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowFolderDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "operationId": "create_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowFolderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowFolderDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate_folder_name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workflow-folders/{id}": {
+      "put": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Renames and/or moves a folder.",
+        "operationId": "update_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowFolderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowFolderDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate_folder_name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Deletes a folder. Its workflows and subfolders move up to its parent; a subfolder whose\nname is taken there gets a ` (2)` suffix.",
+        "operationId": "delete_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workflows": {
       "get": {
         "tags": [
@@ -4199,6 +4367,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkflowDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate_workflow_name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -4340,6 +4518,16 @@
               }
             }
           },
+          "409": {
+            "description": "`duplicate_workflow_name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4436,6 +4624,65 @@
           },
           "422": {
             "description": "Invalid input, or the workflow does not validate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workflows/{id}/folder": {
+      "patch": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Moves a workflow to a folder without touching its graph.",
+        "operationId": "move_workflow_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveWorkflowFolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowSummaryDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6987,6 +7234,20 @@
           "contains"
         ]
       },
+      "MoveWorkflowFolderRequest": {
+        "type": "object",
+        "description": "Body of `PATCH /workflows/{id}/folder`.",
+        "properties": {
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Target folder, or `null` for the root."
+          }
+        }
+      },
       "NodeBranchDto": {
         "type": "object",
         "required": [
@@ -8374,6 +8635,14 @@
           "description": {
             "type": "string"
           },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Folder the workflow is shown in (absent = root)."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -8410,6 +8679,62 @@
           }
         }
       },
+      "WorkflowFolderDto": {
+        "type": "object",
+        "description": "A folder of the workflow list. Folders only organize: workflows refer to each other by id.",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique among its siblings (ignoring case)."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Enclosing folder (absent = root)."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WorkflowFolderInput": {
+        "type": "object",
+        "description": "Body of `POST /workflow-folders` and `PUT /workflow-folders/{id}`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Enclosing folder (`null` = root); must exist."
+          }
+        }
+      },
       "WorkflowInput": {
         "type": "object",
         "description": "Body of `POST /workflows` and `PUT /workflows/{id}`. Only a valid workflow may be\n`active`; drafts are saved `inactive` (or `invalid`) with their issues.",
@@ -8429,6 +8754,14 @@
           },
           "description": {
             "type": "string"
+          },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Folder the workflow is shown in (`null` = root); must exist."
           },
           "input_type_id": {
             "type": [
@@ -8547,6 +8880,14 @@
           },
           "description": {
             "type": "string"
+          },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Folder the workflow is shown in (absent = root)."
           },
           "id": {
             "type": "string",

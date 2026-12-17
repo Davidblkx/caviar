@@ -358,6 +358,7 @@ async fn startup_audit_invalidates_broken_active_workflows() {
         cron: None,
         subscribed_events: vec![],
         input_type_id: None,
+        folder_id: None,
         definition,
         created_at: now,
         updated_at: now,

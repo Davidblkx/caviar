@@ -20,6 +20,8 @@ pub struct WorkflowRow {
     pub subscribed_events: Vec<String>,
     /// Complex Type of the run input.
     pub input_type_id: Option<Uuid>,
+    /// Folder the workflow is shown in (`None` = root).
+    pub folder_id: Option<Uuid>,
     /// Serialized `WorkflowDefinition`.
     pub definition_json: String,
     pub created_at: DateTime<Utc>,
@@ -27,8 +29,8 @@ pub struct WorkflowRow {
 }
 
 const COLUMNS: &str = "id, name, description, status, validation_errors_json, cron, \
-                       subscribed_events_json, input_type_id, definition_json, created_at, \
-                       updated_at";
+                       subscribed_events_json, input_type_id, folder_id, definition_json, \
+                       created_at, updated_at";
 
 fn errors_json(errors: &[ValidationIssue]) -> Result<Option<String>, StorageError> {
     if errors.is_empty() {
@@ -44,6 +46,7 @@ fn from_row(row: &SqliteRow) -> Result<WorkflowRow, StorageError> {
     let errors: Option<String> = row.try_get("validation_errors_json")?;
     let events: String = row.try_get("subscribed_events_json")?;
     let input_type_id: Option<&str> = row.try_get("input_type_id")?;
+    let folder_id: Option<&str> = row.try_get("folder_id")?;
     Ok(WorkflowRow {
         id: parse_uuid("workflows.id", row.try_get("id")?)?,
         name: row.try_get("name")?,
@@ -61,6 +64,9 @@ fn from_row(row: &SqliteRow) -> Result<WorkflowRow, StorageError> {
             .map_err(|e| StorageError::corrupt("workflows.subscribed_events_json", e))?,
         input_type_id: input_type_id
             .map(|id| parse_uuid("workflows.input_type_id", id))
+            .transpose()?,
+        folder_id: folder_id
+            .map(|id| parse_uuid("workflows.folder_id", id))
             .transpose()?,
         definition_json: row.try_get("definition_json")?,
         created_at: parse_ts("workflows.created_at", row.try_get("created_at")?)?,
@@ -112,9 +118,9 @@ impl WorkflowRepo {
     pub async fn create(&self, wf: &WorkflowRow) -> Result<(), StorageError> {
         sqlx::query(
             "INSERT INTO workflows (id, name, description, status, validation_errors_json, cron,
-                                    subscribed_events_json, input_type_id, definition_json,
-                                    created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    subscribed_events_json, input_type_id, folder_id,
+                                    definition_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(wf.id.to_string())
         .bind(&wf.name)
@@ -124,6 +130,7 @@ impl WorkflowRepo {
         .bind(&wf.cron)
         .bind(events_json(&wf.subscribed_events)?)
         .bind(wf.input_type_id.map(|id| id.to_string()))
+        .bind(wf.folder_id.map(|id| id.to_string()))
         .bind(&wf.definition_json)
         .bind(fmt_ts(wf.created_at))
         .bind(fmt_ts(wf.updated_at))
@@ -136,8 +143,8 @@ impl WorkflowRepo {
     pub async fn update(&self, wf: &WorkflowRow) -> Result<bool, StorageError> {
         let res = sqlx::query(
             "UPDATE workflows SET name = ?, description = ?, status = ?, validation_errors_json = ?,
-                    cron = ?, subscribed_events_json = ?, input_type_id = ?, definition_json = ?,
-                    updated_at = ?
+                    cron = ?, subscribed_events_json = ?, input_type_id = ?, folder_id = ?,
+                    definition_json = ?, updated_at = ?
              WHERE id = ?",
         )
         .bind(&wf.name)
@@ -147,6 +154,7 @@ impl WorkflowRepo {
         .bind(&wf.cron)
         .bind(events_json(&wf.subscribed_events)?)
         .bind(wf.input_type_id.map(|id| id.to_string()))
+        .bind(wf.folder_id.map(|id| id.to_string()))
         .bind(&wf.definition_json)
         .bind(fmt_ts(wf.updated_at))
         .bind(wf.id.to_string())
@@ -168,6 +176,37 @@ impl WorkflowRepo {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(from_row).collect()
+    }
+
+    /// Whether another workflow has this name, ignoring case and surrounding spaces.
+    pub async fn name_exists(
+        &self,
+        name: &str,
+        exclude_id: Option<Uuid>,
+    ) -> Result<bool, StorageError> {
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM workflows WHERE ?1 IS NULL OR id != ?1")
+                .bind(exclude_id.map(|id| id.to_string()))
+                .fetch_all(&self.pool)
+                .await?;
+        let wanted = name_key(name);
+        Ok(names.iter().any(|n| name_key(n) == wanted))
+    }
+
+    /// Moves a workflow to a folder (`None` = root). Returns `false` if it does not exist.
+    pub async fn set_folder(
+        &self,
+        id: Uuid,
+        folder_id: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query("UPDATE workflows SET folder_id = ?, updated_at = ? WHERE id = ?")
+            .bind(folder_id.map(|id| id.to_string()))
+            .bind(fmt_ts(now))
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool, StorageError> {
@@ -217,6 +256,11 @@ impl WorkflowRepo {
     }
 }
 
+/// How names are compared. Not done in SQL: SQLite's `lower` only folds ASCII.
+pub(crate) fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 fn events_json(events: &[String]) -> Result<String, StorageError> {
     serde_json::to_string(events)
         .map_err(|e| StorageError::corrupt("workflows.subscribed_events_json", e))
@@ -238,6 +282,7 @@ mod tests {
             cron: cron.map(str::to_owned),
             subscribed_events: events.iter().map(|e| e.to_string()).collect(),
             input_type_id: None,
+            folder_id: None,
             definition_json: r#"{"nodes":{}}"#.into(),
             created_at: now,
             updated_at: now,
@@ -335,6 +380,10 @@ mod tests {
                 .validation_errors
                 .is_empty()
         );
+
+        assert!(repo.name_exists(" RENAMED ", None).await.unwrap());
+        assert!(!repo.name_exists("renamed", Some(a.id)).await.unwrap());
+        assert!(!repo.name_exists("Invoices", None).await.unwrap());
 
         assert!(repo.delete(a.id).await.unwrap());
         assert!(!repo.delete(a.id).await.unwrap());

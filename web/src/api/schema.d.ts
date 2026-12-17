@@ -1171,6 +1171,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflow-folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every workflow folder, by name. `parent_id` gives the tree. */
+        get: operations["list_folders"];
+        put?: never;
+        post: operations["create_folder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflow-folders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Renames and/or moves a folder. */
+        put: operations["update_folder"];
+        post?: never;
+        /**
+         * Deletes a folder. Its workflows and subfolders move up to its parent; a subfolder whose
+         *     name is taken there gets a ` (2)` suffix.
+         */
+        delete: operations["delete_folder"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows": {
         parameters: {
             query?: never;
@@ -1243,6 +1281,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{id}/folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Moves a workflow to a folder without touching its graph. */
+        patch: operations["move_workflow_folder"];
         trace?: never;
     };
     "/api/v1/workflows/{id}/run": {
@@ -2094,6 +2149,14 @@ export interface components {
         };
         /** @enum {string} */
         MatchMode: "exact" | "contains";
+        /** @description Body of `PATCH /workflows/{id}/folder`. */
+        MoveWorkflowFolderRequest: {
+            /**
+             * Format: uuid
+             * @description Target folder, or `null` for the root.
+             */
+            folder_id?: string | null;
+        };
         NodeBranchDto: {
             description: string;
             key: string;
@@ -2520,6 +2583,11 @@ export interface components {
             cron?: string | null;
             definition: components["schemas"]["WorkflowDefinitionDto"];
             description: string;
+            /**
+             * Format: uuid
+             * @description Folder the workflow is shown in (absent = root).
+             */
+            folder_id?: string | null;
             /** Format: uuid */
             id: string;
             /**
@@ -2534,6 +2602,31 @@ export interface components {
             updated_at: string;
             validation_errors: components["schemas"]["ValidationIssue"][];
         };
+        /** @description A folder of the workflow list. Folders only organize: workflows refer to each other by id. */
+        WorkflowFolderDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Unique among its siblings (ignoring case). */
+            name: string;
+            /**
+             * Format: uuid
+             * @description Enclosing folder (absent = root).
+             */
+            parent_id?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Body of `POST /workflow-folders` and `PUT /workflow-folders/{id}`. */
+        WorkflowFolderInput: {
+            name: string;
+            /**
+             * Format: uuid
+             * @description Enclosing folder (`null` = root); must exist.
+             */
+            parent_id?: string | null;
+        };
         /**
          * @description Body of `POST /workflows` and `PUT /workflows/{id}`. Only a valid workflow may be
          *     `active`; drafts are saved `inactive` (or `invalid`) with their issues.
@@ -2543,6 +2636,11 @@ export interface components {
             cron?: string | null;
             definition?: components["schemas"]["WorkflowDefinitionDto"];
             description?: string;
+            /**
+             * Format: uuid
+             * @description Folder the workflow is shown in (`null` = root); must exist.
+             */
+            folder_id?: string | null;
             /**
              * Format: uuid
              * @description Complex Type of the run input (`$input`); must exist.
@@ -2585,6 +2683,11 @@ export interface components {
             created_at: string;
             cron?: string | null;
             description: string;
+            /**
+             * Format: uuid
+             * @description Folder the workflow is shown in (absent = root).
+             */
+            folder_id?: string | null;
             /** Format: uuid */
             id: string;
             /**
@@ -5639,6 +5742,142 @@ export interface operations {
             };
         };
     };
+    list_folders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowFolderDto"][];
+                };
+            };
+        };
+    };
+    create_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowFolderInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowFolderDto"];
+                };
+            };
+            /** @description `duplicate_folder_name` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowFolderInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowFolderDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description `duplicate_folder_name` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     list_workflows: {
         parameters: {
             query?: never;
@@ -5677,6 +5916,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowDto"];
+                };
+            };
+            /** @description `duplicate_workflow_name` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
             /** @description Invalid input, or `active` with validation issues */
@@ -5781,6 +6029,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
+            /** @description `duplicate_workflow_name` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5851,6 +6108,47 @@ export interface operations {
                 };
             };
             /** @description Invalid input, or the workflow does not validate */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    move_workflow_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveWorkflowFolderRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSummaryDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
             422: {
                 headers: {
                     [name: string]: unknown;

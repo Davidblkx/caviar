@@ -63,7 +63,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 | 04 | [04-bulk-invoice-editing.md](./04-bulk-invoice-editing.md) | 03 | Backend atomic bulk update & bulk delete endpoints + `BulkEditInvoicesModal` & Delete Selected (#11) | ☑ |
 | 05 | [05-node-select-dialog.md](./05-node-select-dialog.md) | — | Frontend Studio `NodePickerPopover` on output-handle drop & `Shift+A` / `Ctrl+K` shortcut (#12) | ☑ |
 | 06 | [06-invokable-workflows.md](./06-invokable-workflows.md) | — | Backend `invoke_workflow` node + single-child engine collection + Studio `SubWorkflowPicker` + docs | ☑ |
-| 07 | [07-workflow-folders-backend.md](./07-workflow-folders-backend.md) | — | Migration `0008`, `workflow_folders` CRUD, reparent-on-delete, `PATCH /workflows/{id}/folder`, unique names | ☐ |
+| 07 | [07-workflow-folders-backend.md](./07-workflow-folders-backend.md) | — | Migration `0008`, `workflow_folders` CRUD, reparent-on-delete, `PATCH /workflows/{id}/folder`, unique names | ☑ |
 | 08 | [08-workflow-folders-ui.md](./08-workflow-folders-ui.md) | 07 | Frontend breadcrumb folder explorer, global search, drag-and-drop move, Studio settings folder picker | ☐ |
 | 09 | [09-reusable-enum-types.md](./09-reusable-enum-types.md) | 07 (migration order) | Migration `0009`, standalone Enum types (`kind`, `enum_values`, `EnumRef`) + Types UI & `TypePicker` filter | ☐ |
 | 10 | [10-sql-query-and-list-categories-nodes.md](./10-sql-query-and-list-categories-nodes.md) | — | Backend `finance_list_categories` node, read-only `sql_query` node, `get()` expr function + docs | ☐ |
@@ -77,6 +77,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 - **01**: `upcoming_invoices` / `upcoming_invoices_total_cents` carry no `#[serde(default)]`: the server always sends them, and the attribute would make them optional in the generated TypeScript types.
 - **03**: in the invoice form the rule is saved in a second step after the invoice. If only the rule fails, the drawer still closes (with the error shown), so retrying cannot create the invoice twice.
 - **05**: the palette and the picker share one `groupNodes` search helper, so the palette now also matches category names. The shortcut is ignored while any modal overlay is open (checked through `aria-modal`) instead of listing each modal's state.
+- **07**: folder storage lives in its own module (`caviar-storage/src/workflow_folders.rs`). Workflow and folder names are compared in Rust instead of SQL, because SQLite's `lower()` only folds ASCII (`Água` / `água`). On delete, subfolders that can keep their name move first, so a generated `Sub (2)` never takes the name of an existing one.
 
 ## Standard Verification Checklist (Every Task)
 

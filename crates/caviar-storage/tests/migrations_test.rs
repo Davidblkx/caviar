@@ -109,6 +109,7 @@ async fn all_tables_exist() {
         "sessions",
         "stored_files",
         "users",
+        "workflow_folders",
         "workflows",
     ];
     assert_eq!(tables, expected);

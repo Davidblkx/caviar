@@ -824,6 +824,7 @@ async fn creating_invoice_starts_subscribed_workflow() {
         cron: None,
         subscribed_events: vec!["finance.invoice.created".into()],
         input_type_id: None,
+        folder_id: None,
         definition,
         created_at: now,
         updated_at: now,
