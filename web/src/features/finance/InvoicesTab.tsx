@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Link2, Paperclip, Pencil, Plus, Trash2, Wallet } from "lucide-react";
+import { Link2, Paperclip, Pencil, Plus, Tag, Trash2, Wallet } from "lucide-react";
 import { api, call } from "../../api/client.ts";
 import MoneyText from "../../components/MoneyText.tsx";
 import StatusBadge, { statusLabel } from "../../components/StatusBadge.tsx";
@@ -9,6 +9,7 @@ import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../../compon
 import { useDebounced } from "../../lib/hooks.ts";
 import { formatDate } from "../../lib/format.ts";
 import ConsolidationDrawer from "./ConsolidationDrawer.tsx";
+import CreateRulesModal from "./CreateRulesModal.tsx";
 import FilesModal from "./FilesModal.tsx";
 import InvoiceFormDrawer from "./InvoiceFormDrawer.tsx";
 import { CategoryPill, UserLabel, confirmDelete } from "./common.tsx";
@@ -21,6 +22,7 @@ import {
   useFinanceAction,
   useFinanceUsers,
   useInvoices,
+  useProviderMappings,
   type Invoice,
   type InvoiceStatus,
   type Owner,
@@ -46,11 +48,13 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
   });
   const users = useFinanceUsers();
   const categories = useCategories();
+  const mappings = useProviderMappings();
   const currency = useDefaultCurrency();
   const { busy, run } = useFinanceAction();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<Invoice | "new" | null>(null);
   const [reconciling, setReconciling] = useState<string[] | null>(null);
+  const [creatingRulesFor, setCreatingRulesFor] = useState<Invoice[] | null>(null);
   const [viewing, setViewing] = useState<Invoice | null>(null);
   // `?invoice=<id>` (e.g. from a package) opens that invoice.
   const linkedId = params.get("invoice");
@@ -76,9 +80,9 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
 
   const error = invoices.error ?? users.error ?? categories.error;
   const rows = invoices.data ?? [];
-  const selectable = rows.filter(isOpen);
-  // Only invoices still on screen and open can stay selected.
-  const chosen = selectable.filter((i) => selected.has(i.id));
+  // Only invoices still on screen can stay selected.
+  const chosen = rows.filter((i) => selected.has(i.id));
+  const chosenOpen = chosen.filter(isOpen);
   const toggle = (id: string) =>
     setSelected((s) => {
       const next = new Set(s);
@@ -111,9 +115,14 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
         </select>
         <input className={inputCls("w-52")} placeholder="Search provider" value={provider} onChange={(e) => { setProvider(e.target.value); setPage(0); }} aria-label="Search provider" />
         <div className="ml-auto flex gap-2">
+          {chosenOpen.length > 0 && (
+            <Button icon={Link2} onClick={() => setReconciling(chosenOpen.map((i) => i.id))}>
+              Reconcile selected ({chosenOpen.length})
+            </Button>
+          )}
           {chosen.length > 0 && (
-            <Button icon={Link2} onClick={() => setReconciling(chosen.map((i) => i.id))}>
-              Reconcile selected ({chosen.length})
+            <Button icon={Tag} disabled={!mappings.data} onClick={() => setCreatingRulesFor(chosen)}>
+              Create rules
             </Button>
           )}
           <Button variant="primary" icon={Plus} onClick={() => setEditing("new")}>New invoice</Button>
@@ -134,9 +143,9 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
                 <th className="w-8 px-3 py-2">
                   <input
                     type="checkbox"
-                    aria-label="Select all open invoices"
-                    checked={selectable.length > 0 && chosen.length === selectable.length}
-                    onChange={(e) => setSelected(new Set(e.target.checked ? selectable.map((i) => i.id) : []))}
+                    aria-label="Select all invoices"
+                    checked={rows.length > 0 && chosen.length === rows.length}
+                    onChange={(e) => setSelected(new Set(e.target.checked ? rows.map((i) => i.id) : []))}
                     className="accent-[var(--accent-blue)]"
                   />
                 </th>
@@ -157,9 +166,7 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
                 return (
                   <tr key={i.id} className={`border-b border-subtle last:border-0 ${selected.has(i.id) ? "bg-accent-blue/5" : ""}`}>
                     <td className="px-3 py-2">
-                      {isOpen(i) && (
-                        <input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.provider}`} className="accent-[var(--accent-blue)]" />
-                      )}
+                      <input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)} aria-label={`Select ${i.provider}`} className="accent-[var(--accent-blue)]" />
                     </td>
                     <td className="max-w-[260px] px-2 py-2">
                       <div className="truncate text-bright">{i.provider}</div>
@@ -255,6 +262,15 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
             setReconciling(null);
             setSelected(new Set());
           }}
+        />
+      )}
+      {creatingRulesFor && categories.data && mappings.data && (
+        <CreateRulesModal
+          invoices={creatingRulesFor}
+          categories={categories.data}
+          existingMappings={mappings.data}
+          onClose={() => setCreatingRulesFor(null)}
+          onSuccess={() => setSelected(new Set())}
         />
       )}
       {viewing && <FilesModal title={`${viewing.provider} · files`} fileIds={viewing.file_ids} onClose={() => setViewing(null)} />}

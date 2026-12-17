@@ -53,6 +53,22 @@ export const useProviderMappings = () =>
     ...STATIC,
   });
 
+/** Provider text as rules store and match it. */
+export const normalizeProvider = (text: string): string => text.trim().toLowerCase();
+
+/** Updates `existing`, or creates a rule when there is none for the pattern. */
+export function saveProviderRule(
+  existing: ProviderMapping | undefined,
+  pattern: string,
+  match_mode: MatchMode,
+  category_id: string,
+): Promise<ProviderMapping> {
+  const body = { provider_pattern: normalizeProvider(pattern), match_mode, category_id };
+  return existing
+    ? call(api.PUT("/api/v1/finance/provider-mappings/{id}", { params: { path: { id: existing.id } }, body }))
+    : call(api.POST("/api/v1/finance/provider-mappings", { body }));
+}
+
 // ------------------------------------------------------------ household filter
 
 /** `all`, `shared` (unassigned only) or a finance user id; kept in `?owner=`. */

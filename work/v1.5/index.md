@@ -59,7 +59,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 |---|---|---|---|---|
 | 01 | [01-upcoming-payments.md](./01-upcoming-payments.md) | — | Backend `FinanceSummaryDto` upcoming 30-day invoices + Overview UI with inline Pay/Reconcile (#8) | ☑ |
 | 02 | [02-apply-provider-rules.md](./02-apply-provider-rules.md) | — | Backend `POST /finance/provider-mappings/apply` + Categories tab Apply Rules modal (#9) | ☑ |
-| 03 | [03-easy-rule-creation.md](./03-easy-rule-creation.md) | 02 | Broaden `InvoicesTab` selection + `CreateRulesModal` + `InvoiceFormDrawer` rule checkbox (#10) | ☐ |
+| 03 | [03-easy-rule-creation.md](./03-easy-rule-creation.md) | 02 | Broaden `InvoicesTab` selection + `CreateRulesModal` + `InvoiceFormDrawer` rule checkbox (#10) | ☑ |
 | 04 | [04-bulk-invoice-editing.md](./04-bulk-invoice-editing.md) | 03 | Backend atomic bulk update & bulk delete endpoints + `BulkEditInvoicesModal` & Delete Selected (#11) | ☐ |
 | 05 | [05-node-select-dialog.md](./05-node-select-dialog.md) | — | Frontend Studio `NodePickerPopover` on output-handle drop & `Shift+A` / `Ctrl+K` shortcut (#12) | ☐ |
 | 06 | [06-invokable-workflows.md](./06-invokable-workflows.md) | — | Backend `invoke_workflow` node + single-child engine collection + Studio `SubWorkflowPicker` + docs | ☐ |
@@ -75,6 +75,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.5 is complete.*
 
 - **01**: `upcoming_invoices` / `upcoming_invoices_total_cents` carry no `#[serde(default)]`: the server always sends them, and the attribute would make them optional in the generated TypeScript types.
+- **03**: in the invoice form the rule is saved in a second step after the invoice. If only the rule fails, the drawer still closes (with the error shown), so retrying cannot create the invoice twice.
 
 ## Standard Verification Checklist (Every Task)
 

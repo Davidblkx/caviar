@@ -4,18 +4,23 @@ import { api, call, postForm, filesForm } from "../../api/client.ts";
 import Drawer from "../../components/Drawer.tsx";
 import FileDropZone from "../../components/FileDropZone.tsx";
 import { statusLabel } from "../../components/StatusBadge.tsx";
+import { useToast } from "../../components/Toast.tsx";
 import { Button, Field, inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
 import { formatBytes } from "../../lib/format.ts";
 import { UserSelect } from "./common.tsx";
 import {
   blankToNull,
+  normalizeProvider,
+  saveProviderRule,
   today,
   useFileMeta,
   useFinanceAction,
+  useProviderMappings,
   type Category,
   type FinanceUser,
   type Invoice,
   type InvoiceStatus,
+  type MatchMode,
   type StoredFile,
 } from "./financeData.ts";
 import { centsToDecimalInput, parseDecimalToCents } from "./moneyUtils.ts";
@@ -61,6 +66,10 @@ export default function InvoiceFormDrawer({
   const [fileIds, setFileIds] = useState<string[]>(invoice?.file_ids ?? []);
   const [newFiles, setNewFiles] = useState<File[]>([]);
   const [touched, setTouched] = useState(false);
+  const [saveRule, setSaveRule] = useState(false);
+  const [ruleMode, setRuleMode] = useState<MatchMode | null>(null);
+  const mappings = useProviderMappings();
+  const toast = useToast();
   const { busy, run } = useFinanceAction();
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setF({ ...f, [k]: e.target.value });
@@ -76,9 +85,17 @@ export default function InvoiceFormDrawer({
   const valid = Object.values(errors).every((e) => !e);
   const paidSomething = (invoice?.paid_cents ?? 0) > 0;
 
+  const ruleProvider = normalizeProvider(f.provider);
+  const rule = mappings.data?.find((m) => m.provider_pattern === ruleProvider);
+  const canSaveRule = !!mappings.data && ruleProvider !== "" && f.category_id !== null;
+  const ruleExists = canSaveRule && rule?.category_id === f.category_id;
+  const mode = ruleMode ?? rule?.match_mode ?? "contains";
+
   const save = async () => {
     setTouched(true);
     if (!valid || cents === null) return;
+    const ruleCategory = saveRule && canSaveRule && !ruleExists ? f.category_id : null;
+    const saved = invoice ? "Invoice updated" : "Invoice created";
     const ok = await run(
       "save",
       async () => {
@@ -104,9 +121,15 @@ export default function InvoiceFormDrawer({
           ? call(api.PUT("/api/v1/finance/invoices/{id}", { params: { path: { id: invoice.id } }, body }))
           : call(api.POST("/api/v1/finance/invoices", { body }));
       },
-      invoice ? "Invoice updated" : "Invoice created",
+      ruleCategory ? undefined : saved,
     );
-    if (ok) onClose();
+    if (!ok) return;
+    if (ruleCategory) {
+      // The invoice is stored by now: a failing rule must not invite saving it twice.
+      const ruleOk = await run("save", () => saveProviderRule(rule, ruleProvider, mode, ruleCategory));
+      toast({ kind: "success", message: ruleOk ? `${saved} & rule saved` : saved });
+    }
+    onClose();
   };
 
   return (
@@ -157,6 +180,26 @@ export default function InvoiceFormDrawer({
           </Field>
           <Field label="For"><UserSelect users={users} value={f.user_id} onChange={(user_id) => setF({ ...f, user_id })} /></Field>
         </div>
+        {ruleExists ? (
+          <p className="text-xs text-muted">Provider rule already maps “{ruleProvider}” to this category.</p>
+        ) : (
+          canSaveRule && (
+            <div className="flex min-h-8 flex-wrap items-center gap-2 text-[13px]">
+              <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                <input type="checkbox" checked={saveRule} onChange={(e) => setSaveRule(e.target.checked)} className="accent-[var(--accent-blue)]" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {rule ? "Update provider rule for" : "Also save provider rule for"} <code className="font-mono text-bright">{ruleProvider}</code>
+                </span>
+              </label>
+              {saveRule && (
+                <select className={inputCls("w-28")} value={mode} onChange={(e) => setRuleMode(e.target.value as MatchMode)} aria-label="Rule match mode">
+                  <option value="contains">contains</option>
+                  <option value="exact">exact</option>
+                </select>
+              )}
+            </div>
+          )
+        )}
         <Field
           label="Status"
           hint="Paid and partially paid follow from linked ledger statements; Overdue applies to Not Paid invoices past due date."
