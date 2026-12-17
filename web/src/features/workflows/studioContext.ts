@@ -42,3 +42,15 @@ export const CATEGORY_META: Record<NodeCategory, { label: string; icon: LucideIc
 };
 
 export const CATEGORY_ORDER: NodeCategory[] = ["flow", "human", "io_external", "finance", "packages"];
+
+/** Nodes matching `query` (name, key, description or category), by category, then name. */
+export function groupNodes(catalog: NodeCatalogEntry[], query: string): { category: NodeCategory; nodes: NodeCatalogEntry[] }[] {
+  const q = query.trim().toLowerCase();
+  return CATEGORY_ORDER.map((category) => ({
+    category,
+    nodes: catalog
+      .filter((n) => n.category === category)
+      .filter((n) => !q || `${n.name} ${n.key} ${n.description} ${CATEGORY_META[category].label}`.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  })).filter((g) => g.nodes.length > 0);
+}

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import type { NodeCatalogEntry } from "../../../api/types.ts";
-import { CATEGORY_META, CATEGORY_ORDER } from "../studioContext.ts";
+import { CATEGORY_META, groupNodes } from "../studioContext.ts";
 import { inputCls } from "../../../components/ui.tsx";
 
 export const NODE_DRAG_TYPE = "application/x-caviar-node";
@@ -17,16 +17,7 @@ export default function NodePalette({
   const [query, setQuery] = useState("");
   const [closed, setClosed] = useState<Set<string>>(new Set());
 
-  const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return CATEGORY_ORDER.map((category) => ({
-      category,
-      nodes: catalog
-        .filter((n) => n.category === category)
-        .filter((n) => !q || `${n.name} ${n.key} ${n.description}`.toLowerCase().includes(q))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    })).filter((g) => g.nodes.length > 0);
-  }, [catalog, query]);
+  const groups = useMemo(() => groupNodes(catalog, query), [catalog, query]);
 
   return (
     <div className="flex h-full flex-col">

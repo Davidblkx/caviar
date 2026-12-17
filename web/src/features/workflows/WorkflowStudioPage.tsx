@@ -13,6 +13,7 @@ import {
   useReactFlow,
   type Connection,
   type NodeTypes,
+  type OnConnectEnd,
 } from "@xyflow/react";
 import {
   AlertTriangle,
@@ -46,6 +47,7 @@ import { useToast } from "../../components/Toast.tsx";
 import { useDebounced, useMediaQuery } from "../../lib/hooks.ts";
 import CaviarNodeCard from "./components/CaviarNodeCard.tsx";
 import NodePalette, { NODE_DRAG_TYPE } from "./components/NodePalette.tsx";
+import NodePickerPopover from "./components/NodePickerPopover.tsx";
 import NodeInspector from "./components/NodeInspector.tsx";
 import ManualRunModal from "./components/ManualRunModal.tsx";
 import DebugRunModal from "./components/DebugRunModal.tsx";
@@ -68,6 +70,27 @@ import {
   type StudioNode,
   type StudioNodeData,
 } from "./graphUtils.ts";
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+/** A branch waiting for the node it leads to. */
+interface PendingConnection {
+  source: string;
+  handle: string;
+}
+
+/** An open node picker: beside a dropped connection, or centered for a standalone node. */
+interface PendingNodePicker {
+  anchor: Point | null;
+  position?: Point;
+  connection?: PendingConnection;
+}
+
+const isEditable = (target: EventTarget | null) =>
+  target instanceof Element && !!target.closest("input, textarea, select, [contenteditable='true'], .cm-editor");
 
 const NODE_TYPES: NodeTypes = { caviar: CaviarNodeCard };
 /** Toolbar labels: icons only on narrow screens. */
@@ -140,6 +163,7 @@ function StudioEditor({
   const [debugJobId, setDebugJobId] = useState<string | null>(null);
   const [breakpoints, setBreakpoints] = useState<Set<string>>(() => loadBreakpoints(workflow.id));
   const [saving, setSaving] = useState(false);
+  const [picker, setPicker] = useState<PendingNodePicker | null>(null);
 
   const toggleBreakpoint = useCallback(
     (nodeId: string) => {
@@ -234,16 +258,40 @@ function StudioEditor({
 
   // ---------------------------------------------------------------- graph edits
 
+  /** One edge per branch: a new connection replaces the branch's previous target. */
+  const connectBranch = useCallback(
+    (source: string, handle: string, target: string) =>
+      setEdges((es) => [
+        ...es.filter((e) => !(e.source === source && e.sourceHandle === handle)),
+        makeEdge(source, handle, target),
+      ]),
+    [setEdges],
+  );
+
   const onConnect = useCallback(
     (c: Connection) => {
-      if (!c.sourceHandle) return;
-      // One edge per branch: a new connection replaces the branch's previous target.
-      setEdges((es) => [
-        ...es.filter((e) => !(e.source === c.source && e.sourceHandle === c.sourceHandle)),
-        makeEdge(c.source, c.sourceHandle!, c.target),
-      ]);
+      if (c.sourceHandle) connectBranch(c.source, c.sourceHandle, c.target);
     },
-    [setEdges],
+    [connectBranch],
+  );
+
+  /** Dropping a branch on the empty canvas offers the node to connect it to. */
+  const onConnectEnd: OnConnectEnd = useCallback(
+    (event, state) => {
+      const source = state.fromNode?.id;
+      const handle = state.fromHandle?.id;
+      if (state.isValid || state.fromHandle?.type !== "source" || !source || !handle) return;
+      const point = "changedTouches" in event ? event.changedTouches[0] : event;
+      if (!point) return;
+      const anchor = { x: point.clientX, y: point.clientY };
+      // Not on a node (a missed handle), a control, or outside the canvas.
+      const under = document.elementFromPoint(anchor.x, anchor.y);
+      if (!under?.closest(".react-flow") || under.closest(".react-flow__node, .react-flow__panel")) return;
+      const p = flow.screenToFlowPosition(anchor);
+      // The new node's input handle (22px down its left side) lands on the drop point.
+      setPicker({ anchor, position: { x: p.x, y: p.y - 22 }, connection: { source, handle } });
+    },
+    [flow],
   );
 
   const isValidConnection = useCallback(
@@ -253,7 +301,7 @@ function StudioEditor({
   );
 
   const addNode = useCallback(
-    (key: string, position?: { x: number; y: number }) => {
+    (key: string, position?: Point, from?: PendingConnection) => {
       const id = uniqueNodeId(key, takenIds);
       let pos = position;
       if (!pos) {
@@ -266,9 +314,10 @@ function StudioEditor({
         ...ns.map((n) => (n.selected ? { ...n, selected: false } : n)),
         { id, type: "caviar", position: pos, selected: true, data: { node_key: key, input: {} } },
       ]);
+      if (from) connectBranch(from.source, from.handle, id);
       setInspectorOpen(true);
     },
-    [flow, setNodes, takenIds],
+    [flow, setNodes, connectBranch, takenIds],
   );
 
   const onDrop = (e: DragEvent) => {
@@ -365,6 +414,13 @@ function StudioEditor({
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       void save();
+    }
+    const key = e.key.toLowerCase();
+    const command = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === "k";
+    const quickAdd = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && key === "a";
+    if ((command || quickAdd) && !isEditable(e.target) && !document.querySelector("[aria-modal='true']")) {
+      e.preventDefault();
+      setPicker({ anchor: null });
     }
   });
   useEffect(() => {
@@ -492,6 +548,7 @@ function StudioEditor({
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
+              onConnectEnd={onConnectEnd}
               isValidConnection={isValidConnection}
               onNodeClick={() => setInspectorOpen(true)}
               deleteKeyCode={["Backspace", "Delete"]}
@@ -535,6 +592,10 @@ function StudioEditor({
                   <p className="text-bright">Select a node to edit it.</p>
                   <p>Drag nodes from the palette, then connect a branch (right) to the next node's input (left). Each branch leads to one node.</p>
                   <p>
+                    Drop a branch on the empty canvas to add and connect a node, or press <kbd className="font-mono">Shift+A</kbd> /{" "}
+                    <kbd className="font-mono">Ctrl+K</kbd> to add one.
+                  </p>
+                  <p>
                     Inputs accept templates such as <code className="font-mono">{"{{$input.amount}}"}</code> or{" "}
                     <code className="font-mono">{"{{node_id.field}}"}</code>.
                   </p>
@@ -574,6 +635,19 @@ function StudioEditor({
         )}
       </div>
 
+      {picker && (
+        <NodePickerPopover
+          catalog={catalog}
+          anchor={picker.anchor}
+          excludeStart={!!picker.connection}
+          contextLabel={picker.connection ? `Connect from ${picker.connection.source} · ${picker.connection.handle}` : "Add node to canvas"}
+          onSelect={(key) => {
+            addNode(key, picker.position, picker.connection);
+            setPicker(null);
+          }}
+          onClose={() => setPicker(null)}
+        />
+      )}
       {typesDrawerOpen && <StudioTypesDrawer usedTypeIds={usedTypeIds} onClose={() => setTypesDrawerOpen(false)} />}
       {settingsOpen && (
         <WorkflowSettingsModal meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
