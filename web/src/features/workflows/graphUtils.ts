@@ -103,8 +103,8 @@ export function toDefinition(
 
 /**
  * The branches a node offers with its current configuration. Most nodes have fixed
- * branches; `switch` adds one per case and `await_input` outputs its form fields
- * (mirroring the server's nodes).
+ * branches; `switch` adds one per case, `await_input` outputs its form fields and
+ * `gemini_decision` the answers to its questions (mirroring the server's nodes).
  */
 export function branchesFor(entry: NodeCatalogEntry | undefined, input: Record<string, unknown>): NodeBranch[] {
   if (!entry) return [];
@@ -145,7 +145,51 @@ export function branchesFor(entry: NodeCatalogEntry | undefined, input: Record<s
     }));
     return entry.branches.map((b) => (b.key === "ok" ? { ...b, output } : b));
   }
+  if (entry.key === "gemini_decision") return entry.branches.map((b) => ({ ...b, output: decisionOutput(b.output, input) }));
   return entry.branches;
+}
+
+/** Output fields of each `gemini_decision` question type, besides `confidence`. */
+const DECISION_ANSWERS: Record<string, Pick<NodeField, "name" | "value_type" | "description">[]> = {
+  noul: [
+    { name: "answer", value_type: "bool", description: "Yes or no" },
+    { name: "probability", value_type: "float", description: "Probability of yes" },
+  ],
+  choice: [
+    { name: "choice", value_type: "string", description: "The chosen option" },
+    { name: "probabilities", value_type: "map", description: "Probability of each option" },
+  ],
+  score: [
+    { name: "score", value_type: "float", description: "Average level, from 0" },
+    { name: "probabilities", value_type: "map", description: "Probability of each level" },
+  ],
+};
+
+/**
+ * The output of `gemini_decision` for its configuration: the answer of a single question
+ * first, then the general fields and every `answers.<id>.…`; or the batch fields when
+ * `items` is set.
+ */
+function decisionOutput(output: NodeField[], input: Record<string, unknown>): NodeField[] {
+  const batchOnly = new Set(["results", "total", "low_confidence_count"]);
+  const single = new Set(["answers", "confidence", ...Object.values(DECISION_ANSWERS).flatMap((fields) => fields.map((f) => f.name))]);
+  const batch = input.items !== undefined && input.items !== null && input.items !== "";
+  if (batch) return output.filter((f) => !single.has(f.name));
+
+  const questions = Object.entries(isObject(input.questions) ? input.questions : {});
+  const answerOf = (spec: unknown, prefix: string): NodeField[] => {
+    const fields = isObject(spec) && typeof spec.type === "string" ? DECISION_ANSWERS[spec.type] : undefined;
+    if (!fields) return [];
+    const confidence = { name: "confidence", value_type: "float" as const, description: "Certainty from 0 to 1" };
+    return [...fields, confidence].map((f) => ({ ...f, name: prefix + f.name, required: false }));
+  };
+  const [only] = questions;
+  return [
+    ...(only && questions.length === 1 ? answerOf(only[1], "") : []),
+    ...output.filter((f) => !batchOnly.has(f.name) && (f.name === "answers" || !single.has(f.name))),
+    // Ids that are not identifiers cannot be written as a dot path: use `answers` for them.
+    ...questions.filter(([id]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(id)).flatMap(([id, spec]) => answerOf(spec, `answers.${id}.`)),
+  ];
 }
 
 /** Nodes whose typed output is the parsed LLM reply under `parsed`. */

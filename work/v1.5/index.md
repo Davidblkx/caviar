@@ -68,7 +68,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 | 09 | [09-reusable-enum-types.md](./09-reusable-enum-types.md) | 07 (migration order) | Migration `0009`, standalone Enum types (`kind`, `enum_values`, `EnumRef`) + Types UI & `TypePicker` filter | ☑ |
 | 10 | [10-sql-query-and-list-categories-nodes.md](./10-sql-query-and-list-categories-nodes.md) | — | Backend `finance_list_categories` node, read-only `sql_query` node, `get()` expr function + docs | ☑ |
 | 11 | [11-gemini-decision-backend.md](./11-gemini-decision-backend.md) | 09 | Backend `gemini_decision` node (`v1beta/decisions`, `noul`/`choice`/`score`, batch `items`, `min_confidence`) | ☑ |
-| 12 | [12-gemini-decision-studio-ui.md](./12-gemini-decision-studio-ui.md) | 09, 11 | Frontend `DecisionQuestionsEditor`, Studio variable hints, used-type pinning + docs | ☐ |
+| 12 | [12-gemini-decision-studio-ui.md](./12-gemini-decision-studio-ui.md) | 09, 11 | Frontend `DecisionQuestionsEditor`, Studio variable hints, used-type pinning + docs | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -82,6 +82,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 - **09**: the kind checks live in `CustomTypeService::get_struct` / `get_enum_options`, which take the setting's name for the error message. The JSON importer can also use `enum_ref` fields, since it shares the list of field kinds. A field's own description replaces the enum's in the JSON Schema; option descriptions are not added to it.
 - **10**: the SQL guard and runner live in `caviar-storage/src/readonly.rs` (which already depends on `sqlx`) instead of the node crate. Beyond the spec: a cancelled query never returns a read-only connection to the pool, queries stop after 30 s, the number of `params` must match the placeholders, and single-quoted table names (`FROM 'sessions'`, valid in SQLite) are blocked too. The `replace()` string function is allowed; `REPLACE INTO` is not.
 - **11**: checked against Google's Decisions API reference, which differs from the spec in a few details: token counts are `usage.total_input_tokens` / `total_output_tokens` (the spec's names are still accepted), question ids must match `[A-Za-z0-9_-]{1,64}`, and a blocked input may come back as HTTP 200 with `prompt_feedback.block_reason` (a permanent failure). Setting both `input` and `items` is an error. The node's documentation is part of this task, because a test requires every built-in node to have it.
+- **12**: the question and answer hints are built in `branchesFor` (next to the other nodes whose output depends on their settings) instead of `typedBranchesFor`. Question ids that are not identifiers (e.g. `is-paid`) get no `answers.<id>.…` hints, since the picker cannot write them as a dot path.
 
 ## Standard Verification Checklist (Every Task)
 

@@ -9,6 +9,7 @@ import { useCustomTypes, useTypesById } from "../../types/typesApi.ts";
 import { CATEGORY_META } from "../studioContext.ts";
 import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
 import AwaitInputFieldsEditor from "./AwaitInputFieldsEditor.tsx";
+import DecisionQuestionsEditor from "./DecisionQuestionsEditor.tsx";
 import { FieldEditor } from "./FieldEditors.tsx";
 import TransformFieldsEditor from "./TransformFieldsEditor.tsx";
 import SwitchCaseEditor, { readCases } from "./SwitchCaseEditor.tsx";
@@ -218,6 +219,21 @@ export default function NodeInspector({
                   outputTypeId={node.data.output_type_id}
                   typesById={typesById}
                   evalExpressions={node.data.input.eval_expressions === true}
+                />
+              </StructuredOrRaw>
+            ) : entry.key === "gemini_decision" && field.name === "questions" ? (
+              <StructuredOrRaw
+                key={`${node.id}:questions`}
+                field={field}
+                value={node.data.input.questions}
+                onChange={(v) => setInput("questions", v)}
+                scope={scope}
+                hint="answered in one pass"
+              >
+                <DecisionQuestionsEditor
+                  value={node.data.input.questions}
+                  onChange={(v) => setInput("questions", v)}
+                  scope={scope}
                 />
               </StructuredOrRaw>
             ) : entry.key === "await_input" && field.name === "fields" ? (

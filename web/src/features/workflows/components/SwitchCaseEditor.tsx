@@ -121,7 +121,8 @@ export default function SwitchCaseEditor({
   );
 }
 
-function IconButton({
+/** A small icon-only button for editor rows. */
+export function IconButton({
   label,
   onClick,
   icon: Icon,

@@ -58,6 +58,7 @@ import { StudioContext } from "./studioContext.ts";
 import { useTypesById } from "../types/typesApi.ts";
 import { buildDebugOverlay, loadBreakpoints, saveBreakpoints } from "./debugUtils.ts";
 import {
+  isObject,
   ON_ERROR,
   branchesFor,
   edgeId,
@@ -239,6 +240,11 @@ function StudioEditor({
       if (n.data.output_type_id) ids.add(n.data.output_type_id);
       const geminiType = n.data.node_key === "gemini" ? n.data.input.output_type_id : undefined;
       if (typeof geminiType === "string" && geminiType) ids.add(geminiType);
+      if (n.data.node_key === "gemini_decision" && isObject(n.data.input.questions)) {
+        for (const q of Object.values(n.data.input.questions)) {
+          if (isObject(q) && typeof q.enum_type_id === "string" && q.enum_type_id) ids.add(q.enum_type_id);
+        }
+      }
     }
     return ids;
   }, [meta.input_type_id, nodes]);
