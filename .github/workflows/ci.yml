@@ -50,24 +50,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Lint
-        run: npm run lint
+        run: bun --bun run lint
 
       - name: Typecheck
-        run: npm run typecheck
+        run: bun --bun run typecheck
 
       - name: Build
-        run: npm run build
+        run: bun --bun run build
 
   api-schema:
     name: API schema (OpenAPI → TypeScript freshness)
@@ -82,27 +88,33 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Install web dependencies
         working-directory: web
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Export OpenAPI document
         run: cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json
 
       - name: Generate TypeScript types
         working-directory: web
-        run: npm run gen:api
+        run: bun --bun run gen:api
 
       - name: Fail if generated files are stale
         run: |
           git diff --exit-code web/openapi.json web/src/api/schema.d.ts || {
-            echo "::error::API schema is stale. Run: cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json && (cd web && npm run gen:api)"
+            echo "::error::API schema is stale. Run: cargo run -p caviar-server --bin export_openapi -- --out web/openapi.json && (cd web && bun --bun run gen:api)"
             exit 1
           }

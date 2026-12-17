@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1.7
 
-# Stage 1: Build the React + TypeScript SPA bundle (no Node.js runtime in production)
-FROM node:22-slim AS web-builder
+# Stage 1: Build the React + TypeScript SPA bundle (no JS runtime in production)
+FROM oven/bun:1-slim AS web-builder
 WORKDIR /app/web
 
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY web ./
-RUN npm run build
+RUN bun --bun run build
 
 # Stage 2: Rust build base with cargo-chef for dependency layer caching
 FROM rust:1-bookworm AS rust-base

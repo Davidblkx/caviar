@@ -1,6 +1,6 @@
 # Deploying Caviar v1.0 on a VPS
 
-Caviar v1.0 ships as a single lean Docker image (`ghcr.io/davidblkx/caviar:latest`) containing the Axum Rust server, the compiled React SPA bundle, and `poppler-utils` (`pdftotext`)—with no Node.js runtime in production. It runs alongside the independent `caviar-proton-sidecar` image (`ghcr.io/davidblkx/caviar/protonmail-bridge:latest`) on a low-RAM Linux VPS (1–2 GB RAM + 1 GB swap recommended).
+Caviar v1.0 ships as a single lean Docker image (`ghcr.io/davidblkx/caviar:latest`) containing the Axum Rust server, the compiled React SPA bundle, and `poppler-utils` (`pdftotext`)—with no JavaScript runtime in production. It runs alongside the independent `caviar-proton-sidecar` image (`ghcr.io/davidblkx/caviar/protonmail-bridge:latest`) on a low-RAM Linux VPS (1–2 GB RAM + 1 GB swap recommended).
 
 ---
 
