@@ -38,6 +38,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [SQL query](sql_query.md) | `sql_query` | Runs a read-only `SELECT` against Caviar's database |
 | [OpenRouter LLM](openrouter.md) | `openrouter` | Sends prompts to any OpenRouter model, with optional JSON parsing |
 | [Gemini LLM](gemini.md) | `gemini` | Calls Google Gemini, with structured JSON output enforced by a Complex Type |
+| [Gemini Decision](gemini_decision.md) | `gemini_decision` | Classifies and scores content with typed questions, returning probabilities |
 | [Telegram](telegram.md) | `telegram` | Sends a formatted notification through your configured Telegram bot |
 | [HTTP request](request.md) | `request` | Calls any HTTP(S) endpoint with custom method, headers, query, and body |
 

@@ -514,6 +514,14 @@ pub fn core_config_schema() -> Vec<ConfigFieldSchema> {
             T::String,
             "gemini-3.5-flash-lite",
         ),
+        ConfigFieldSchema::new(
+            "Gemini",
+            "nodes.gemini.default_decision_model",
+            "Default decision model",
+            "Gemini Decision model used by gemini_decision when model is left blank (e.g. gemini-decision-2).",
+            T::String,
+            "gemini-decision-2",
+        ),
         // Telegram
         ConfigFieldSchema::new(
             "Telegram",

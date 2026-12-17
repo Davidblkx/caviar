@@ -60,6 +60,22 @@ pub fn opt_i64(input: &RRValue, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
+/// Number between 0 and 1 (numeric strings accepted).
+pub fn opt_unit(input: &RRValue, key: &str) -> Result<Option<f64>, String> {
+    let number = match opt(input, key) {
+        None => return Ok(None),
+        Some(RRValue::Int(i)) => Some(*i as f64),
+        Some(RRValue::Float(f)) => Some(*f),
+        Some(RRValue::String(s)) if s.trim().is_empty() => return Ok(None),
+        Some(RRValue::String(s)) => s.trim().parse().ok(),
+        Some(_) => None,
+    };
+    number
+        .filter(|n| (0.0..=1.0).contains(n))
+        .map(Some)
+        .ok_or_else(|| format!("`{key}` must be a number between 0 and 1"))
+}
+
 /// The previous node's output, or an empty map.
 pub fn prev_or_empty(ctx: &NodeContext) -> RRValue {
     ctx.prev_output.clone().unwrap_or_else(RRValue::empty_map)

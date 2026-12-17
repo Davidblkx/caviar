@@ -23,7 +23,7 @@ It ships as a single lightweight container (`ghcr.io/davidblkx/caviar`) containi
 ## Key Features
 
 - **Visual Workflow Studio & Durable Execution**: Design DAG workflows triggered manually, on cron schedules, by events, or via webhooks. Jobs persist state in SQLite, survive restarts (including `delay` and human-in-the-loop waits), stream live progress over SSE, and support step-by-step debugging with breakpoints and redacted run exports.
-- **34 Built-in Workflow Nodes**: Flow control (`switch`, `for_each`, `invoke_workflow`, `deduplicate`, `delay`, `transform`, `emit_event`), human-in-the-loop pauses (`await_validation`, `await_input`, `file_upload`), AI extraction (`openrouter`, `gemini` with Complex Type JSON schemas), document & mail processing (`proton_mail_reader`, `proton_mail_download`, `pdf_reader`, `csv_reader`, `backup`), read-only SQL queries, HTTP requests, and Telegram alerts.
+- **35 Built-in Workflow Nodes**: Flow control (`switch`, `for_each`, `invoke_workflow`, `deduplicate`, `delay`, `transform`, `emit_event`), human-in-the-loop pauses (`await_validation`, `await_input`, `file_upload`), AI extraction (`openrouter`, `gemini` with Complex Type JSON schemas, `gemini_decision` for classification), document & mail processing (`proton_mail_reader`, `proton_mail_download`, `pdf_reader`, `csv_reader`, `backup`), read-only SQL queries, HTTP requests, and Telegram alerts.
 - **Household Finance & Package Tracking**: Manage invoices, bank/card ledger entries with fingerprint deduplication, provider-to-category mappings, recurring budgets with alert thresholds, and tracked shipments linked to invoices.
 - **Rich Templates & Expressions**: Wire nodes together with `{{ ... }}` placeholders, null-safe expressions (`??`, `exists`), array helpers (`filter`, `map`, `pluck`, `sum`), regex extraction, and exact integer-cent parsing (`to_cents`).
 - **Ephemeral Proton Mail Integration**: Sign in to Proton Mail Bridge directly from Caviar's Settings UI; credentials are forwarded in memory to the co-located `caviar-proton-sidecar` container and never persisted in Caviar.
@@ -88,7 +88,7 @@ See the [VPS Deployment Guide](docs/deployment.md) and [`deploy/docker-compose.y
 ## Documentation
 
 - [VPS Deployment Guide](docs/deployment.md) — Docker Compose setup, `.env` configuration, HTTPS reverse proxy, and backups
-- [Built-in Workflow Nodes](docs/nodes/README.md) — Reference for all 34 workflow nodes
+- [Built-in Workflow Nodes](docs/nodes/README.md) — Reference for all 35 workflow nodes
 - [Starter Workflows](docs/workflows/README.md) — Ready-to-use automation examples
 - [Templates & Expressions](docs/templates-and-expressions.md) — `{{ ... }}` placeholders, operators, and built-in functions
 - [Creating a Release](docs/create-release.md) — Release process for `caviar` and `caviar/protonmail-bridge` images

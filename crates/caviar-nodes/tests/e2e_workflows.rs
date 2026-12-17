@@ -516,6 +516,7 @@ fn default_registry_has_every_builtin_node() {
             "finance_update_invoice",
             "for_each",
             "gemini",
+            "gemini_decision",
             "invoke_workflow",
             "openrouter",
             "package_create",

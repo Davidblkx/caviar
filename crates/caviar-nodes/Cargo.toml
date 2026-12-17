@@ -16,6 +16,7 @@ caviar-protocol.workspace = true
 caviar-storage.workspace = true
 chrono.workspace = true
 csv.workspace = true
+futures-util.workspace = true
 reqwest.workspace = true
 rr-value.workspace = true
 serde.workspace = true

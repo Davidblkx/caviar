@@ -309,6 +309,7 @@ dependencies = [
  "caviar-storage",
  "chrono",
  "csv",
+ "futures-util",
  "reqwest",
  "rr-value",
  "rustls",

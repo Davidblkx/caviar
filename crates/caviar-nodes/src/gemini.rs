@@ -149,6 +149,74 @@ pub fn parse_response(json: &Value, model: &str, expect_json: bool) -> NodeOutco
     NodeOutcome::next("ok", out)
 }
 
+/// The configured API key.
+pub(crate) async fn api_key(ctx: &NodeContext) -> Result<String, String> {
+    let key = ctx.config.get_string("nodes.gemini.api_key").await;
+    let key = key.unwrap_or_default().trim().to_owned();
+    if key.is_empty() {
+        return Err("Gemini API key is not configured (Settings → Gemini)".into());
+    }
+    Ok(key)
+}
+
+/// The node's `model` input, or the model configured at `config_path`.
+pub(crate) async fn model_id(
+    ctx: &NodeContext,
+    input: &RRValue,
+    config_path: &str,
+) -> Result<String, String> {
+    let model = match opt_nonempty(input, "model") {
+        Some(m) => m,
+        None => ctx.config.get_string(config_path).await.unwrap_or_default(),
+    };
+    let model = model.trim().trim_start_matches("models/").to_owned();
+    if model.is_empty() {
+        return Err("no `model` given and no default model configured".into());
+    }
+    if !model
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+    {
+        return Err(format!("invalid Gemini model id `{model}`"));
+    }
+    Ok(model)
+}
+
+/// Posts `body` and returns the JSON reply, or the outcome of a failed request.
+pub(crate) async fn post_json(
+    http: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    timeout: Duration,
+    body: &Value,
+) -> Result<Value, Box<NodeOutcome>> {
+    let transport = |e| Box::new(NodeOutcome::retry(format!("Gemini {}", transport_error(e))));
+    // The key goes in a header, never in the URL, so it cannot leak into errors or logs.
+    let response = http
+        .post(url)
+        .header("x-goog-api-key", api_key)
+        .timeout(timeout)
+        .json(body)
+        .send()
+        .await
+        .map_err(transport)?;
+    let status = response.status();
+    let text = response.text().await.map_err(transport)?;
+    if !status.is_success() {
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+            .unwrap_or(text);
+        return Err(Box::new(status_outcome("Gemini", status, &detail)));
+    }
+    serde_json::from_str(&text).map_err(|e| {
+        Box::new(
+            NodeOutcome::retry(format!("Gemini returned invalid JSON: {e}"))
+                .with_output(map([("body", RRValue::from(truncate_chars(&text, 1000)))])),
+        )
+    })
+}
+
 /// Gemini `generateContent` through the public REST API.
 pub struct Gemini {
     http: reqwest::Client,
@@ -231,33 +299,8 @@ impl Node for Gemini {
         RetryPolicy::default_network()
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
-        let api_key = ctx
-            .config
-            .get_string("nodes.gemini.api_key")
-            .await
-            .unwrap_or_default();
-        let api_key = api_key.trim();
-        if api_key.is_empty() {
-            return NodeOutcome::fail("Gemini API key is not configured (Settings → Gemini)");
-        }
-        let model = match opt_nonempty(&input, "model") {
-            Some(m) => m,
-            None => ctx
-                .config
-                .get_string("nodes.gemini.default_model")
-                .await
-                .unwrap_or_default(),
-        };
-        let model = model.trim().trim_start_matches("models/").to_owned();
-        if model.is_empty() {
-            return NodeOutcome::fail("no `model` given and no default model configured");
-        }
-        if !model
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
-        {
-            return NodeOutcome::fail(format!("invalid Gemini model id `{model}`"));
-        }
+        let api_key = try_node!(api_key(ctx).await);
+        let model = try_node!(model_id(ctx, &input, "nodes.gemini.default_model").await);
 
         let mut prompt = try_node!(req_str(&input, "prompt"));
         if let Some(max) = try_node!(opt_i64(&input, "max_input_chars")) {
@@ -299,39 +342,11 @@ impl Node for Gemini {
             &opts,
         );
 
-        // The key goes in a header, never in the URL, so it cannot leak into errors or logs.
-        let response = match self
-            .http
-            .post(format!("{}/models/{model}:generateContent", self.base_url))
-            .header("x-goog-api-key", api_key)
-            .timeout(GEMINI_TIMEOUT)
-            .json(&body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return NodeOutcome::retry(format!("Gemini {}", transport_error(e))),
-        };
-        let status = response.status();
-        let text = match response.text().await {
-            Ok(t) => t,
-            Err(e) => return NodeOutcome::retry(format!("Gemini {}", transport_error(e))),
-        };
-        if !status.is_success() {
-            let detail = serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or(text);
-            return status_outcome("Gemini", status, &detail);
+        let url = format!("{}/models/{model}:generateContent", self.base_url);
+        match post_json(&self.http, &url, &api_key, GEMINI_TIMEOUT, &body).await {
+            Ok(json) => parse_response(&json, &model, opts.json),
+            Err(outcome) => *outcome,
         }
-        let json: Value = match serde_json::from_str(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                return NodeOutcome::retry(format!("Gemini returned invalid JSON: {e}"))
-                    .with_output(map([("body", RRValue::from(truncate_chars(&text, 1000)))]));
-            }
-        };
-        parse_response(&json, &model, opts.json)
     }
 }
 
