@@ -931,3 +931,75 @@ async fn owner_filters_and_search() {
     let found = api.get(&format!("{f}/ledger?search=MARK")).await;
     assert_eq!(names(&found, "description"), vec!["Market"]);
 }
+
+#[tokio::test]
+async fn summary_lists_upcoming_invoices() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let account = api.account().await;
+    let ana = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Ana" }))
+        .await;
+    let due =
+        |days: i64| (chrono::Utc::now().date_naive() + chrono::Duration::days(days)).to_string();
+    let invoice = |provider: &'static str, days: i64, extra: Value| {
+        let mut body = json!({
+            "provider": provider, "amount_cents": 1000, "invoice_date": "2020-01-01",
+            "due_date": due(days),
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        api.id_of("/api/v1/finance/invoices", body)
+    };
+    let pay = |id: String, cents: i64| {
+        let body = json!({ "account_id": account, "amount_cents": cents });
+        let api = &api;
+        async move {
+            api.post(&format!("/api/v1/finance/invoices/{id}/pay"), body)
+                .await
+        }
+    };
+    // Created out of order: the list is sorted by due date.
+    let partial = invoice("Last day", 30, json!({})).await;
+    pay(partial, 400).await;
+    invoice("In ten days", 10, json!({ "user_id": ana })).await;
+    invoice("Today", 0, json!({ "status": "unpaid" })).await;
+    invoice("Overdue", -1, json!({ "status": "unpaid" })).await;
+    invoice("Too late", 31, json!({ "status": "unpaid" })).await;
+    invoice("Cancelled", 5, json!({ "status": "cancelled" })).await;
+    let paid = invoice("Paid", 5, json!({})).await;
+    pay(paid, 1000).await;
+
+    let upcoming = |query: String| {
+        let api = &api;
+        async move {
+            let s = api.get(&format!("/api/v1/finance/summary{query}")).await;
+            let providers: Vec<String> = s["upcoming_invoices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["provider"].as_str().unwrap().to_owned())
+                .collect();
+            (
+                providers,
+                s["upcoming_invoices_total_cents"].as_i64().unwrap(),
+            )
+        }
+    };
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // Only what is still owed on the partially paid one counts.
+    assert_eq!(
+        upcoming(String::new()).await,
+        (names(&["Today", "In ten days", "Last day"]), 2600)
+    );
+    // The selected month does not move the window.
+    assert_eq!(
+        upcoming(format!("?month=2020-01&user_id={ana}")).await,
+        (names(&["In ten days"]), 1000)
+    );
+    assert_eq!(
+        upcoming("?shared_only=true".into()).await,
+        (names(&["Today", "Last day"]), 1600)
+    );
+}

@@ -459,6 +459,11 @@ pub struct FinanceSummaryDto {
     pub currency: String,
     /// Current period of every budget.
     pub budgets: Vec<BudgetStatusDto>,
+    /// Open invoices (`undefined`, `unpaid`, `partially_paid`) due in `today..=today+30d`,
+    /// ordered soonest first (`due_date ASC, id ASC`). Excludes overdue, paid and cancelled.
+    pub upcoming_invoices: Vec<InvoiceDto>,
+    /// Sum of remaining (`max(amount_cents - paid_cents, 0)`) across `upcoming_invoices`.
+    pub upcoming_invoices_total_cents: i64,
 }
 
 #[cfg(test)]

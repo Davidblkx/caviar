@@ -5818,7 +5818,9 @@
           "unpaid_invoices_total_cents",
           "overdue_invoices_count",
           "currency",
-          "budgets"
+          "budgets",
+          "upcoming_invoices",
+          "upcoming_invoices_total_cents"
         ],
         "properties": {
           "budgets": {
@@ -5861,6 +5863,18 @@
             "type": "integer",
             "format": "int64",
             "description": "Outstanding amount (amount minus paid) of unpaid, partially paid and overdue invoices."
+          },
+          "upcoming_invoices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InvoiceDto"
+            },
+            "description": "Open invoices (`undefined`, `unpaid`, `partially_paid`) due in `today..=today+30d`,\nordered soonest first (`due_date ASC, id ASC`). Excludes overdue, paid and cancelled."
+          },
+          "upcoming_invoices_total_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sum of remaining (`max(amount_cents - paid_cents, 0)`) across `upcoming_invoices`."
           }
         }
       },

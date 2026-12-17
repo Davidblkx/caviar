@@ -57,7 +57,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
-| 01 | [01-upcoming-payments.md](./01-upcoming-payments.md) | — | Backend `FinanceSummaryDto` upcoming 30-day invoices + Overview UI with inline Pay/Reconcile (#8) | ☐ |
+| 01 | [01-upcoming-payments.md](./01-upcoming-payments.md) | — | Backend `FinanceSummaryDto` upcoming 30-day invoices + Overview UI with inline Pay/Reconcile (#8) | ☑ |
 | 02 | [02-apply-provider-rules.md](./02-apply-provider-rules.md) | — | Backend `POST /finance/provider-mappings/apply` + Categories tab Apply Rules modal (#9) | ☐ |
 | 03 | [03-easy-rule-creation.md](./03-easy-rule-creation.md) | 02 | Broaden `InvoicesTab` selection + `CreateRulesModal` + `InvoiceFormDrawer` rule checkbox (#10) | ☐ |
 | 04 | [04-bulk-invoice-editing.md](./04-bulk-invoice-editing.md) | 03 | Backend atomic bulk update & bulk delete endpoints + `BulkEditInvoicesModal` & Delete Selected (#11) | ☐ |
@@ -73,6 +73,8 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 ## Implementation Notes (deviations from the task files)
 
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.5 is complete.*
+
+- **01**: `upcoming_invoices` / `upcoming_invoices_total_cents` carry no `#[serde(default)]`: the server always sends them, and the attribute would make them optional in the generated TypeScript types.
 
 ## Standard Verification Checklist (Every Task)
 

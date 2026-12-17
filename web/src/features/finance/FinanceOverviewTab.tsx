@@ -1,21 +1,28 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2, Wallet } from "lucide-react";
 import { api, call } from "../../api/client.ts";
 import type { BudgetStatus } from "../../api/types.ts";
 import MoneyText from "../../components/MoneyText.tsx";
+import StatusBadge from "../../components/StatusBadge.tsx";
 import { Button, Card, EmptyState, ErrorBanner, ProgressBar, Spinner, inputCls } from "../../components/ui.tsx";
 import { formatDate } from "../../lib/format.ts";
 import BudgetModal from "./BudgetModal.tsx";
+import ConsolidationDrawer from "./ConsolidationDrawer.tsx";
 import { CategoryPill, Pill, UserLabel, confirmDelete } from "./common.tsx";
 import {
   byId,
   ownerQuery,
+  remainingCents,
+  today,
   useCategories,
   useFinanceAction,
   useFinanceUsers,
   type Budget,
+  type Category,
+  type FinanceUser,
+  type Invoice,
   type Owner,
 } from "./financeData.ts";
 
@@ -39,6 +46,7 @@ export default function FinanceOverviewTab({ owner }: { owner: Owner }) {
   const categories = useCategories();
   const { busy, run } = useFinanceAction();
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
 
   if (summary.error) return <ErrorBanner error={summary.error} onRetry={() => void summary.refetch()} />;
   if (!summary.data || !users.data || !categories.data) return <Spinner />;
@@ -90,6 +98,26 @@ export default function FinanceOverviewTab({ owner }: { owner: Owner }) {
       </section>
 
       <section className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-[13px] font-semibold text-bright">
+            Upcoming payments{" "}
+            <span className="font-normal text-muted">
+              (next 30 days{s.upcoming_invoices.length > 0 && ` · ${s.upcoming_invoices.length}`})
+            </span>
+          </h2>
+          <span className="flex items-center gap-3 text-[13px]">
+            <MoneyText cents={s.upcoming_invoices_total_cents} currency={s.currency} className="font-semibold text-bright" />
+            <Link to="/finance?tab=invoices" className="text-xs text-muted hover:text-accent-blue">View all</Link>
+          </span>
+        </div>
+        {s.upcoming_invoices.length === 0 ? (
+          <EmptyState>No invoices due in the next 30 days{owner !== "all" ? " for this filter" : ""}.</EmptyState>
+        ) : (
+          <UpcomingTable invoices={s.upcoming_invoices} users={userMap} categories={categoryMap} onPay={setReconcilingId} />
+        )}
+      </section>
+
+      <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <h2 className="text-[13px] font-semibold text-bright">Budgets <span className="font-normal text-muted">(current period)</span></h2>
           <Button size="sm" variant="primary" icon={Plus} onClick={() => setEditing("new")}>
@@ -123,6 +151,77 @@ export default function FinanceOverviewTab({ owner }: { owner: Owner }) {
           onClose={() => setEditing(null)}
         />
       )}
+      {reconcilingId && <ConsolidationDrawer invoiceIds={[reconcilingId]} onClose={() => setReconcilingId(null)} />}
+    </div>
+  );
+}
+
+/** Whole calendar days from today to `date` (`YYYY-MM-DD`), unaffected by DST. */
+function daysUntil(date: string): number {
+  return Math.round((Date.parse(date) - Date.parse(today())) / 86_400_000);
+}
+
+function DueHint({ date }: { date: string }) {
+  const days = daysUntil(date);
+  if (days <= 0) return <span className="text-accent-amber">Due today</span>;
+  return <span className="text-muted">in {days}d</span>;
+}
+
+function UpcomingTable({
+  invoices,
+  users,
+  categories,
+  onPay,
+}: {
+  invoices: Invoice[];
+  users: Map<string, FinanceUser>;
+  categories: Map<string, Category>;
+  onPay: (invoiceId: string) => void;
+}) {
+  return (
+    <div className="overflow-x-auto rounded-md border border-subtle bg-surface">
+      <table className="w-full text-[13px]">
+        <thead className="border-b border-subtle text-left text-[11px] tracking-wide text-muted uppercase">
+          <tr>
+            <th className="px-4 py-2 font-medium">Provider</th>
+            <th className="px-2 py-2 font-medium">Category</th>
+            <th className="px-2 py-2 font-medium">User</th>
+            <th className="px-2 py-2 font-medium">Due</th>
+            <th className="px-2 py-2 font-medium">Status</th>
+            <th className="px-2 py-2 text-right font-medium">Remaining</th>
+            <th className="px-4 py-2 text-right font-medium">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {invoices.map((i) => (
+            <tr key={i.id} className="border-b border-subtle last:border-0">
+              <td className="max-w-[260px] px-4 py-2">
+                <Link to={`/finance?tab=invoices&invoice=${i.id}`} className="block truncate font-medium text-bright hover:text-accent-blue">
+                  {i.provider}
+                </Link>
+                {(i.reference || i.description) && <div className="truncate text-[11px] text-muted">{i.reference || i.description}</div>}
+              </td>
+              <td className="px-2 py-2"><CategoryPill category={i.category_id ? categories.get(i.category_id) : undefined} fallback="—" /></td>
+              <td className="px-2 py-2 text-xs"><UserLabel users={users} id={i.user_id} /></td>
+              <td className="px-2 py-2 text-xs whitespace-nowrap tabular-nums">
+                {formatDate(i.due_date)} <DueHint date={i.due_date} />
+              </td>
+              <td className="px-2 py-2"><StatusBadge status={i.status} /></td>
+              <td className="px-2 py-2 text-right">
+                <MoneyText cents={remainingCents(i)} currency={i.currency} className="font-medium text-bright" />
+                {i.paid_cents > 0 && (
+                  <div className="text-[11px] text-muted">of <MoneyText cents={i.amount_cents} currency={i.currency} /></div>
+                )}
+              </td>
+              <td className="px-4 py-2 text-right">
+                <Button size="sm" variant="ghost" icon={Wallet} onClick={() => onPay(i.id)} aria-label={`Pay or reconcile ${i.provider}`}>
+                  Pay
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -148,8 +247,8 @@ function BudgetCard({
   onDelete,
 }: {
   status: BudgetStatus;
-  users: Map<string, import("./financeData.ts").FinanceUser>;
-  categories: (import("./financeData.ts").Category | undefined)[];
+  users: Map<string, FinanceUser>;
+  categories: (Category | undefined)[];
   deleting: boolean;
   onEdit: () => void;
   onDelete: () => void;

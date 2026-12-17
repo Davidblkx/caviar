@@ -1703,6 +1703,16 @@ export interface components {
              * @description Outstanding amount (amount minus paid) of unpaid, partially paid and overdue invoices.
              */
             unpaid_invoices_total_cents: number;
+            /**
+             * @description Open invoices (`undefined`, `unpaid`, `partially_paid`) due in `today..=today+30d`,
+             *     ordered soonest first (`due_date ASC, id ASC`). Excludes overdue, paid and cancelled.
+             */
+            upcoming_invoices: components["schemas"]["InvoiceDto"][];
+            /**
+             * Format: int64
+             * @description Sum of remaining (`max(amount_cents - paid_cents, 0)`) across `upcoming_invoices`.
+             */
+            upcoming_invoices_total_cents: number;
         };
         FinanceUserDto: {
             /** Format: date-time */

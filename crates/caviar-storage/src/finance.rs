@@ -1132,3 +1132,27 @@ pub async fn open_invoice_stats(
         row.try_get("overdue_count")?,
     ))
 }
+
+/// Open invoices (`undefined`, `unpaid`, `partially_paid`) with `due_date` in `[today, end]`
+/// (inclusive), soonest due first. Nothing due from today on can be overdue.
+pub async fn list_upcoming_invoices(
+    conn: &mut Conn,
+    today: NaiveDate,
+    end: NaiveDate,
+    owner: Owner,
+) -> Res<Vec<InvoiceDto>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{INVOICE_SELECT}
+         WHERE i.status IN ('undefined', 'unpaid', 'partially_paid')
+           AND i.due_date BETWEEN ?1 AND ?2
+           AND (?3 IS NULL OR i.user_id = ?3) AND (?4 = 0 OR i.user_id IS NULL)
+         ORDER BY i.due_date ASC, i.id ASC"
+    )))
+    .bind(fmt_date(today))
+    .bind(fmt_date(end))
+    .bind(opt_str(owner.user_id))
+    .bind(owner.shared_only)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().map(|r| invoice(r, today)).collect()
+}

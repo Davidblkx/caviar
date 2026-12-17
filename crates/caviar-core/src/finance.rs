@@ -51,6 +51,9 @@ pub fn budget_period(frequency: BudgetFrequency, today: NaiveDate) -> (NaiveDate
     }
 }
 
+/// How far ahead the summary lists upcoming invoices.
+const UPCOMING_DAYS: u64 = 30;
+
 fn month_bounds(first: NaiveDate) -> (NaiveDate, NaiveDate) {
     let end = first
         .checked_add_months(Months::new(1))
@@ -896,9 +899,9 @@ impl FinanceService {
 
     // ================================================================== summary
 
-    /// Totals for `month` (`YYYY-MM`, default: this month) plus open invoices and current
-    /// budget periods.
-    /// Month totals, open invoices and budgets, optionally for one user or shared items only.
+    /// Totals for `month` (`YYYY-MM`, default: this month) plus open and upcoming invoices and
+    /// current budget periods (all relative to today), optionally for one user or shared
+    /// items only.
     pub async fn summary(&self, month: Option<&str>, owner: db::Owner) -> Res<FinanceSummaryDto> {
         let today = self.today().await;
         let first = match month {
@@ -918,6 +921,15 @@ impl FinanceService {
             }
             budgets.push(Self::status_of(&mut conn, budget, today).await?);
         }
+        let upcoming_end = today
+            .checked_add_days(Days::new(UPCOMING_DAYS))
+            .unwrap_or(today);
+        let upcoming_invoices =
+            db::list_upcoming_invoices(&mut conn, today, upcoming_end, owner).await?;
+        let upcoming_invoices_total_cents = upcoming_invoices
+            .iter()
+            .map(|i| (i.amount_cents - i.paid_cents).max(0))
+            .sum();
         Ok(FinanceSummaryDto {
             month: first.format("%Y-%m").to_string(),
             income_cents,
@@ -928,6 +940,8 @@ impl FinanceService {
             overdue_invoices_count,
             currency: self.config.default_currency().await,
             budgets,
+            upcoming_invoices,
+            upcoming_invoices_total_cents,
         })
     }
 }
