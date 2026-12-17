@@ -1524,6 +1524,111 @@
         }
       }
     },
+    "/api/v1/finance/invoices/bulk-delete": {
+      "post": {
+        "tags": [
+          "finance"
+        ],
+        "summary": "Deletes several invoices at once (all or none).",
+        "operationId": "bulk_delete_invoices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDeleteInvoicesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkInvoicesResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/finance/invoices/bulk-update": {
+      "post": {
+        "tags": [
+          "finance"
+        ],
+        "summary": "Changes several invoices at once (all or none).",
+        "operationId": "bulk_update_invoices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkUpdateInvoicesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkInvoicesResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/finance/invoices/reconcile": {
       "post": {
         "tags": [
@@ -4882,6 +4987,90 @@
           "spent_cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "BulkDeleteInvoicesRequest": {
+        "type": "object",
+        "required": [
+          "invoice_ids"
+        ],
+        "properties": {
+          "invoice_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "BulkInvoicesResponse": {
+        "type": "object",
+        "required": [
+          "affected"
+        ],
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkUpdateInvoicesRequest": {
+        "type": "object",
+        "description": "Change applied atomically to several invoices. At least one field must be changed.",
+        "required": [
+          "invoice_ids"
+        ],
+        "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "invoice_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Replaces the provider (must not be blank)."
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvoiceStatus",
+                "description": "Manual status: `undefined`, `unpaid` or `cancelled`. Rejected with `409` if any of the\ninvoices has linked payments."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "update_category": {
+            "type": "boolean",
+            "description": "Whether to set `category_id` (`None` clears the category)."
+          },
+          "update_user": {
+            "type": "boolean",
+            "description": "Whether to set `user_id` (`None` makes the invoices shared)."
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },

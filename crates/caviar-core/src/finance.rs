@@ -622,16 +622,22 @@ impl FinanceService {
             .ok_or(FinanceError::NotFound("invoice"))
     }
 
-    fn clean_invoice(input: InvoiceInput) -> Res<InvoiceInput> {
+    /// Rejects statuses that follow from payments and dates.
+    fn check_manual_status(status: Option<InvoiceStatus>) -> Res<()> {
         if let Some(
             status @ (InvoiceStatus::Paid | InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue),
-        ) = input.status
+        ) = status
         {
             return Err(FinanceError::Invalid(format!(
                 "status `{}` is derived automatically: set undefined, unpaid or cancelled",
                 status.as_str()
             )));
         }
+        Ok(())
+    }
+
+    fn clean_invoice(input: InvoiceInput) -> Res<InvoiceInput> {
+        Self::check_manual_status(input.status)?;
         if input.due_date < input.invoice_date {
             return Err(FinanceError::Invalid(
                 "due_date must not be before invoice_date".into(),
@@ -720,6 +726,76 @@ impl FinanceService {
         db::delete_invoice(&mut tx, id).await?;
         self.finish(tx, ctx, &[entity_event("finance.invoice.deleted", &dto)])
             .await
+    }
+
+    fn bulk_ids(ids: Vec<Uuid>) -> Res<BTreeSet<Uuid>> {
+        if ids.is_empty() {
+            return Err(FinanceError::Invalid(
+                "invoice_ids must not be empty".into(),
+            ));
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Applies one change to several invoices, or to none if any is missing or (when
+    /// setting the status) has linked payments. Emits no per-invoice events.
+    pub async fn bulk_update_invoices(
+        &self,
+        req: BulkUpdateInvoicesRequest,
+    ) -> Res<BulkInvoicesResponse> {
+        let ids = Self::bulk_ids(req.invoice_ids)?;
+        Self::check_manual_status(req.status)?;
+        let patch = db::InvoiceBulkPatch {
+            provider: req
+                .provider
+                .map(|p| required_text("provider", &p))
+                .transpose()?,
+            category_id: req.update_category.then_some(req.category_id),
+            user_id: req.update_user.then_some(req.user_id),
+            status: req.status,
+        };
+        if patch == db::InvoiceBulkPatch::default() {
+            return Err(FinanceError::Invalid(
+                "select at least one field to update".into(),
+            ));
+        }
+        let today = self.today().await;
+        let now = time::now();
+        let mut tx = self.begin().await?;
+        for &id in &ids {
+            let current = Self::load_invoice(&mut tx, id, today).await?;
+            if patch.status.is_some() && current.paid_cents > 0 {
+                return Err(FinanceError::Conflict(
+                    "cannot manually change status of invoices with linked payments".into(),
+                ));
+            }
+            db::patch_invoice(&mut tx, id, &patch, now).await?;
+            if patch.status.is_some() {
+                db::recompute_invoice_status(&mut tx, id, now).await?;
+            }
+        }
+        self.finish(tx, &MutationCtx::api(), &[]).await?;
+        Ok(BulkInvoicesResponse {
+            affected: ids.len() as u64,
+        })
+    }
+
+    /// Deletes several invoices, or none if any is missing. Emits no per-invoice events.
+    pub async fn bulk_delete_invoices(
+        &self,
+        req: BulkDeleteInvoicesRequest,
+    ) -> Res<BulkInvoicesResponse> {
+        let ids = Self::bulk_ids(req.invoice_ids)?;
+        let mut tx = self.begin().await?;
+        for &id in &ids {
+            if !db::delete_invoice(&mut tx, id).await? {
+                return Err(FinanceError::NotFound("invoice"));
+            }
+        }
+        self.finish(tx, &MutationCtx::api(), &[]).await?;
+        Ok(BulkInvoicesResponse {
+            affected: ids.len() as u64,
+        })
     }
 
     /// Records a payment as a new expense ledger row linked to the invoice.

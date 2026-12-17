@@ -162,6 +162,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(update_budget, delete_budget))
         .routes(routes!(list_invoices, create_invoice))
         .routes(routes!(reconcile))
+        .routes(routes!(bulk_update_invoices))
+        .routes(routes!(bulk_delete_invoices))
         .routes(routes!(get_invoice, update_invoice, delete_invoice))
         .routes(routes!(pay_invoice))
         .routes(routes!(unlink_reconciliation))
@@ -329,6 +331,26 @@ async fn reconcile(
     Ok(Json(
         state.finance.reconcile(req, &MutationCtx::api()).await?,
     ))
+}
+
+/// Changes several invoices at once (all or none).
+#[utoipa::path(post, path = "/finance/invoices/bulk-update", request_body = BulkUpdateInvoicesRequest, responses((status = 200, body = BulkInvoicesResponse), (status = 404, body = ApiErrorResponse), (status = 409, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
+async fn bulk_update_invoices(
+    State(state): State<AppState>,
+    _: RequireFull,
+    ApiJson(req): ApiJson<BulkUpdateInvoicesRequest>,
+) -> ApiResult<Json<BulkInvoicesResponse>> {
+    Ok(Json(state.finance.bulk_update_invoices(req).await?))
+}
+
+/// Deletes several invoices at once (all or none).
+#[utoipa::path(post, path = "/finance/invoices/bulk-delete", request_body = BulkDeleteInvoicesRequest, responses((status = 200, body = BulkInvoicesResponse), (status = 404, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
+async fn bulk_delete_invoices(
+    State(state): State<AppState>,
+    _: RequireFull,
+    ApiJson(req): ApiJson<BulkDeleteInvoicesRequest>,
+) -> ApiResult<Json<BulkInvoicesResponse>> {
+    Ok(Json(state.finance.bulk_delete_invoices(req).await?))
 }
 
 #[utoipa::path(delete, path = "/finance/reconciliations/{invoice_id}/{ledger_row_id}", params(("invoice_id" = Uuid, Path), ("ledger_row_id" = Uuid, Path)), responses((status = 200, body = InvoiceDto), (status = 404, body = ApiErrorResponse)), tag = "finance")]

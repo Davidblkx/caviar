@@ -9,6 +9,7 @@ import { Button, Field, inputCls, inputClass, textareaClass } from "../../compon
 import { formatBytes } from "../../lib/format.ts";
 import { UserSelect } from "./common.tsx";
 import {
+  MANUAL_STATUSES,
   blankToNull,
   normalizeProvider,
   saveProviderRule,
@@ -20,16 +21,13 @@ import {
   type FinanceUser,
   type Invoice,
   type InvoiceStatus,
+  type ManualStatus,
   type MatchMode,
   type StoredFile,
 } from "./financeData.ts";
 import { centsToDecimalInput, parseDecimalToCents } from "./moneyUtils.ts";
 
 const ACCEPT = [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv"];
-
-/** Statuses a person sets by hand; the others follow from payments and the due date. */
-const MANUAL_STATUSES = ["undefined", "unpaid", "cancelled"] as const satisfies readonly InvoiceStatus[];
-type ManualStatus = (typeof MANUAL_STATUSES)[number];
 
 /** The manual status behind a stored one (an overdue invoice was set to Not Paid). */
 function manualStatus(status: InvoiceStatus | undefined): ManualStatus {

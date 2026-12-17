@@ -60,7 +60,7 @@ This folder contains the self-contained implementation tasks for **v1.5: Finance
 | 01 | [01-upcoming-payments.md](./01-upcoming-payments.md) | — | Backend `FinanceSummaryDto` upcoming 30-day invoices + Overview UI with inline Pay/Reconcile (#8) | ☑ |
 | 02 | [02-apply-provider-rules.md](./02-apply-provider-rules.md) | — | Backend `POST /finance/provider-mappings/apply` + Categories tab Apply Rules modal (#9) | ☑ |
 | 03 | [03-easy-rule-creation.md](./03-easy-rule-creation.md) | 02 | Broaden `InvoicesTab` selection + `CreateRulesModal` + `InvoiceFormDrawer` rule checkbox (#10) | ☑ |
-| 04 | [04-bulk-invoice-editing.md](./04-bulk-invoice-editing.md) | 03 | Backend atomic bulk update & bulk delete endpoints + `BulkEditInvoicesModal` & Delete Selected (#11) | ☐ |
+| 04 | [04-bulk-invoice-editing.md](./04-bulk-invoice-editing.md) | 03 | Backend atomic bulk update & bulk delete endpoints + `BulkEditInvoicesModal` & Delete Selected (#11) | ☑ |
 | 05 | [05-node-select-dialog.md](./05-node-select-dialog.md) | — | Frontend Studio `NodePickerPopover` on output-handle drop & `Shift+A` / `Ctrl+K` shortcut (#12) | ☐ |
 | 06 | [06-invokable-workflows.md](./06-invokable-workflows.md) | — | Backend `invoke_workflow` node + single-child engine collection + Studio `SubWorkflowPicker` + docs | ☐ |
 | 07 | [07-workflow-folders-backend.md](./07-workflow-folders-backend.md) | — | Migration `0008`, `workflow_folders` CRUD, reparent-on-delete, `PATCH /workflows/{id}/folder`, unique names | ☐ |

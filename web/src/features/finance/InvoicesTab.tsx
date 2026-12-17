@@ -4,10 +4,12 @@ import { useSearchParams } from "react-router-dom";
 import { Link2, Paperclip, Pencil, Plus, Tag, Trash2, Wallet } from "lucide-react";
 import { api, call } from "../../api/client.ts";
 import MoneyText from "../../components/MoneyText.tsx";
+import { useToast } from "../../components/Toast.tsx";
 import StatusBadge, { statusLabel } from "../../components/StatusBadge.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
 import { useDebounced } from "../../lib/hooks.ts";
 import { formatDate } from "../../lib/format.ts";
+import BulkEditInvoicesModal from "./BulkEditInvoicesModal.tsx";
 import ConsolidationDrawer from "./ConsolidationDrawer.tsx";
 import CreateRulesModal from "./CreateRulesModal.tsx";
 import FilesModal from "./FilesModal.tsx";
@@ -17,6 +19,7 @@ import {
   byId,
   isOpen,
   ownerQuery,
+  plural,
   useCategories,
   useDefaultCurrency,
   useFinanceAction,
@@ -51,9 +54,11 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
   const mappings = useProviderMappings();
   const currency = useDefaultCurrency();
   const { busy, run } = useFinanceAction();
+  const toast = useToast();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<Invoice | "new" | null>(null);
   const [reconciling, setReconciling] = useState<string[] | null>(null);
+  const [bulkEditing, setBulkEditing] = useState<Invoice[] | null>(null);
   const [creatingRulesFor, setCreatingRulesFor] = useState<Invoice[] | null>(null);
   const [viewing, setViewing] = useState<Invoice | null>(null);
   // `?invoice=<id>` (e.g. from a package) opens that invoice.
@@ -90,6 +95,16 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
       else next.add(id);
       return next;
     });
+  const deleteChosen = async () => {
+    const linked = chosen.filter((i) => i.allocations.length > 0).length;
+    if (!confirmDelete(`${plural(chosen.length, "selected invoice")}${linked > 0 ? ` (${linked} with linked payments)` : ""}`)) return;
+    const res = await run("bulk-delete", () =>
+      call(api.POST("/api/v1/finance/invoices/bulk-delete", { body: { invoice_ids: chosen.map((i) => i.id) } })),
+    );
+    if (!res) return;
+    setSelected(new Set());
+    toast({ kind: "success", message: `Deleted ${plural(res.affected, "invoice")}` });
+  };
   const userMap = byId(users.data);
   const categoryMap = byId(categories.data);
 
@@ -114,16 +129,24 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
           {(categories.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <input className={inputCls("w-52")} placeholder="Search provider" value={provider} onChange={(e) => { setProvider(e.target.value); setPage(0); }} aria-label="Search provider" />
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap justify-end gap-2">
           {chosenOpen.length > 0 && (
             <Button icon={Link2} onClick={() => setReconciling(chosenOpen.map((i) => i.id))}>
               Reconcile selected ({chosenOpen.length})
             </Button>
           )}
           {chosen.length > 0 && (
-            <Button icon={Tag} disabled={!mappings.data} onClick={() => setCreatingRulesFor(chosen)}>
-              Create rules
-            </Button>
+            <>
+              <Button icon={Tag} disabled={!mappings.data} onClick={() => setCreatingRulesFor(chosen)}>
+                Create rules
+              </Button>
+              <Button icon={Pencil} disabled={!users.data || !categories.data} onClick={() => setBulkEditing(chosen)}>
+                Bulk edit ({chosen.length})
+              </Button>
+              <Button icon={Trash2} busy={busy === "bulk-delete"} className="hover:text-accent-red" onClick={() => void deleteChosen()}>
+                Delete selected ({chosen.length})
+              </Button>
+            </>
           )}
           <Button variant="primary" icon={Plus} onClick={() => setEditing("new")}>New invoice</Button>
         </div>
@@ -262,6 +285,15 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
             setReconciling(null);
             setSelected(new Set());
           }}
+        />
+      )}
+      {bulkEditing && users.data && categories.data && (
+        <BulkEditInvoicesModal
+          invoices={bulkEditing}
+          categories={categories.data}
+          users={users.data}
+          onClose={() => setBulkEditing(null)}
+          onSuccess={() => setSelected(new Set())}
         />
       )}
       {creatingRulesFor && categories.data && mappings.data && (

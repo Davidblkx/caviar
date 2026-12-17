@@ -1137,3 +1137,148 @@ async fn apply_provider_mappings_to_stored_items() {
     );
     assert_eq!(apply(all).await, (StatusCode::OK, Some(0), Some(0)));
 }
+
+#[tokio::test]
+async fn bulk_invoice_update_and_delete() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let account = api.account().await;
+    let ana = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Ana" }))
+        .await;
+    let cat = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "Home" }))
+        .await;
+    let mut ids = Vec::new();
+    for provider in ["One", "Two", "Three"] {
+        ids.push(api.invoice(provider, 1000).await["id"].clone());
+    }
+    let bulk = |action: &'static str, body: Value| {
+        let api = &api;
+        async move {
+            let (status, body) = api
+                .call(
+                    Method::POST,
+                    &format!("/api/v1/finance/invoices/bulk-{action}"),
+                    Some(body),
+                )
+                .await;
+            (status, body["affected"].as_u64())
+        }
+    };
+    // The given field of every invoice, in creation order.
+    let field = |name: &'static str| {
+        let (api, ids) = (&api, &ids);
+        async move {
+            let mut out = Vec::new();
+            for id in ids {
+                let uri = format!("/api/v1/finance/invoices/{}", id.as_str().unwrap());
+                out.push(api.get(&uri).await[name].clone());
+            }
+            Value::from(out)
+        }
+    };
+    let ok = (StatusCode::OK, Some(3));
+
+    let res = bulk(
+        "update",
+        json!({ "invoice_ids": ids, "update_category": true, "category_id": cat,
+                "update_user": true, "user_id": ana }),
+    )
+    .await;
+    assert_eq!(res, ok);
+    assert_eq!(field("category_id").await, json!([cat, cat, cat]));
+    assert_eq!(field("user_id").await, json!([ana, ana, ana]));
+    assert_eq!(field("provider").await, json!(["One", "Two", "Three"]));
+    assert_eq!(
+        field("status").await,
+        json!(["undefined", "undefined", "undefined"])
+    );
+
+    // Clearing, and repeated ids count once.
+    let repeated: Vec<_> = ids.iter().chain(&ids).collect();
+    let res = bulk(
+        "update",
+        json!({ "invoice_ids": repeated, "update_category": true, "update_user": true,
+                "provider": " Unified Corp ", "status": "unpaid" }),
+    )
+    .await;
+    assert_eq!(res, ok);
+    assert_eq!(field("category_id").await, json!([null, null, null]));
+    assert_eq!(field("user_id").await, json!([null, null, null]));
+    assert_eq!(
+        field("provider").await,
+        json!(["Unified Corp", "Unified Corp", "Unified Corp"])
+    );
+    assert_eq!(field("status").await, json!(["unpaid", "unpaid", "unpaid"]));
+
+    // A linked payment on the last one blocks status changes for all, but nothing else.
+    api.post(
+        &format!("{f}/invoices/{}/pay", ids[2].as_str().unwrap()),
+        json!({ "account_id": account, "amount_cents": 10 }),
+    )
+    .await;
+    let res = bulk(
+        "update",
+        json!({ "invoice_ids": ids, "status": "cancelled", "provider": "Rolled back" }),
+    )
+    .await;
+    assert_eq!(res.0, StatusCode::CONFLICT);
+    assert_eq!(
+        field("provider").await,
+        json!(["Unified Corp", "Unified Corp", "Unified Corp"])
+    );
+    assert_eq!(
+        field("status").await,
+        json!(["unpaid", "unpaid", "partially_paid"])
+    );
+    let res = bulk(
+        "update",
+        json!({ "invoice_ids": ids, "update_category": true, "category_id": cat }),
+    )
+    .await;
+    assert_eq!(res, ok);
+
+    let missing = Uuid::now_v7();
+    for (body, expected) in [
+        (json!({ "invoice_ids": [], "provider": "x" }), 422),
+        (json!({ "invoice_ids": ids }), 422),
+        (json!({ "invoice_ids": ids, "provider": "   " }), 422),
+        (json!({ "invoice_ids": ids, "status": "paid" }), 422),
+        (
+            json!({ "invoice_ids": ids, "update_category": true, "category_id": missing }),
+            422,
+        ),
+        (
+            json!({ "invoice_ids": [ids[0], missing], "provider": "x" }),
+            404,
+        ),
+    ] {
+        let status = bulk("update", body.clone()).await.0;
+        assert_eq!(status.as_u16(), expected, "{body}");
+    }
+    assert_eq!(
+        field("provider").await,
+        json!(["Unified Corp", "Unified Corp", "Unified Corp"])
+    );
+    assert_eq!(field("category_id").await, json!([cat, cat, cat]));
+
+    let count = || async {
+        let list = api.get("/api/v1/finance/invoices").await;
+        list.as_array().unwrap().len()
+    };
+    assert_eq!(
+        bulk("delete", json!({ "invoice_ids": [] })).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let res = bulk("delete", json!({ "invoice_ids": [ids[0], missing] })).await;
+    assert_eq!(res.0, StatusCode::NOT_FOUND);
+    assert_eq!(count().await, 3);
+    let res = bulk("delete", json!({ "invoice_ids": [ids[0], ids[2]] })).await;
+    assert_eq!(res, (StatusCode::OK, Some(2)));
+    let left = api.get("/api/v1/finance/invoices").await;
+    assert_eq!(
+        (left.as_array().unwrap().len(), &left[0]["id"]),
+        (1, &ids[1])
+    );
+}

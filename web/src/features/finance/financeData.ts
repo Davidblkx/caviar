@@ -196,6 +196,10 @@ export const remainingCents = (i: Invoice) => Math.max(0, i.amount_cents - i.pai
 /** Still to be paid or reconciled: undefined, not paid, partially paid or overdue. */
 export const isOpen = (i: Invoice) => i.status !== "paid" && i.status !== "cancelled";
 
+/** Statuses a person sets by hand; the others follow from payments and the due date. */
+export const MANUAL_STATUSES = ["undefined", "unpaid", "cancelled"] as const satisfies readonly InvoiceStatus[];
+export type ManualStatus = (typeof MANUAL_STATUSES)[number];
+
 /** Today as `YYYY-MM-DD` in local time. */
 export function today(): string {
   const d = new Date();

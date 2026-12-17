@@ -911,6 +911,47 @@ pub async fn update_invoice(
     Ok(true)
 }
 
+/// Partial change applied to each invoice of a bulk update.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InvoiceBulkPatch {
+    pub provider: Option<String>,
+    /// `Some(None)` clears the category.
+    pub category_id: Option<Option<Uuid>>,
+    /// `Some(None)` makes the invoice shared.
+    pub user_id: Option<Option<Uuid>>,
+    pub status: Option<InvoiceStatus>,
+}
+
+/// Applies `patch` to one invoice. Call [`recompute_invoice_status`] afterwards if it sets
+/// the status. Returns `false` if the invoice does not exist.
+pub async fn patch_invoice(
+    conn: &mut Conn,
+    id: Uuid,
+    patch: &InvoiceBulkPatch,
+    now: DateTime<Utc>,
+) -> Res<bool> {
+    let res = sqlx::query(
+        "UPDATE invoices
+         SET provider = COALESCE(?1, provider),
+             category_id = CASE WHEN ?2 THEN ?3 ELSE category_id END,
+             user_id = CASE WHEN ?4 THEN ?5 ELSE user_id END,
+             status = COALESCE(?6, status),
+             updated_at = ?7
+         WHERE id = ?8",
+    )
+    .bind(&patch.provider)
+    .bind(patch.category_id.is_some())
+    .bind(opt_str(patch.category_id.flatten()))
+    .bind(patch.user_id.is_some())
+    .bind(opt_str(patch.user_id.flatten()))
+    .bind(patch.status.map(InvoiceStatus::as_str))
+    .bind(fmt_ts(now))
+    .bind(id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn delete_invoice(conn: &mut Conn, id: Uuid) -> Res<bool> {
     delete_by_id(conn, "invoices", id).await
 }

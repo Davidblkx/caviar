@@ -309,6 +309,39 @@ pub struct InvoiceInput {
     pub status: Option<InvoiceStatus>,
 }
 
+/// Change applied atomically to several invoices. At least one field must be changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BulkUpdateInvoicesRequest {
+    pub invoice_ids: Vec<Uuid>,
+    /// Replaces the provider (must not be blank).
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Whether to set `category_id` (`None` clears the category).
+    #[serde(default)]
+    pub update_category: bool,
+    #[serde(default)]
+    pub category_id: Option<Uuid>,
+    /// Whether to set `user_id` (`None` makes the invoices shared).
+    #[serde(default)]
+    pub update_user: bool,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    /// Manual status: `undefined`, `unpaid` or `cancelled`. Rejected with `409` if any of the
+    /// invoices has linked payments.
+    #[serde(default)]
+    pub status: Option<InvoiceStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BulkDeleteInvoicesRequest {
+    pub invoice_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BulkInvoicesResponse {
+    pub affected: u64,
+}
+
 #[derive(
     Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
 )]
