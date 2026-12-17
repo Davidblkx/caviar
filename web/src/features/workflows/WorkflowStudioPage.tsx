@@ -146,6 +146,7 @@ function StudioEditor({
     cron: workflow.cron ?? "",
     subscribed_events: workflow.subscribed_events,
     input_type_id: workflow.input_type_id ?? null,
+    folder_id: workflow.folder_id ?? null,
   });
   const [status, setStatus] = useState<WorkflowStatus>(workflow.status);
   const [entryNodeId, setEntryNodeId] = useState<string | null>(workflow.definition.entry_node_id ?? null);
@@ -202,6 +203,7 @@ function StudioEditor({
       cron: meta.cron.trim() || null,
       subscribed_events: meta.subscribed_events,
       input_type_id: meta.input_type_id ?? null,
+      folder_id: meta.folder_id ?? null,
       definition: currentDefinition,
     }),
     [meta, status, currentDefinition],
@@ -451,7 +453,11 @@ function StudioEditor({
   };
 
   const leave = () => {
-    if (!dirty || window.confirm("Discard unsaved changes?")) navigate("/workflows");
+    if (!dirty || window.confirm("Discard unsaved changes?")) {
+      // Back to the folder the workflow is stored in.
+      const folderId = workflow.folder_id;
+      navigate(folderId ? `/workflows?folder=${folderId}` : "/workflows");
+    }
   };
 
   const active = status === "active";

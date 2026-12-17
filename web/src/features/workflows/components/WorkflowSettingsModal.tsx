@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { X } from "lucide-react";
+import { useWorkflowFolders } from "../../../api/queries.ts";
 import type { EventCatalogEntry } from "../../../api/types.ts";
 import { Button, Field, Modal, inputClass, inputCls, textareaClass } from "../../../components/ui.tsx";
 import TypePicker from "../../types/TypePicker.tsx";
 import { useCustomTypes } from "../../types/typesApi.ts";
+import { FolderSelect } from "./FolderModals.tsx";
 
 export interface WorkflowMeta {
   name: string;
@@ -12,9 +14,11 @@ export interface WorkflowMeta {
   subscribed_events: string[];
   /** Complex Type of the run input (typed run forms, `$input` variable hints). */
   input_type_id?: string | null;
+  /** Folder the workflow is listed in (`null` = root). */
+  folder_id?: string | null;
 }
 
-/** Name, description, input type and triggers (cron schedule, subscribed events). */
+/** Name, description, folder, input type and triggers (cron schedule, subscribed events). */
 export default function WorkflowSettingsModal({
   meta,
   events,
@@ -29,6 +33,7 @@ export default function WorkflowSettingsModal({
   const [draft, setDraft] = useState(meta);
   const [eventText, setEventText] = useState("");
   const types = useCustomTypes();
+  const folders = useWorkflowFolders();
   const missingType = !!draft.input_type_id && !!types.data && !types.data.some((t) => t.id === draft.input_type_id);
   const listId = "caviar-event-names";
 
@@ -69,6 +74,9 @@ export default function WorkflowSettingsModal({
             value={draft.description}
             onChange={(e) => setDraft({ ...draft, description: e.target.value })}
           />
+        </Field>
+        <Field label="Folder" hint="Visual organization only: sub-workflows are linked by id, wherever they are.">
+          <FolderSelect folders={folders.data ?? []} value={draft.folder_id ?? null} onChange={(folder_id) => setDraft((d) => ({ ...d, folder_id }))} />
         </Field>
         <Field
           label="Input type"

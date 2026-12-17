@@ -124,3 +124,11 @@ export function useEventCatalog() {
     staleTime: Infinity,
   });
 }
+
+/** Every workflow folder (a flat list; `parent_id` gives the tree). */
+export function useWorkflowFolders() {
+  return useQuery({
+    queryKey: ["workflow-folders"],
+    queryFn: () => call(api.GET("/api/v1/workflow-folders")),
+  });
+}
