@@ -1,4 +1,4 @@
-//! `custom_types` table: global Complex Types. Fields and options are kept as JSON text; references
+//! `custom_types` table: Complex Types, global or local to a workflow. Fields and options are kept as JSON text; references
 //! between types and cycles are checked by `caviar-core`.
 
 use caviar_protocol::types::{CustomTypeDto, CustomTypeInput};
@@ -11,13 +11,14 @@ use crate::time::{fmt_ts, parse_ts, parse_uuid};
 use crate::{SqlitePool, StorageError};
 
 const COLUMNS: &str = "id, name, description, kind, fields_json, enum_values_json, folder_id, \
-     created_at, updated_at";
+     workflow_id, created_at, updated_at";
 
 fn from_row(row: &SqliteRow) -> Result<CustomTypeDto, StorageError> {
     let kind: &str = row.try_get("kind")?;
     let fields: &str = row.try_get("fields_json")?;
     let enum_values: &str = row.try_get("enum_values_json")?;
     let folder_id: Option<&str> = row.try_get("folder_id")?;
+    let workflow_id: Option<&str> = row.try_get("workflow_id")?;
     Ok(CustomTypeDto {
         id: parse_uuid("custom_types.id", row.try_get("id")?)?,
         name: row.try_get("name")?,
@@ -31,6 +32,9 @@ fn from_row(row: &SqliteRow) -> Result<CustomTypeDto, StorageError> {
             .map_err(|e| StorageError::corrupt("custom_types.enum_values_json", e))?,
         folder_id: folder_id
             .map(|id| parse_uuid("custom_types.folder_id", id))
+            .transpose()?,
+        workflow_id: workflow_id
+            .map(|id| parse_uuid("custom_types.workflow_id", id))
             .transpose()?,
         created_at: parse_ts("custom_types.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("custom_types.updated_at", row.try_get("updated_at")?)?,
@@ -47,11 +51,40 @@ fn enum_values_json(input: &CustomTypeInput) -> Result<String, StorageError> {
         .map_err(|e| StorageError::corrupt("custom_types.enum_values_json", e))
 }
 
-/// Every type, by name.
+/// Every type (global and local to any workflow), by name.
 pub async fn list(conn: &mut SqliteConnection) -> Result<Vec<CustomTypeDto>, StorageError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM custom_types ORDER BY name COLLATE NOCASE, id"
     )))
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
+/// Global types, by name.
+pub async fn list_global(conn: &mut SqliteConnection) -> Result<Vec<CustomTypeDto>, StorageError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM custom_types WHERE workflow_id IS NULL
+         ORDER BY name COLLATE NOCASE, id"
+    )))
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().map(from_row).collect()
+}
+
+/// A workflow's local types plus, unless `local_only`, the global ones. By name.
+pub async fn list_for_workflow(
+    conn: &mut SqliteConnection,
+    workflow_id: Uuid,
+    local_only: bool,
+) -> Result<Vec<CustomTypeDto>, StorageError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM custom_types
+         WHERE workflow_id = ?1 OR (workflow_id IS NULL AND NOT ?2)
+         ORDER BY name COLLATE NOCASE, id"
+    )))
+    .bind(workflow_id.to_string())
+    .bind(local_only)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(from_row).collect()
@@ -78,8 +111,8 @@ pub async fn create(
 ) -> Result<CustomTypeDto, StorageError> {
     sqlx::query(
         "INSERT INTO custom_types (id, name, description, kind, fields_json, enum_values_json,
-                                   folder_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                   folder_id, workflow_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(&input.name)
@@ -88,6 +121,7 @@ pub async fn create(
     .bind(fields_json(input)?)
     .bind(enum_values_json(input)?)
     .bind(input.folder_id.map(|id| id.to_string()))
+    .bind(input.workflow_id.map(|id| id.to_string()))
     .bind(fmt_ts(now))
     .bind(fmt_ts(now))
     .execute(&mut *conn)
@@ -100,12 +134,14 @@ pub async fn create(
         fields: input.fields.clone(),
         enum_values: input.enum_values.clone(),
         folder_id: input.folder_id,
+        workflow_id: input.workflow_id,
         created_at: now,
         updated_at: now,
     })
 }
 
-/// Replaces a type's contents. `None` if it does not exist.
+/// Replaces a type's contents, but not its scope (see [`set_scope`]). `None` if it does not
+/// exist.
 pub async fn update(
     conn: &mut SqliteConnection,
     id: Uuid,
@@ -149,6 +185,26 @@ pub async fn set_folder(
     Ok(res.rows_affected() > 0)
 }
 
+/// Changes who owns a type and its folder. Returns `false` if the type does not exist.
+pub async fn set_scope(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    workflow_id: Option<Uuid>,
+    folder_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<bool, StorageError> {
+    let res = sqlx::query(
+        "UPDATE custom_types SET workflow_id = ?, folder_id = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(workflow_id.map(|id| id.to_string()))
+    .bind(folder_id.map(|id| id.to_string()))
+    .bind(fmt_ts(now))
+    .bind(id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 /// Deletes a type; workflows using it as their input type lose it (`ON DELETE SET NULL`).
 pub async fn delete(conn: &mut SqliteConnection, id: Uuid) -> Result<bool, StorageError> {
     let res = sqlx::query("DELETE FROM custom_types WHERE id = ?")
@@ -171,6 +227,18 @@ impl CustomTypeRepo {
 
     pub async fn list(&self) -> Result<Vec<CustomTypeDto>, StorageError> {
         list(&mut *self.pool.acquire().await?).await
+    }
+
+    pub async fn list_global(&self) -> Result<Vec<CustomTypeDto>, StorageError> {
+        list_global(&mut *self.pool.acquire().await?).await
+    }
+
+    pub async fn list_for_workflow(
+        &self,
+        workflow_id: Uuid,
+        local_only: bool,
+    ) -> Result<Vec<CustomTypeDto>, StorageError> {
+        list_for_workflow(&mut *self.pool.acquire().await?, workflow_id, local_only).await
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<CustomTypeDto>, StorageError> {
@@ -342,5 +410,45 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(input_type, None);
+    }
+
+    #[tokio::test]
+    async fn lists_by_scope() {
+        let pool = connect_in_memory().await.unwrap();
+        let repo = CustomTypeRepo::new(pool.clone());
+        let (a, b) = (
+            crate::workflows::tests::create_empty(&pool, "a").await,
+            crate::workflows::tests::create_empty(&pool, "b").await,
+        );
+        let now = time::now();
+        let mut ids = Vec::new();
+        for (name, workflow_id) in [("G", None), ("Result", Some(a)), ("Result", Some(b))] {
+            let ty = CustomTypeInput {
+                workflow_id,
+                ..input(name, vec![])
+            };
+            let ty = repo.create(Uuid::now_v7(), &ty, now).await.unwrap();
+            assert_eq!(repo.get(ty.id).await.unwrap().unwrap(), ty);
+            ids.push(ty.id);
+        }
+        let ids_of = |types: Vec<CustomTypeDto>| types.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids_of(repo.list_global().await.unwrap()), ids[..1]);
+        assert_eq!(
+            ids_of(repo.list_for_workflow(a, false).await.unwrap()),
+            ids[..2]
+        );
+        assert_eq!(
+            ids_of(repo.list_for_workflow(b, true).await.unwrap()),
+            ids[2..]
+        );
+        assert_eq!(repo.list().await.unwrap().len(), 3);
+
+        // Updating keeps the owner; only `set_scope` changes it.
+        let updated = repo.update(ids[1], &input("Result", vec![]), now).await;
+        assert_eq!(updated.unwrap().unwrap().workflow_id, Some(a));
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(set_scope(&mut conn, ids[1], None, None, now).await.unwrap());
+        drop(conn);
+        assert_eq!(ids_of(repo.list_global().await.unwrap()), ids[..2]);
     }
 }

@@ -1,7 +1,8 @@
 //! Complex Types (structs and enums): validation, cycle detection, the JSON Schema compiler
 //! and conversion to `await_input` form fields.
 //!
-//! Types are global (shared by every workflow). Structs may nest other structs through
+//! Types are global (shared by every workflow) or local to one workflow. Global types only
+//! refer to global types; a workflow's local types may refer to both. Structs may nest other structs through
 //! `struct` fields and use enums through `enum_ref` fields, directly or as array items.
 //! References must exist and must never form
 //! a cycle, so every type compiles to a finite, self-contained JSON Schema (usable as an
@@ -12,10 +13,10 @@ use std::collections::{HashMap, HashSet};
 use caviar_protocol::sse::SseEvent;
 use caviar_protocol::types::{
     BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput, CustomTypeKind, EnumOptionSpec,
-    TypeFieldKind, TypeFieldSpec,
+    TypeFieldKind, TypeFieldSpec, TypeListQuery,
 };
 use caviar_storage::custom_types as db;
-use caviar_storage::{SqlitePool, begin_write, time, type_folders};
+use caviar_storage::{SqlitePool, begin_write, time, type_folders, workflows};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -43,21 +44,28 @@ fn type_name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// Type names are unique within their folder, ignoring case.
+/// Type names are unique within their folder or workflow, ignoring case.
 fn check_name_is_free(
     id: Uuid,
     name: &str,
+    workflow_id: Option<Uuid>,
     folder_id: Option<Uuid>,
     types: &[CustomTypeDto],
 ) -> Res<()> {
     let wanted = type_name_key(name);
-    match types
-        .iter()
-        .find(|t| t.id != id && t.folder_id == folder_id && type_name_key(&t.name) == wanted)
-    {
+    match types.iter().find(|t| {
+        t.id != id
+            && (t.workflow_id, t.folder_id) == (workflow_id, folder_id)
+            && type_name_key(&t.name) == wanted
+    }) {
         Some(other) => Err(DomainError::Conflict(format!(
-            "a type named `{}` already exists in this folder",
-            other.name
+            "a type named `{}` already exists in this {}",
+            other.name,
+            if workflow_id.is_some() {
+                "workflow"
+            } else {
+                "folder"
+            }
         ))),
         None => Ok(()),
     }
@@ -72,6 +80,20 @@ async fn check_folder_exists(
     {
         return Err(invalid(format!(
             "`folder_id` refers to unknown folder {id}"
+        )));
+    }
+    Ok(())
+}
+
+async fn check_workflow_exists(
+    conn: &mut sqlx::SqliteConnection,
+    workflow_id: Option<Uuid>,
+) -> Res<()> {
+    if let Some(id) = workflow_id
+        && workflows::get_in(conn, id).await?.is_none()
+    {
+        return Err(invalid(format!(
+            "`workflow_id` refers to unknown workflow {id}"
         )));
     }
     Ok(())
@@ -128,8 +150,26 @@ fn expect_kind(what: &str, ty: &CustomTypeDto, expected: CustomTypeKind) -> Res<
     )))
 }
 
-/// A field may only refer to an existing type of the right kind. `label` names the field.
+/// A workflow (`None` = no workflow) only sees global types and its own.
+fn check_visible(what: &str, ty: &CustomTypeDto, workflow_id: Option<Uuid>) -> Res<()> {
+    match (ty.workflow_id, workflow_id) {
+        (None, _) => Ok(()),
+        (Some(owner), Some(id)) if owner == id => Ok(()),
+        (Some(_), Some(_)) => Err(invalid(format!(
+            "{what} refers to type `{}`, which is local to a different workflow",
+            ty.name
+        ))),
+        (Some(_), None) => Err(invalid(format!(
+            "{what} refers to type `{}`, which is local to a workflow, from a global type",
+            ty.name
+        ))),
+    }
+}
+
+/// A field may only refer to an existing type of the right kind that `owner` (the workflow
+/// of the type the field belongs to) can see. `label` names the field.
 fn check_reference(
+    owner: Option<Uuid>,
     label: &str,
     kind: &TypeFieldKind,
     by_id: &HashMap<Uuid, &CustomTypeDto>,
@@ -140,7 +180,9 @@ fn check_reference(
     let target = by_id
         .get(&type_id)
         .ok_or_else(|| invalid(format!("field `{label}` refers to unknown type {type_id}")))?;
-    expect_kind(&format!("field `{label}`"), target, expected)
+    let what = format!("field `{label}`");
+    expect_kind(&what, target, expected)?;
+    check_visible(&what, target, owner)
 }
 
 /// Trims names and descriptions; checks names, fields and options. References and cycles
@@ -151,6 +193,9 @@ fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
         return Err(invalid(format!(
             "type name `{name}` must be 1–{MAX_NAME_LEN} letters, digits, `_` or `-`"
         )));
+    }
+    if input.workflow_id.is_some() && input.folder_id.is_some() {
+        return Err(invalid("workflow-local types cannot belong to a folder"));
     }
     // Only what belongs to the kind is kept.
     let (fields, enum_values) = match input.kind {
@@ -164,6 +209,7 @@ fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
         fields,
         enum_values,
         folder_id: input.folder_id,
+        workflow_id: input.workflow_id,
     })
 }
 
@@ -241,15 +287,26 @@ fn check_kind(field: &str, kind: &TypeFieldKind) -> Res<()> {
     }
 }
 
-/// Checks a type against all the others: unique name in its folder, references to existing types of the
-/// right kind and no reference cycle. `types` holds every stored type; `candidate` replaces the stored one
+/// Checks a type against all the others: unique name in its folder or workflow, references to
+/// existing types of the right kind and scope, and no reference cycle. `types` holds every stored type; `candidate` replaces the stored one
 /// with the same id (or is new).
 pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) -> Res<()> {
-    check_name_is_free(candidate.id, &candidate.name, candidate.folder_id, types)?;
+    check_name_is_free(
+        candidate.id,
+        &candidate.name,
+        candidate.workflow_id,
+        candidate.folder_id,
+        types,
+    )?;
     let mut by_id: HashMap<Uuid, &CustomTypeDto> = types.iter().map(|t| (t.id, t)).collect();
     by_id.insert(candidate.id, candidate);
     for field in &candidate.fields {
-        check_reference(&field.name, &field.field_type, &by_id)?;
+        check_reference(
+            candidate.workflow_id,
+            &field.name,
+            &field.field_type,
+            &by_id,
+        )?;
     }
     // Stored types are acyclic, so any new cycle goes through the candidate.
     if let Some(path) = find_cycle(candidate.id, &by_id) {
@@ -262,24 +319,24 @@ pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) 
 }
 
 /// Checks a batch of new types against the stored ones and each other: names unique
-/// in their folder (within the batch and against stored types), every reference known and no cycle.
+/// in their folder or workflow (within the batch and against stored types), every reference known and no cycle.
 pub fn validate_batch(batch: &[CustomTypeDto], existing: &[CustomTypeDto]) -> Res<()> {
     let mut names = HashSet::new();
     for ty in batch {
-        if !names.insert((ty.folder_id, type_name_key(&ty.name))) {
+        if !names.insert((ty.workflow_id, ty.folder_id, type_name_key(&ty.name))) {
             return Err(DomainError::Conflict(format!(
                 "duplicate type name `{}` in batch",
                 ty.name
             )));
         }
-        check_name_is_free(ty.id, &ty.name, ty.folder_id, existing)?;
+        check_name_is_free(ty.id, &ty.name, ty.workflow_id, ty.folder_id, existing)?;
     }
     let by_id: HashMap<Uuid, &CustomTypeDto> =
         existing.iter().chain(batch).map(|t| (t.id, t)).collect();
     for ty in batch {
         for field in &ty.fields {
             let label = format!("{}.{}", ty.name, field.name);
-            check_reference(&label, &field.field_type, &by_id)?;
+            check_reference(ty.workflow_id, &label, &field.field_type, &by_id)?;
         }
     }
     // Stored types are acyclic, so any new cycle goes through a batch type.
@@ -497,6 +554,15 @@ impl CustomTypeService {
         Ok(db::list(&mut *self.pool.acquire().await?).await?)
     }
 
+    /// Global types, and/or the local types of one workflow.
+    pub async fn list_filtered(&self, query: &TypeListQuery) -> Res<Vec<CustomTypeDto>> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(match query.workflow_id {
+            None => db::list_global(&mut conn).await?,
+            Some(id) => db::list_for_workflow(&mut conn, id, query.local_only).await?,
+        })
+    }
+
     pub async fn get(&self, id: Uuid) -> Res<CustomTypeDto> {
         db::get(&mut *self.pool.acquire().await?, id)
             .await?
@@ -511,6 +577,18 @@ impl CustomTypeService {
     /// The options of an enum type. `what` names the setting that uses it in the error.
     pub async fn get_enum_options(&self, what: &str, id: Uuid) -> Res<Vec<EnumOptionSpec>> {
         let ty = self.get_of_kind(what, id, CustomTypeKind::Enum).await?;
+        Ok(ty.enum_values)
+    }
+
+    /// Like [`Self::get_enum_options`], for a type that `workflow_id` must be able to see.
+    pub async fn get_enum_options_for_workflow(
+        &self,
+        what: &str,
+        id: Uuid,
+        workflow_id: Uuid,
+    ) -> Res<Vec<EnumOptionSpec>> {
+        let ty = self.get_of_kind(what, id, CustomTypeKind::Enum).await?;
+        check_visible(what, &ty, Some(workflow_id))?;
         Ok(ty.enum_values)
     }
 
@@ -539,13 +617,20 @@ impl CustomTypeService {
         compile_type_to_json_schema(id, &types)
     }
 
-    /// Loads all types once, verifies `id` exists and is a struct, and compiles its JSON Schema.
-    pub async fn compile_struct_schema(&self, what: &str, id: Uuid) -> Res<Value> {
+    /// Loads all types once, verifies `id` exists, is a struct and is global or local to
+    /// `workflow_id`, and compiles its JSON Schema.
+    pub async fn compile_struct_schema_for_workflow(
+        &self,
+        what: &str,
+        id: Uuid,
+        workflow_id: Uuid,
+    ) -> Res<Value> {
         let types = self.types_by_id().await?;
         let Some(ty) = types.get(&id) else {
             return Err(invalid(format!("{what} refers to unknown type {id}")));
         };
         expect_kind(what, ty, CustomTypeKind::Struct)?;
+        check_visible(what, ty, Some(workflow_id))?;
         compile_type_to_json_schema(id, &types)
     }
 
@@ -555,6 +640,7 @@ impl CustomTypeService {
         let id = Uuid::now_v7();
         let mut tx = begin_write(&self.pool).await?;
         check_folder_exists(&mut tx, input.folder_id).await?;
+        check_workflow_exists(&mut tx, input.workflow_id).await?;
         let all = db::list(&mut tx).await?;
         validate_custom_type(&candidate(id, &input, now), &all)?;
         let dto = db::create(&mut tx, id, &input, now).await?;
@@ -595,6 +681,10 @@ impl CustomTypeService {
         for folder_id in folders {
             check_folder_exists(&mut tx, folder_id).await?;
         }
+        let owners: HashSet<_> = batch.iter().map(|t| t.workflow_id).collect();
+        for workflow_id in owners {
+            check_workflow_exists(&mut tx, workflow_id).await?;
+        }
         let all = db::list(&mut tx).await?;
         validate_batch(&batch, &all)?;
         let mut created = Vec::with_capacity(batch.len());
@@ -606,6 +696,7 @@ impl CustomTypeService {
                 fields: ty.fields,
                 enum_values: ty.enum_values,
                 folder_id: ty.folder_id,
+                workflow_id: ty.workflow_id,
             };
             created.push(db::create(&mut tx, ty.id, &input, now).await?);
         }
@@ -615,7 +706,8 @@ impl CustomTypeService {
     }
 
     /// Replaces a type. Workflows and other types keep referring to it by id, so its kind
-    /// cannot change.
+    /// cannot change. Neither can its owner: a body that leaves `workflow_id` out is refused
+    /// for a local type rather than making it global (see [`Self::promote_to_global`]).
     pub async fn update(&self, id: Uuid, input: CustomTypeInput) -> Res<CustomTypeDto> {
         let input = clean(input)?;
         let now = time::now();
@@ -631,6 +723,11 @@ impl CustomTypeService {
                 current.name,
                 kind_name(current.kind)
             )));
+        }
+        if current.workflow_id != input.workflow_id {
+            return Err(invalid(
+                "`workflow_id` of a type cannot change; promote a workflow-local type to make it global",
+            ));
         }
         check_folder_exists(&mut tx, input.folder_id).await?;
         validate_custom_type(&candidate(id, &input, now), &all)?;
@@ -650,8 +747,13 @@ impl CustomTypeService {
             .iter()
             .find(|t| t.id == id)
             .ok_or(DomainError::NotFound("type"))?;
+        if current.workflow_id.is_some() {
+            return Err(invalid(
+                "workflow-local types cannot be moved into folders; promote the type to global first",
+            ));
+        }
         check_folder_exists(&mut tx, folder_id).await?;
-        check_name_is_free(id, &current.name, folder_id, &all)?;
+        check_name_is_free(id, &current.name, None, folder_id, &all)?;
         db::set_folder(&mut tx, id, folder_id, time::now()).await?;
         let dto = db::get(&mut tx, id)
             .await?
@@ -659,6 +761,53 @@ impl CustomTypeService {
         tx.commit().await?;
         self.notify_changed();
         Ok(dto)
+    }
+
+    /// Makes a workflow-local type global, along with every local type it refers to (directly
+    /// or not). Returns the promoted types, `id` first; nothing changes if any of their names
+    /// is taken in the target folder.
+    pub async fn promote_to_global(
+        &self,
+        id: Uuid,
+        folder_id: Option<Uuid>,
+    ) -> Res<Vec<CustomTypeDto>> {
+        let mut tx = begin_write(&self.pool).await?;
+        let all = db::list(&mut tx).await?;
+        let by_id: HashMap<Uuid, &CustomTypeDto> = all.iter().map(|t| (t.id, t)).collect();
+        let root = by_id.get(&id).ok_or(DomainError::NotFound("type"))?;
+        if root.workflow_id.is_none() {
+            return Err(invalid("type is already global"));
+        }
+        check_folder_exists(&mut tx, folder_id).await?;
+
+        let mut promoted = vec![id];
+        let mut next = 0;
+        while let Some(ty) = promoted.get(next).and_then(|id| by_id.get(id)) {
+            for target in references(&ty.fields) {
+                let is_local = by_id.get(&target).is_some_and(|t| t.workflow_id.is_some());
+                if is_local && !promoted.contains(&target) {
+                    promoted.push(target);
+                }
+            }
+            next += 1;
+        }
+        // They come from one workflow, so their names already differ from each other.
+        for id in &promoted {
+            check_name_is_free(*id, &by_id[id].name, None, folder_id, &all)?;
+        }
+        let now = time::now();
+        let mut types = Vec::with_capacity(promoted.len());
+        for id in promoted {
+            db::set_scope(&mut tx, id, None, folder_id, now).await?;
+            types.push(
+                db::get(&mut tx, id)
+                    .await?
+                    .ok_or(DomainError::NotFound("type"))?,
+            );
+        }
+        tx.commit().await?;
+        self.notify_changed();
+        Ok(types)
     }
 
     /// Deletes a type unless another type refers to it. Workflows using it as their input type
@@ -699,6 +848,7 @@ fn candidate(
         fields: input.fields.clone(),
         enum_values: input.enum_values.clone(),
         folder_id: input.folder_id,
+        workflow_id: input.workflow_id,
         created_at: now,
         updated_at: now,
     }
@@ -1197,6 +1347,197 @@ mod tests {
         ));
         service.delete(invoice.id).await.unwrap();
         service.delete(status.id).await.unwrap();
+    }
+
+    async fn workflow(pool: &SqlitePool, name: &str) -> Uuid {
+        let now = time::now();
+        let row = workflows::WorkflowRow {
+            id: Uuid::now_v7(),
+            name: name.into(),
+            description: String::new(),
+            status: caviar_protocol::workflows::WorkflowStatus::Inactive,
+            validation_errors: Vec::new(),
+            cron: None,
+            subscribed_events: Vec::new(),
+            input_type_id: None,
+            folder_id: None,
+            definition_json: r#"{"nodes":{}}"#.into(),
+            created_at: now,
+            updated_at: now,
+        };
+        let repo = workflows::WorkflowRepo::new(pool.clone());
+        repo.create(&row).await.unwrap();
+        row.id
+    }
+
+    fn local(input: CustomTypeInput, workflow_id: Uuid) -> CustomTypeInput {
+        CustomTypeInput {
+            workflow_id: Some(workflow_id),
+            ..input
+        }
+    }
+
+    fn assert_invalid<T: std::fmt::Debug>(result: Res<T>, text: &str) {
+        assert!(
+            matches!(&result, Err(DomainError::Invalid(m)) if m.contains(text)),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_types_are_isolated() {
+        let pool = caviar_storage::connect_in_memory().await.unwrap();
+        let service = CustomTypeService::new(pool.clone(), SseHub::new());
+        let (a, b) = (workflow(&pool, "a").await, workflow(&pool, "b").await);
+        let text = || vec![field("x", false, TypeFieldKind::String)];
+
+        // The same name may be used globally and in every workflow.
+        let global = service.create(input("Result", text())).await.unwrap();
+        let in_a = service.create(local(input("Result", text()), a)).await;
+        let in_a = in_a.unwrap();
+        let in_b = service.create(local(input("Result", text()), b)).await;
+        let in_b = in_b.unwrap();
+        let taken = service.create(local(input("RESULT", text()), a)).await;
+        assert!(
+            matches!(&taken, Err(DomainError::Conflict(m)) if m.contains("in this workflow")),
+            "{taken:?}"
+        );
+
+        let folder = type_folders::TypeFolderRepo::new(pool.clone())
+            .create_checked("F".into(), None, time::now())
+            .await
+            .unwrap();
+        let filed = CustomTypeInput {
+            folder_id: Some(folder.id),
+            ..local(input("Filed", text()), a)
+        };
+        assert_invalid(service.create(filed).await, "cannot belong to a folder");
+        assert_invalid(
+            service.move_folder(in_a.id, Some(folder.id)).await,
+            "promote",
+        );
+        let orphan = local(input("X", text()), Uuid::now_v7());
+        assert_invalid(service.create(orphan).await, "unknown workflow");
+
+        // References: anyone → global, local → its own workflow, nothing else.
+        let to = |id| vec![field("r", false, nest(id))];
+        let uses_both = vec![
+            field("g", false, nest(global.id)),
+            field("l", false, nest(in_a.id)),
+        ];
+        let user = service.create(local(input("User", uses_both), a)).await;
+        user.unwrap();
+        assert_invalid(
+            service.create(input("Bad", to(in_a.id))).await,
+            "from a global type",
+        );
+        assert_invalid(
+            service.create(local(input("Bad", to(in_b.id)), a)).await,
+            "different workflow",
+        );
+        assert_invalid(
+            service
+                .create_batch(BatchCreateTypesRequest {
+                    items: vec![caviar_protocol::types::BatchCreateTypeItem {
+                        client_id: Uuid::now_v7(),
+                        input: local(input("Bad", to(in_b.id)), a),
+                    }],
+                })
+                .await,
+            "different workflow",
+        );
+
+        // An update never changes the owner, not even by leaving it out.
+        for owner in [None, Some(b)] {
+            let moved = CustomTypeInput {
+                workflow_id: owner,
+                ..input("Result", text())
+            };
+            assert_invalid(service.update(in_a.id, moved).await, "cannot change");
+        }
+        let renamed = service.update(in_a.id, local(input("Renamed", text()), a));
+        assert_eq!(renamed.await.unwrap().workflow_id, Some(a));
+
+        let compile = |id, wf| service.compile_struct_schema_for_workflow("`x`", id, wf);
+        compile(global.id, a).await.unwrap();
+        compile(in_a.id, a).await.unwrap();
+        assert_invalid(compile(in_b.id, a).await, "different workflow");
+        let choice = service.create(local(enum_input("E", &["y"]), a)).await;
+        let choice = choice.unwrap().id;
+        let options = |wf| service.get_enum_options_for_workflow("`x`", choice, wf);
+        assert_eq!(options(a).await.unwrap(), [option("y")]);
+        assert_invalid(options(b).await, "different workflow");
+    }
+
+    #[tokio::test]
+    async fn promoting_takes_nested_local_types_along() {
+        let pool = caviar_storage::connect_in_memory().await.unwrap();
+        let service = CustomTypeService::new(pool.clone(), SseHub::new());
+        let wf = workflow(&pool, "a").await;
+        let folder = type_folders::TypeFolderRepo::new(pool.clone())
+            .create_checked("F".into(), None, time::now())
+            .await
+            .unwrap()
+            .id;
+        let shared = service.create(enum_input("Shared", &["y"])).await.unwrap();
+        let text = vec![field("x", false, TypeFieldKind::String)];
+        let deep = service.create(local(input("Deep", text.clone()), wf)).await;
+        let deep = deep.unwrap();
+        let items = Box::new(nest(deep.id));
+        let inner = vec![
+            field("shared", false, pick(shared.id)),
+            field("deep", false, TypeFieldKind::Array { items }),
+        ];
+        let inner = service.create(local(input("Inner", inner), wf)).await;
+        let inner = inner.unwrap();
+        let outer = vec![
+            field("inner", false, nest(inner.id)),
+            field("deep", false, nest(deep.id)),
+        ];
+        let outer = service.create(local(input("Outer", outer), wf)).await;
+        let outer = outer.unwrap();
+        let other = service
+            .create(local(input("Other", text.clone()), wf))
+            .await;
+        let other = other.unwrap();
+
+        // A nested type's name is taken: nothing moves.
+        let clash = CustomTypeInput {
+            folder_id: Some(folder),
+            ..input("inner", text)
+        };
+        let clash = service.create(clash).await.unwrap();
+        assert!(matches!(
+            service.promote_to_global(outer.id, Some(folder)).await,
+            Err(DomainError::Conflict(m)) if m.contains("inner")
+        ));
+        assert_eq!(service.get(outer.id).await.unwrap(), outer);
+        service.delete(clash.id).await.unwrap();
+
+        let promoted = service.promote_to_global(outer.id, Some(folder)).await;
+        let promoted = promoted.unwrap();
+        let ids: Vec<_> = promoted.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [outer.id, inner.id, deep.id]);
+        for ty in &promoted {
+            assert_eq!((ty.workflow_id, ty.folder_id), (None, Some(folder)));
+        }
+        assert_eq!(service.get(shared.id).await.unwrap(), shared);
+        assert_eq!(service.get(other.id).await.unwrap(), other);
+
+        assert_invalid(
+            service.promote_to_global(outer.id, None).await,
+            "already global",
+        );
+        assert_invalid(
+            service
+                .promote_to_global(other.id, Some(Uuid::now_v7()))
+                .await,
+            "unknown folder",
+        );
+        assert!(matches!(
+            service.promote_to_global(Uuid::now_v7(), None).await,
+            Err(DomainError::NotFound(_))
+        ));
     }
 
     #[test]

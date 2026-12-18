@@ -13,6 +13,7 @@ use caviar_core::node::{
 use futures_util::{StreamExt, TryStreamExt, stream};
 use rr_value::RRValue;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::gemini::{GEMINI_API, api_key, model_id, post_json};
 use crate::util::{
@@ -53,6 +54,7 @@ fn failed(reason: impl Into<String>) -> Box<NodeOutcome> {
 async fn resolve_questions(
     input: &RRValue,
     types: &CustomTypeService,
+    workflow_id: Uuid,
 ) -> Result<BTreeMap<String, ResolvedQuestion>, Box<NodeOutcome>> {
     let Some(RRValue::Map(questions)) = opt(input, "questions") else {
         return Err(failed(
@@ -83,7 +85,7 @@ async fn resolve_questions(
             Some(type_id) if opt_nonempty(spec, "type").as_deref() == Some("choice") => {
                 let what = format!("question `{id}`: `enum_type_id`");
                 let options = types
-                    .get_enum_options(&what, type_id)
+                    .get_enum_options_for_workflow(&what, type_id, workflow_id)
                     .await
                     .map_err(|e| Box::new(domain_failure(e)))?;
                 Some(
@@ -637,7 +639,7 @@ impl Node for GeminiDecision {
             },
         };
         let min_confidence = try_node!(opt_unit(&input, "min_confidence"));
-        let questions = match resolve_questions(&input, &ctx.domain.types).await {
+        let questions = match resolve_questions(&input, &ctx.domain.types, ctx.workflow_id).await {
             Ok(questions) => questions,
             Err(outcome) => return *outcome,
         };

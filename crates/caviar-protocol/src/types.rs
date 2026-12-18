@@ -1,5 +1,5 @@
-//! Complex Types: named, reusable structs (field lists) and enums (option lists) shared by
-//! every workflow.
+//! Complex Types: named, reusable structs (field lists) and enums (option lists), shared by
+//! every workflow or local to one.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -98,15 +98,19 @@ pub struct CustomTypeDto {
     /// Optional folder (`None` = root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<Uuid>,
+    /// Owning workflow for workflow-local types (`None` = global).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change).
+/// Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` and `workflow_id`
+/// cannot change).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CustomTypeInput {
     /// Letters, digits, `_` and `-`; at most 64 characters; unique within its folder
-    /// (ignoring case).
+    /// or workflow (ignoring case).
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -119,6 +123,39 @@ pub struct CustomTypeInput {
     #[serde(default)]
     pub enum_values: Vec<EnumOptionSpec>,
     /// Optional folder (`None` = root).
+    #[serde(default)]
+    pub folder_id: Option<Uuid>,
+    /// Owning workflow for workflow-local types (`None` = global). Cannot be combined with
+    /// `folder_id`.
+    #[serde(default)]
+    pub workflow_id: Option<Uuid>,
+}
+
+/// Query parameters for `GET /types`.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+    utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
+pub struct TypeListQuery {
+    /// Also list this workflow's local types. Without it, only global types are listed.
+    pub workflow_id: Option<Uuid>,
+    /// With `workflow_id`: leave the global types out.
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+/// Body of `POST /types/{id}/promote`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PromoteTypeRequest {
+    /// Target global folder (`None` = root).
     #[serde(default)]
     pub folder_id: Option<Uuid>,
 }

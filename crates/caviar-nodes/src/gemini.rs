@@ -325,7 +325,7 @@ impl Node for Gemini {
             match ctx
                 .domain
                 .types
-                .compile_struct_schema("`output_type_id`", id)
+                .compile_struct_schema_for_workflow("`output_type_id`", id, ctx.workflow_id)
                 .await
             {
                 Ok(schema) => opts.schema = Some(schema),
@@ -368,6 +368,7 @@ mod tests {
             kind: CustomTypeKind::Struct,
             enum_values: Vec::new(),
             folder_id: None,
+            workflow_id: None,
             fields: vec![
                 TypeFieldSpec {
                     name: "provider".into(),

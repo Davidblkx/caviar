@@ -1766,8 +1766,16 @@ export interface components {
             name: string;
             /** Format: date-time */
             updated_at: string;
+            /**
+             * Format: uuid
+             * @description Owning workflow for workflow-local types (`None` = global).
+             */
+            workflow_id?: string | null;
         };
-        /** @description Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change). */
+        /**
+         * @description Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` and `workflow_id`
+         *     cannot change).
+         */
         CustomTypeInput: {
             description?: string;
             /** @description Enums need at least one option, each with a different `value`. */
@@ -1782,9 +1790,15 @@ export interface components {
             kind?: components["schemas"]["CustomTypeKind"];
             /**
              * @description Letters, digits, `_` and `-`; at most 64 characters; unique within its folder
-             *     (ignoring case).
+             *     or workflow (ignoring case).
              */
             name: string;
+            /**
+             * Format: uuid
+             * @description Owning workflow for workflow-local types (`None` = global). Cannot be combined with
+             *     `folder_id`.
+             */
+            workflow_id?: string | null;
         };
         /**
          * @description Whether a Complex Type is a struct (fields) or an enum (options).
@@ -2832,6 +2846,8 @@ export interface components {
              * @description Complex Type of the run input (`$input`).
              */
             input_type_id?: string | null;
+            /** @description Qualified name of `input_type_id` (e.g. `email/result`), if set. */
+            input_type_name?: string | null;
             name: string;
             /** Format: int32 */
             node_count: number;

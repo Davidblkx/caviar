@@ -256,7 +256,8 @@ impl TypeFolderRepo {
         };
 
         // Whatever can keep its name goes first, so no suffix takes it from them.
-        let types = custom_types::list(&mut tx).await?;
+        // Workflow-local types have no folder either, but are not in the root.
+        let types = custom_types::list_global(&mut tx).await?;
         let mut taken: HashSet<String> = types
             .iter()
             .filter(|t| t.folder_id == parent_id)
@@ -311,6 +312,7 @@ mod tests {
     use crate::{connect_in_memory, time};
 
     struct Fixture {
+        pool: SqlitePool,
         folders: TypeFolderRepo,
         types: CustomTypeRepo,
     }
@@ -320,7 +322,8 @@ mod tests {
             let pool = connect_in_memory().await.unwrap();
             Self {
                 folders: TypeFolderRepo::new(pool.clone()),
-                types: CustomTypeRepo::new(pool),
+                types: CustomTypeRepo::new(pool.clone()),
+                pool,
             }
         }
 
@@ -399,6 +402,25 @@ mod tests {
         let shortened = f.type_at(long_id).await.0;
         assert_eq!(shortened, format!("{}_2", "x".repeat(62)));
         assert_eq!(shortened.len(), MAX_TYPE_NAME_LEN);
+    }
+
+    #[tokio::test]
+    async fn workflow_local_types_do_not_collide() {
+        let f = Fixture::new().await;
+        let workflow = crate::workflows::tests::create_empty(&f.pool, "w").await;
+        let local = CustomTypeInput {
+            name: "Result".into(),
+            workflow_id: Some(workflow),
+            ..Default::default()
+        };
+        let local_id = Uuid::now_v7();
+        f.types.create(local_id, &local, time::now()).await.unwrap();
+        let email = f.folder("Email", None).await;
+        let result = f.ty("Result", Some(email)).await;
+
+        assert!(f.delete(email).await);
+        assert_eq!(f.type_at(result).await, ("Result".into(), None));
+        assert_eq!(f.type_at(local_id).await, ("Result".into(), None));
     }
 
     #[tokio::test]

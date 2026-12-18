@@ -6183,12 +6183,20 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "workflow_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Owning workflow for workflow-local types (`None` = global)."
           }
         }
       },
       "CustomTypeInput": {
         "type": "object",
-        "description": "Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change).",
+        "description": "Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` and `workflow_id`\ncannot change).",
         "required": [
           "name"
         ],
@@ -6223,7 +6231,15 @@
           },
           "name": {
             "type": "string",
-            "description": "Letters, digits, `_` and `-`; at most 64 characters; unique within its folder\n(ignoring case)."
+            "description": "Letters, digits, `_` and `-`; at most 64 characters; unique within its folder\nor workflow (ignoring case)."
+          },
+          "workflow_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Owning workflow for workflow-local types (`None` = global). Cannot be combined with\n`folder_id`."
           }
         }
       },
@@ -9308,6 +9324,13 @@
             ],
             "format": "uuid",
             "description": "Complex Type of the run input (`$input`)."
+          },
+          "input_type_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Qualified name of `input_type_id` (e.g. `email/result`), if set."
           },
           "name": {
             "type": "string"

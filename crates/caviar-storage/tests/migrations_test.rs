@@ -282,6 +282,32 @@ async fn type_folders_migration_keeps_types_and_references() {
 }
 
 #[tokio::test]
+async fn deleting_a_workflow_deletes_its_local_types() {
+    let pool = connect_in_memory().await.unwrap();
+    for sql in [
+        format!(
+            "INSERT INTO workflows (id, name, status, definition_json, created_at, updated_at)
+             VALUES ('w', 'n', 'inactive', '{{}}', '{TS}', '{TS}')"
+        ),
+        format!(
+            "INSERT INTO custom_types (id, name, fields_json, workflow_id, created_at, updated_at)
+             VALUES ('local', 'T', '[]', 'w', '{TS}', '{TS}'),
+                    ('global', 'T', '[]', NULL, '{TS}', '{TS}')"
+        ),
+        // The two tables now refer to each other.
+        "UPDATE workflows SET input_type_id = 'local'".into(),
+        "DELETE FROM workflows WHERE id = 'w'".into(),
+    ] {
+        exec(&pool, &sql).await.unwrap();
+    }
+    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM custom_types")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, ["global"]);
+}
+
+#[tokio::test]
 async fn ledger_fingerprint_is_unique_per_account() {
     let pool = connect_in_memory().await.unwrap();
     seed_account(&pool, "a1").await;

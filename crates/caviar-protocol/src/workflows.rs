@@ -288,12 +288,23 @@ pub struct WorkflowSummaryDto {
     /// Complex Type of the run input (`$input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_type_id: Option<Uuid>,
+    /// Qualified name of `input_type_id` (e.g. `email/result`), if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type_name: Option<String>,
     /// Folder the workflow is shown in (absent = root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<Uuid>,
     pub node_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Optional body of `POST /workflows/{id}/duplicate`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DuplicateWorkflowRequest {
+    /// Name of the copy; by default a free `Copy of <name>`.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// A workflow with its graph.

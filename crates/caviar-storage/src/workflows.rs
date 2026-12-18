@@ -192,6 +192,8 @@ pub enum WorkflowWriteError {
     UnknownInputType(Uuid),
     #[error("`input_type_id` expects a struct type, but `{0}` is an enum")]
     InputTypeNotStruct(String),
+    #[error("`input_type_id` refers to type `{0}`, which is local to another workflow")]
+    InputTypeWrongWorkflow(String),
     #[error("`folder_id` refers to unknown folder {0}")]
     UnknownFolder(Uuid),
     #[error("A workflow named `{0}` already exists")]
@@ -206,8 +208,10 @@ impl From<sqlx::Error> for WorkflowWriteError {
     }
 }
 
+/// The input type must be a struct that is global or local to the workflow itself.
 async fn validate_workflow_refs_in(
     tx: &mut SqliteConnection,
+    workflow_id: Uuid,
     input_type_id: Option<Uuid>,
     folder_id: Option<Uuid>,
 ) -> Result<(), WorkflowWriteError> {
@@ -217,6 +221,9 @@ async fn validate_workflow_refs_in(
         };
         if ty.kind != caviar_protocol::types::CustomTypeKind::Struct {
             return Err(WorkflowWriteError::InputTypeNotStruct(ty.name));
+        }
+        if ty.workflow_id.is_some_and(|owner| owner != workflow_id) {
+            return Err(WorkflowWriteError::InputTypeWrongWorkflow(ty.name));
         }
     }
     if let Some(fid) = folder_id
@@ -240,7 +247,7 @@ impl WorkflowRepo {
     /// Atomically checks `input_type_id`, `folder_id`, and global name uniqueness, then inserts.
     pub async fn create_checked(&self, wf: &WorkflowRow) -> Result<(), WorkflowWriteError> {
         let mut tx = crate::begin_write(&self.pool).await?;
-        validate_workflow_refs_in(&mut tx, wf.input_type_id, wf.folder_id).await?;
+        validate_workflow_refs_in(&mut tx, wf.id, wf.input_type_id, wf.folder_id).await?;
         if name_exists_in(&mut tx, &wf.name, None).await? {
             return Err(WorkflowWriteError::DuplicateName(wf.name.clone()));
         }
@@ -259,7 +266,7 @@ impl WorkflowRepo {
         let Some(current) = get_in(&mut tx, wf.id).await? else {
             return Err(WorkflowWriteError::NotFound);
         };
-        validate_workflow_refs_in(&mut tx, wf.input_type_id, wf.folder_id).await?;
+        validate_workflow_refs_in(&mut tx, wf.id, wf.input_type_id, wf.folder_id).await?;
         if name_exists_in(&mut tx, &wf.name, Some(wf.id)).await? {
             return Err(WorkflowWriteError::DuplicateName(wf.name.clone()));
         }
@@ -400,7 +407,7 @@ fn events_json(events: &[String]) -> Result<String, StorageError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{connect_in_memory, time};
 
@@ -420,6 +427,45 @@ mod tests {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    /// Stores an empty workflow and returns its id.
+    pub(crate) async fn create_empty(pool: &SqlitePool, name: &str) -> Uuid {
+        let wf = row(name, WorkflowStatus::Inactive, &[], None);
+        WorkflowRepo::new(pool.clone()).create(&wf).await.unwrap();
+        wf.id
+    }
+
+    #[tokio::test]
+    async fn input_types_must_be_global_or_own() {
+        use caviar_protocol::types::CustomTypeInput;
+        let pool = connect_in_memory().await.unwrap();
+        let repo = WorkflowRepo::new(pool.clone());
+        let types = crate::custom_types::CustomTypeRepo::new(pool.clone());
+        let mut a = row("a", WorkflowStatus::Inactive, &[], None);
+        repo.create_checked(&a).await.unwrap();
+        let local = CustomTypeInput {
+            name: "Local".into(),
+            workflow_id: Some(a.id),
+            ..Default::default()
+        };
+        let local = types.create(Uuid::now_v7(), &local, a.created_at).await;
+        a.input_type_id = Some(local.unwrap().id);
+        repo.update_checked(&a).await.unwrap();
+
+        let mut b = row("b", WorkflowStatus::Inactive, &[], None);
+        repo.create_checked(&b).await.unwrap();
+        b.input_type_id = a.input_type_id;
+        assert!(matches!(
+            repo.update_checked(&b).await,
+            Err(WorkflowWriteError::InputTypeWrongWorkflow(name)) if name == "Local"
+        ));
+        let mut c = row("c", WorkflowStatus::Inactive, &[], None);
+        c.input_type_id = a.input_type_id;
+        assert!(matches!(
+            repo.create_checked(&c).await,
+            Err(WorkflowWriteError::InputTypeWrongWorkflow(_))
+        ));
     }
 
     #[tokio::test]

@@ -70,6 +70,7 @@ fn summary(record: &WorkflowRecord) -> WorkflowSummaryDto {
         cron: record.cron.clone(),
         subscribed_events: record.subscribed_events.clone(),
         input_type_id: record.input_type_id,
+        input_type_name: None,
         folder_id: record.folder_id,
         node_count: record.definition.nodes.len() as u32,
         created_at: record.created_at,
@@ -119,6 +120,7 @@ fn map_workflow_write_err(err: WorkflowWriteError) -> ApiError {
         WorkflowWriteError::NotFound => ApiError::not_found("Workflow not found"),
         WorkflowWriteError::UnknownInputType(_)
         | WorkflowWriteError::InputTypeNotStruct(_)
+        | WorkflowWriteError::InputTypeWrongWorkflow(_)
         | WorkflowWriteError::UnknownFolder(_) => {
             ApiError::unprocessable("invalid_input", err.to_string())
         }
