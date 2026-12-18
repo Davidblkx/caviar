@@ -52,5 +52,5 @@ Useful when you want the Jobs & History page to display a concise result instead
 ## Tips
 
 - You do **not** have to place an `end` node at the end of every branch—any unconnected branch automatically completes the job. Use `end` when you want to shape the final output or emit completion events.
-- Event names in `events` must use the `custom.*` prefix (reserved prefixes `system.*`, `finance.*`, and `packages.*` are rejected).
+- Event names in `events` must use the `custom.*` prefix (reserved prefixes `system.*`, `finance.*`, `packages.*`, and `tickets.*` are rejected).
 - In **Debug** runs, `end` pauses instead of archiving so you can inspect its output and any suppressed events.

@@ -42,6 +42,7 @@ use crate::node::{
     NodeField, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH, RetryPolicy,
 };
 use crate::packages::PackageService;
+use crate::tickets::TicketService;
 use crate::workflow::{
     SWITCH_DEFAULT_BRANCH, WorkflowDefinition, WorkflowNode, WorkflowRecord, parse_cron,
     switch_case_expression, validate_workflow,
@@ -207,6 +208,12 @@ impl Engine {
                 dispatcher.clone(),
                 deps.sse.clone(),
             )),
+            tickets: Arc::new(TicketService::new(
+                deps.db.clone(),
+                deps.config.clone(),
+                dispatcher.clone(),
+                deps.sse.clone(),
+            )),
             types: Arc::new(CustomTypeService::new(deps.db.clone(), deps.sse.clone())),
         });
         Self {
@@ -224,7 +231,7 @@ impl Engine {
         }
     }
 
-    /// Finance and package services, shared with the API.
+    /// Domain services, shared with the API.
     pub fn domain(&self) -> &Arc<DomainServices> {
         &self.domain
     }

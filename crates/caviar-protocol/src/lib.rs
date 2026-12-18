@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod packages;
 pub mod proton;
 pub mod sse;
+pub mod tickets;
 pub mod types;
 pub mod workflows;
 

@@ -14,6 +14,7 @@ pub mod packages_api;
 pub mod proton_api;
 pub mod run_export;
 pub mod sse_api;
+pub mod tickets_api;
 pub mod types_api;
 pub mod uploads;
 pub mod workflows_api;
@@ -35,6 +36,7 @@ use caviar_core::finance::FinanceService;
 use caviar_core::node::{NodeRegistry, NodeServices};
 use caviar_core::packages::PackageService;
 use caviar_core::sse::SseHub;
+use caviar_core::tickets::TicketService;
 use caviar_core::workspace::WorkspaceManager;
 use caviar_protocol::HealthResponse;
 use caviar_storage::SqlitePool;
@@ -67,6 +69,7 @@ pub struct AppState {
     pub engine: Arc<Engine>,
     pub finance: Arc<FinanceService>,
     pub packages: Arc<PackageService>,
+    pub tickets: Arc<TicketService>,
     pub types: Arc<CustomTypeService>,
     /// Cancelled when the server starts shutting down, so long-lived responses (SSE) end
     /// and graceful shutdown is not held open by connected dashboards.
@@ -102,10 +105,12 @@ impl AppState {
         }));
         let finance = engine.domain().finance.clone();
         let packages = engine.domain().packages.clone();
+        let tickets = engine.domain().tickets.clone();
         let types = engine.domain().types.clone();
         Ok(Self {
             finance,
             packages,
+            tickets,
             types,
             config,
             auth: Arc::new(AuthState {

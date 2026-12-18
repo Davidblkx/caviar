@@ -16,6 +16,7 @@ pub mod interpolate;
 pub mod node;
 pub mod packages;
 pub mod sse;
+pub mod tickets;
 pub mod workflow;
 pub mod workspace;
 

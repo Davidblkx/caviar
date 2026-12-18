@@ -1060,6 +1060,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tickets/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_ticket_events"];
+        put?: never;
+        post: operations["create_ticket_event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tickets/events/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_ticket_event"];
+        /** Replaces every field and the ticket list. */
+        put: operations["update_ticket_event"];
+        post?: never;
+        /** Deletes an event with its tickets; their stored files are kept. */
+        delete: operations["delete_ticket_event"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tickets/events/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["update_ticket_event_status"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tickets/events/{id}/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["add_event_ticket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tickets/events/{id}/tickets/{ticket_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_event_ticket"];
+        post?: never;
+        delete: operations["delete_event_ticket"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tokens": {
         parameters: {
             query?: never;
@@ -1760,6 +1842,30 @@ export interface components {
             /** Format: uuid */
             user_id?: string | null;
         };
+        /** @description Body of `POST /tickets/events`. */
+        CreateTicketEventRequest: {
+            category?: components["schemas"]["EventCategory"];
+            /**
+             * Format: date
+             * @description Last day of an event spanning several days.
+             */
+            end_date?: string | null;
+            end_time?: string | null;
+            /** Format: date */
+            event_date: string;
+            /** Format: uuid */
+            invoice_id?: string | null;
+            location?: string | null;
+            notes?: string | null;
+            start_time?: string | null;
+            status?: components["schemas"]["TicketEventStatus"];
+            /** @description On `PUT`, replaces the event's ticket list. */
+            tickets?: components["schemas"]["EventTicketInput"][];
+            title: string;
+            url?: string | null;
+            /** Format: uuid */
+            user_id?: string | null;
+        };
         /** @description `POST /api/v1/tokens` response: metadata plus the secret, shown exactly once. */
         CreatedApiTokenResponse: components["schemas"]["ApiTokenDto"] & {
             token: string;
@@ -1958,6 +2064,50 @@ export interface components {
             description: string;
             name: string;
             payload_fields: components["schemas"]["NodeFieldDto"][];
+        };
+        /**
+         * @description What kind of event it is.
+         * @enum {string}
+         */
+        EventCategory: "concert" | "festival" | "cinema" | "theater" | "sports" | "travel" | "conference" | "other";
+        EventTicketDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            event_id: string;
+            /**
+             * Format: uuid
+             * @description The stored file of a `file` ticket (null once that file was deleted).
+             */
+            file_id?: string | null;
+            file_mime_type?: string | null;
+            file_name?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["TicketKind"];
+            label: string;
+            /** Format: int64 */
+            position: number;
+            /** @description Text encoded in the QR code of a `qr` ticket. */
+            qr_content?: string | null;
+            seat?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description Address of a `link` ticket. */
+            url?: string | null;
+        };
+        /**
+         * @description A ticket to attach. `file` needs `file_id`, `qr` needs `qr_content` and `link` needs
+         *     `url`; the fields of the other kinds are ignored.
+         */
+        EventTicketInput: {
+            /** Format: uuid */
+            file_id?: string | null;
+            kind: components["schemas"]["TicketKind"];
+            label?: string;
+            qr_content?: string | null;
+            seat?: string | null;
+            url?: string | null;
         };
         /**
          * @description Root shape a JSON source must have.
@@ -2646,6 +2796,43 @@ export interface components {
             name: string;
             node_id: string;
         };
+        TicketEventDto: {
+            category: components["schemas"]["EventCategory"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date */
+            end_date?: string | null;
+            /** @description Local time, `HH:MM` (24 h). */
+            end_time?: string | null;
+            /** Format: date */
+            event_date: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            invoice_id?: string | null;
+            location?: string | null;
+            notes?: string | null;
+            /** @description Local time, `HH:MM` (24 h). */
+            start_time?: string | null;
+            status: components["schemas"]["TicketEventStatus"];
+            tickets: components["schemas"]["EventTicketDto"][];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            url?: string | null;
+            /** Format: uuid */
+            user_id?: string | null;
+        };
+        /**
+         * @description Where an event stands. Past events stay `upcoming` until marked otherwise.
+         * @enum {string}
+         */
+        TicketEventStatus: "upcoming" | "attended" | "cancelled";
+        /**
+         * @description How a ticket is stored.
+         * @enum {string}
+         */
+        TicketKind: "file" | "qr" | "link";
         /**
          * @description Permission level of a Bearer API token. Scopes are cumulative:
          *     `full` ⊃ `trigger` ⊃ `read_only`.
@@ -2737,6 +2924,10 @@ export interface components {
              */
             delivered_at?: string | null;
             status: components["schemas"]["PackageStatus"];
+        };
+        /** @description Body of `POST /tickets/events/{id}/status`. */
+        UpdateTicketEventStatusRequest: {
+            status: components["schemas"]["TicketEventStatus"];
         };
         /** @description `POST /files` form: any number of file parts. */
         UploadFilesForm: {
@@ -5636,6 +5827,317 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["SseEvent"];
+                };
+            };
+        };
+    };
+    list_ticket_events: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["TicketEventStatus"];
+                category?: components["schemas"]["EventCategory"];
+                /**
+                 * @description Only `upcoming` events that are not over yet, soonest first (otherwise the latest
+                 *     date comes first).
+                 */
+                upcoming_only?: boolean;
+                /** @description Events still running on or after this date. */
+                from_date?: string;
+                /** @description Events starting on or before this date. */
+                to_date?: string;
+                user_id?: string;
+                /** @description Only events not assigned to a user. */
+                shared_only?: boolean;
+                invoice_id?: string;
+                /** @description Case-insensitive substring of the title, location or notes. */
+                search?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketEventDto"][];
+                };
+            };
+        };
+    };
+    create_ticket_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTicketEventRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketEventDto"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_ticket_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketEventDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_ticket_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTicketEventRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketEventDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_ticket_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_ticket_event_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTicketEventStatusRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketEventDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    add_event_ticket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventTicketInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventTicketDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_event_ticket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                ticket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventTicketInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventTicketDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_event_ticket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                ticket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };

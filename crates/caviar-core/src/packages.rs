@@ -16,7 +16,7 @@ pub const DOMAIN: &str = "packages";
 
 type Res<T> = Result<T, DomainError>;
 
-fn blank_to_none(value: Option<String>) -> Option<String> {
+pub(crate) fn blank_to_none(value: Option<String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
@@ -180,9 +180,9 @@ impl PackageService {
     }
 }
 
-/// Tracking links are rendered as links, so only plain web addresses are accepted
+/// User-supplied addresses are rendered as links, so only plain web addresses are accepted
 /// (never `javascript:`, `data:` and the like).
-fn is_web_url(url: &str) -> bool {
+pub(crate) fn is_web_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = lower
         .strip_prefix("https://")

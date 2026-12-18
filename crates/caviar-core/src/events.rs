@@ -10,7 +10,7 @@ use crate::node::{NodeField, NodeFieldType};
 use crate::workflow::WorkflowDefinition;
 
 /// Prefixes reserved for built-in events; custom events may not use them.
-pub const RESERVED_PREFIXES: [&str; 3] = ["system.", "finance.", "packages."];
+pub const RESERVED_PREFIXES: [&str; 4] = ["system.", "finance.", "packages.", "tickets."];
 
 pub const EVENT_JOB_WAITING_USER: &str = "system.job.waiting_user";
 pub const EVENT_JOB_FAILED: &str = "system.job.failed";
@@ -22,7 +22,7 @@ pub const EMIT_EVENT_NODE: &str = "emit_event";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventCatalogEntry {
     pub name: String,
-    /// `system`, `finance`, `packages` or `custom`.
+    /// `system`, `finance`, `packages`, `tickets` or `custom`.
     pub category: String,
     pub description: String,
     pub payload_fields: Vec<NodeField>,
@@ -118,6 +118,44 @@ fn package_fields() -> Vec<NodeField> {
             "Expected delivery date (YYYY-MM-DD)",
         ),
         opt("delivered_at", String, "Delivery time (RFC 3339)"),
+    ]
+}
+
+fn ticket_event_fields() -> Vec<NodeField> {
+    use NodeFieldType::*;
+    vec![
+        f("id", String, "Event id"),
+        f("title", String, "Event title"),
+        f(
+            "category",
+            String,
+            "concert, festival, cinema, theater, sports, travel, conference or other",
+        ),
+        f("status", String, "upcoming, attended or cancelled"),
+        f("event_date", String, "Date, or first day (YYYY-MM-DD)"),
+        opt("start_time", String, "Local start time (HH:MM)"),
+        opt("end_date", String, "Last day (YYYY-MM-DD)"),
+        opt("end_time", String, "Local end time (HH:MM)"),
+        opt("location", String, "Venue or place"),
+        opt("url", String, "Event page"),
+        opt("notes", String, "Notes"),
+        opt("user_id", String, "Household member id (null = shared)"),
+        opt("invoice_id", String, "Linked invoice id"),
+        f("tickets", Array, "Attached tickets"),
+    ]
+}
+
+fn ticket_added_fields() -> Vec<NodeField> {
+    use NodeFieldType::*;
+    vec![
+        f("event_id", String, "Event id"),
+        f("event_title", String, "Event title"),
+        f(
+            "ticket",
+            Map,
+            "The ticket: id, kind (file, qr or link), label, seat, file_id, file_name, \
+             qr_content and url",
+        ),
     ]
 }
 
@@ -228,6 +266,26 @@ pub fn builtin_events() -> Vec<EventCatalogEntry> {
             "A package was deleted",
             package_fields(),
         ),
+        entry(
+            "tickets.event.created",
+            "An event (concert, trip, …) was added",
+            ticket_event_fields(),
+        ),
+        entry(
+            "tickets.event.updated",
+            "An event changed",
+            ticket_event_fields(),
+        ),
+        entry(
+            "tickets.event.cancelled",
+            "An event was cancelled",
+            ticket_event_fields(),
+        ),
+        entry(
+            "tickets.ticket.added",
+            "A ticket was attached to an existing event",
+            ticket_added_fields(),
+        ),
     ]
 }
 
@@ -334,7 +392,7 @@ mod tests {
     #[test]
     fn builtin_catalog_is_complete() {
         let catalog = EventCatalog::new();
-        assert_eq!(catalog.builtin().len(), 16);
+        assert_eq!(catalog.builtin().len(), 20);
         let failed = catalog.get_builtin(EVENT_JOB_FAILED).unwrap();
         assert_eq!(failed.category, "system");
         assert!(failed.payload_fields.iter().any(|f| f.name == "error"));

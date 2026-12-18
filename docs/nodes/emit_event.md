@@ -91,5 +91,5 @@ After `csv_reader`:
 ## Tips & Gotchas
 
 - **Loop protection**: Caviar tracks the event chain lineage and `engine.max_event_depth` (default `5`). A workflow can never trigger itself directly or in a cycle (`A → B → A`), while sibling fan-out (`1 → 50` items) works freely.
-- **Event names**: Only `custom.*` names are allowed. `system.*`, `finance.*`, and `packages.*` are reserved for Caviar itself.
+- **Event names**: Only `custom.*` names are allowed. `system.*`, `finance.*`, `packages.*`, and `tickets.*` are reserved for Caviar itself.
 - **Debug runs**: When **Suppress emitted events** is checked (default), `emit_event` does **not** spawn downstream workflows; instead, every payload it would have emitted appears in the **Suppressed Events** tab of the Studio Debug panel.

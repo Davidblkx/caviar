@@ -100,6 +100,7 @@ async fn all_tables_exist() {
         "credit_cards",
         "custom_types",
         "dedup_keys",
+        "event_tickets",
         "invoice_files",
         "invoice_ledger_links",
         "invoices",
@@ -110,6 +111,7 @@ async fn all_tables_exist() {
         "provider_category_mappings",
         "sessions",
         "stored_files",
+        "ticket_events",
         "type_folders",
         "users",
         "workflow_folders",
@@ -122,6 +124,23 @@ async fn all_tables_exist() {
 async fn check_constraints_reject_invalid_values() {
     let pool = connect_in_memory().await.unwrap();
     seed_account(&pool, "acc").await;
+
+    let event = |id: &str, category: &str, status: &str| {
+        format!(
+            "INSERT INTO ticket_events (id, title, category, status, event_date, created_at, updated_at)
+             VALUES ('{id}', 'Gig', '{category}', '{status}', '2099-01-01', '{TS}', '{TS}')"
+        )
+    };
+    expect_check_violation(&pool, &event("e", "picnic", "upcoming")).await;
+    expect_check_violation(&pool, &event("e", "concert", "maybe")).await;
+    exec(&pool, &event("e", "concert", "upcoming"))
+        .await
+        .unwrap();
+    expect_check_violation(
+        &pool,
+        &format!("INSERT INTO event_tickets (id, event_id, kind, created_at, updated_at) VALUES ('t', 'e', 'paper', '{TS}', '{TS}')"),
+    )
+    .await;
 
     expect_check_violation(
         &pool,

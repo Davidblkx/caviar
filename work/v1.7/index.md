@@ -57,7 +57,7 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
 | 02 | [02-workflow-types-api-and-duplicate.md](./02-workflow-types-api-and-duplicate.md) | 01 | `GET /types?workflow_id=`, `POST /types/{id}/promote`, atomic `POST /workflows/{id}/duplicate`, cascade SSE, OpenAPI & tests (#15) | ☑ |
 | 03 | [03-workflow-types-studio-drawer-and-forms.md](./03-workflow-types-studio-drawer-and-forms.md) | 02 | Scoped `typesApi`, `WorkflowList` duplicate API, `StudioTypesDrawer` local+global+promote/delete, `TypeFormDrawer` & `JsonImportDrawer` scope (#15) | ☑ |
 | 04 | [04-workflow-types-pickers-and-studio-wiring.md](./04-workflow-types-pickers-and-studio-wiring.md) | 03 | Grouped `TypePicker` & `AwaitInputFieldsEditor`, thread `workflowId` across Studio, `DecisionQuestionsEditor`, `SubWorkflowPicker`, `RunInputEditor` (#15) | ☑ |
-| 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☐ |
+| 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☑ |
 | 06 | [06-tickets-events-workflow-nodes.md](./06-tickets-events-workflow-nodes.md) | 05 | `NodeCategory::Tickets`, `tickets_create_event`/`update_event`/`add_ticket`/`find_events` nodes, Studio category meta, docs & tests (#16) | ☐ |
 | 07 | [07-tickets-events-ui-and-qr-viewer.md](./07-tickets-events-ui-and-qr-viewer.md) | 05 | `qrcode` SVG renderer, `TicketViewerModal`, `EventFormDrawer` (file/QR/link tickets), `/events` page & sidebar nav (#16) | ☐ |
 | 08 | [08-tickets-events-dashboard.md](./08-tickets-events-dashboard.md) | 07 | Dashboard `/` 30-day Upcoming Events KPI card + Upcoming Events widget with 1-click `TicketViewerModal` (#16) | ☐ |
@@ -82,6 +82,12 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
   - The `This workflow` / `Global` groups live in one `TypeOptions` component used by `TypePicker`, `AwaitInputFieldsEditor` and the type form.
   - `SubWorkflowPicker` prefers the live type label and falls back to `input_type_name`, so a rename shows up at once.
   - Tasks 03 and 04 were exercised in headless Firefox: drawer, scope toggle, JSON import, promote, delete, duplicate, all pickers, variable picker, run and debug forms, job detail.
+- **Task 05**:
+  - `today` for `upcoming_only` is the date in the configured timezone (`ConfigStore::today`), not UTC, since event dates are local dates.
+  - `patch` never rewrites ticket rows. Deleting a stored file leaves its `file` ticket with `file_id = null`; such an event can still be patched, while a `PUT` listing that ticket is rejected until it is fixed or removed.
+  - The batch ticket loader binds one JSON array (`json_each`) instead of building an `IN (?, ?, …)` list.
+  - `tickets.ticket.added` carries `{ event_id, event_title, ticket }` and is only emitted by the add-ticket endpoint and node, not for tickets sent inline with an event.
+  - Deleting an event emits no workflow event (the plan lists four), only the SSE change; stored files are kept.
 
 ## Standard Verification Checklist (Every Task)
 

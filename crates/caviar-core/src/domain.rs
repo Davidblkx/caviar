@@ -1,4 +1,4 @@
-//! Shared plumbing for domain services (finance, packages): error type, mutation context,
+//! Shared plumbing for domain services (finance, packages, tickets): error type, mutation context,
 //! and committing a change together with the events it emits.
 
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use crate::finance::FinanceService;
 use crate::node::EmittedEvent;
 use crate::packages::PackageService;
 use crate::sse::SseHub;
+use crate::tickets::TicketService;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DomainError {
@@ -121,6 +122,7 @@ pub async fn commit_with_events(
 pub struct DomainServices {
     pub finance: Arc<FinanceService>,
     pub packages: Arc<PackageService>,
+    pub tickets: Arc<TicketService>,
     pub types: Arc<CustomTypeService>,
 }
 

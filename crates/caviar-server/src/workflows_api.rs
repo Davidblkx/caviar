@@ -634,7 +634,7 @@ async fn emit_event(
     if name.is_empty() || is_reserved(name) {
         return Err(ApiError::unprocessable(
             "invalid_event",
-            "Only custom event names (not system.*, finance.* or packages.*) may be emitted",
+            "Only custom event names (not system.*, finance.*, packages.* or tickets.*) may be emitted",
         ));
     }
     let data: RRValue = serde_json::from_value(req.data.unwrap_or_else(|| serde_json::json!({})))
