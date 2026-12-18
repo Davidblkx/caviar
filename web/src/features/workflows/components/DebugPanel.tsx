@@ -428,6 +428,7 @@ export default function DebugPanel({
                           <CreateTypeFromJsonButton
                             value={results[activeInspectId].value}
                             suggestedName={activeInspectId}
+                            workflowId={debugJob.workflow_id}
                             preferParsed
                           />
                           <span>Click any field to copy template:</span>
@@ -459,6 +460,7 @@ export default function DebugPanel({
                           <CreateTypeFromJsonButton
                             value={failedOutputs[activeInspectId].output}
                             suggestedName={activeInspectId}
+                            workflowId={debugJob.workflow_id}
                             preferParsed
                           />
                         </div>

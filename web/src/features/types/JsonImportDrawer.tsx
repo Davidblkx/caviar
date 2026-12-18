@@ -13,13 +13,16 @@ import {
   newClientId,
   suggestRootName,
   takenTypeNames,
+  targetLabel,
   typeNameKey,
   validateDrafts,
   type DraftField,
   type InferredTypeDraft,
+  type TypeTarget,
 } from "./jsonInfer.ts";
 import type { FolderMap } from "../../lib/folderUtils.ts";
 import { EnumValuesInput } from "./TypeFormDrawer.tsx";
+import { ScopeToggle, type TypeScope } from "./TypeScope.tsx";
 import { KINDS, TYPE_NAME_RE, blankKind, sortTypesByPath, typeQualifiedName, type Kind, type TypesById } from "./typeModel.ts";
 import { useBatchCreateCustomTypes, useCustomTypes, useTypeFolders, useTypeFoldersById, useTypesById } from "./typesApi.ts";
 
@@ -30,6 +33,8 @@ export interface JsonImportDrawerProps {
   initialRootName?: string;
   /** Folder the types are created in unless another is chosen. */
   defaultFolderId?: string | null;
+  /** Create the types local to this workflow unless switched to global. */
+  workflowId?: string;
   /** Called after the batch is created; `created[0]` is always the root type. */
   onCreated?: (created: CustomType[]) => void;
   onClose: () => void;
@@ -46,8 +51,8 @@ const PLACEHOLDER = `{
  * Opens straight on the review step when `initialJson` infers cleanly.
  */
 export default function JsonImportDrawer(props: JsonImportDrawerProps) {
-  const types = useCustomTypes();
-  const typesById = useTypesById();
+  const types = useCustomTypes(props.workflowId);
+  const typesById = useTypesById(props.workflowId);
   // Wait for the existing types so suggested names avoid them from the start.
   if (!types.data && !types.error) {
     return (
@@ -61,10 +66,15 @@ export default function JsonImportDrawer(props: JsonImportDrawerProps) {
 
 type Step = "input" | "review";
 
+/** What drafts are inferred from: while it stays the same, edits to them are kept. */
+const inputKey = (target: TypeTarget, rootName: string, rawJson: string) =>
+  [target.workflowId ?? "", target.folderId ?? "", rootName, rawJson].join("\n");
+
 function ImportForm({
   initialJson,
   initialRootName,
   defaultFolderId = null,
+  workflowId,
   onCreated,
   onClose,
   typesById,
@@ -73,37 +83,40 @@ function ImportForm({
   const batch = useBatchCreateCustomTypes();
   const folders = useTypeFolders();
   const foldersById = useTypeFoldersById();
-  const [targetFolderId, setTargetFolderId] = useState<string | null>(defaultFolderId);
+  const [scope, setScope] = useState<TypeScope>(workflowId ? "local" : "global");
+  const [folderId, setFolderId] = useState<string | null>(defaultFolderId);
+  const target = useMemo(
+    (): TypeTarget => (scope === "local" && workflowId ? { workflowId, folderId: null } : { workflowId: null, folderId }),
+    [scope, workflowId, folderId],
+  );
   const [rawJson, setRawJson] = useState(initialJson ?? "");
   const [rootName, setRootName] = useState(initialRootName ?? "");
   // Inference runs once on open for pre-filled JSON, then on "Analyze".
   const [initial] = useState(() =>
-    initialJson ? inferTypesFromJson(initialJson, initialRootName ?? "ImportedType", typesById, defaultFolderId) : null,
+    initialJson ? inferTypesFromJson(initialJson, initialRootName ?? "ImportedType", typesById, target) : null,
   );
   const [step, setStep] = useState<Step>(initial?.ok ? "review" : "input");
   const [inputError, setInputError] = useState<string | null>(initial && !initial.ok ? initial.error : null);
   const [drafts, setDrafts] = useState<InferredTypeDraft[]>(initial?.ok ? initial.drafts : []);
-  // What the current drafts were inferred from: re-analyzing unchanged input keeps edits.
-  const [analyzed, setAnalyzed] = useState(
-    initial?.ok ? `${defaultFolderId ?? ""}\n${initialRootName ?? ""}\n${initialJson}` : null,
-  );
+  const [analyzed, setAnalyzed] = useState(initial?.ok ? inputKey(target, initialRootName ?? "", initialJson ?? "") : null);
   const [touched, setTouched] = useState(false);
 
   const active = useMemo(() => activeDraftIds(drafts), [drafts]);
-  const errors = useMemo(() => validateDrafts(drafts, typesById, targetFolderId), [drafts, typesById, targetFolderId]);
-  const existing = useMemo(
-    () => sortTypesByPath(typesById.values(), foldersById).filter((t) => t.kind === "struct"),
-    [typesById, foldersById],
+  const errors = useMemo(() => validateDrafts(drafts, typesById, target), [drafts, typesById, target]);
+  // A global type only refers to global ones.
+  const usable = useMemo(
+    () => sortTypesByPath(typesById.values(), foldersById).filter((t) => !t.workflow_id || t.workflow_id === target.workflowId),
+    [typesById, foldersById, target],
   );
   const toCreate = drafts.filter((d) => active.has(d.clientId));
 
   const analyze = () => {
-    const key = `${targetFolderId ?? ""}\n${rootName}\n${rawJson}`;
+    const key = inputKey(target, rootName, rawJson);
     if (key === analyzed && drafts.length > 0) {
       setStep("review");
       return;
     }
-    const result = inferTypesFromJson(rawJson, rootName || "ImportedType", typesById, targetFolderId);
+    const result = inferTypesFromJson(rawJson, rootName || "ImportedType", typesById, target);
     if (!result.ok) {
       setInputError(result.error);
       return;
@@ -118,7 +131,7 @@ function ImportForm({
   const create = () => {
     setTouched(true);
     if (Object.keys(errors).length > 0 || toCreate.length === 0) return;
-    batch.mutate(buildBatchPayload(drafts, targetFolderId), {
+    batch.mutate(buildBatchPayload(drafts, target), {
       onSuccess: (created) => {
         const [root] = created;
         if (root) {
@@ -135,10 +148,22 @@ function ImportForm({
     setDrafts((all) => all.map((d) => (d.clientId === clientId ? { ...d, ...patch } : d)));
 
   const innerCount = toCreate.filter((d) => !d.isRoot).length;
-  const folderField = (
-    <Field label="Folder">
-      <FolderSelect folders={folders.data ?? []} value={targetFolderId} onChange={setTargetFolderId} />
-    </Field>
+  const changeScope = (next: TypeScope) => {
+    setScope(next);
+    // Local types are not offered to global ones: create those inner types instead.
+    if (next === "global") {
+      setDrafts((all) => all.map((d) => (typesById.get(d.reuseTypeId ?? "")?.workflow_id ? { ...d, reuseTypeId: null } : d)));
+    }
+  };
+  const targetFields = (
+    <>
+      {workflowId && <ScopeToggle value={scope} onChange={changeScope} />}
+      {!target.workflowId && (
+        <Field label="Folder">
+          <FolderSelect folders={folders.data ?? []} value={folderId} onChange={setFolderId} />
+        </Field>
+      )}
+    </>
   );
   const reusedCount = drafts.filter((d) => d.reuseTypeId !== null).length;
 
@@ -179,7 +204,7 @@ function ImportForm({
               placeholder="InvoiceExtract"
             />
           </Field>
-          {folderField}
+          {targetFields}
           <Field
             label="JSON sample"
             required
@@ -203,15 +228,15 @@ function ImportForm({
             {toCreate.length} type{toCreate.length === 1 ? "" : "s"} to create (1 root, {innerCount} inner)
             {reusedCount > 0 && `, reusing ${reusedCount} existing`}. Review names and fields before creating.
           </p>
-          {folderField}
+          {targetFields}
           {drafts.map((d) => (
             <DraftCard
               key={d.clientId}
               draft={d}
               drafts={drafts}
               active={active}
-              existing={existing}
-              targetFolderId={targetFolderId}
+              usable={usable}
+              target={target}
               typesById={typesById}
               foldersById={foldersById}
               errors={touched ? (errors[d.clientId] ?? []) : []}
@@ -236,8 +261,8 @@ function DraftCard({
   draft,
   drafts,
   active,
-  existing,
-  targetFolderId,
+  usable,
+  target,
   typesById,
   foldersById,
   errors,
@@ -247,9 +272,9 @@ function DraftCard({
   drafts: InferredTypeDraft[];
   /** Client ids of the drafts that will be created. */
   active: Set<string>;
-  /** Stored struct types. */
-  existing: CustomType[];
-  targetFolderId: string | null;
+  /** Stored types the new ones may refer to. */
+  usable: CustomType[];
+  target: TypeTarget;
   typesById: TypesById;
   foldersById: FolderMap;
   errors: string[];
@@ -257,11 +282,12 @@ function DraftCard({
 }) {
   const skipped = !active.has(draft.clientId) && draft.reuseTypeId === null;
   const name = draft.name.trim();
-  const nameExists = takenTypeNames(typesById, targetFolderId).has(typeNameKey(name));
+  const nameExists = takenTypeNames(typesById, target).has(typeNameKey(name));
   const nameDuplicated = drafts.some((o) => o.clientId !== draft.clientId && active.has(o.clientId) && typeNameKey(o.name) === typeNameKey(name));
   const nameTaken = nameExists || nameDuplicated;
   const nameInvalid = !TYPE_NAME_RE.test(name);
 
+  const structs = useMemo(() => usable.filter((t) => t.kind === "struct"), [usable]);
   // Struct targets: other drafts of this import, then existing types.
   const choices: RefChoices = useMemo(() => {
     const refName = (t: CustomType | undefined) => (t ? typeQualifiedName(t, foldersById) : "?");
@@ -273,13 +299,11 @@ function DraftCard({
             id: o.clientId,
             label: o.reuseTypeId !== null ? `${refName(typesById.get(o.reuseTypeId))} (existing)` : `${o.name} (new)`,
           })),
-        ...existing.map((t) => ({ id: t.id, label: refName(t) })),
+        ...structs.map((t) => ({ id: t.id, label: refName(t) })),
       ],
-      enum_ref: sortTypesByPath(typesById.values(), foldersById)
-        .filter((t) => t.kind === "enum")
-        .map((t) => ({ id: t.id, label: refName(t) })),
+      enum_ref: usable.filter((t) => t.kind === "enum").map((t) => ({ id: t.id, label: refName(t) })),
     };
-  }, [drafts, draft.clientId, existing, typesById, foldersById]);
+  }, [drafts, draft.clientId, structs, usable, typesById, foldersById]);
 
   const updateField = (key: string, patch: Partial<DraftField>) =>
     onChange({ fields: draft.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)) });
@@ -320,7 +344,7 @@ function DraftCard({
             disabled={skipped}
           >
             <option value="">Create new</option>
-            {existing.map((t) => (
+            {structs.map((t) => (
               <option key={t.id} value={t.id}>
                 Reuse existing: {typeQualifiedName(t, foldersById)}
               </option>
@@ -331,7 +355,7 @@ function DraftCard({
       {nameTaken && !reusing && !skipped && (
         <p className="text-[11px] text-accent-red">
           {nameExists
-            ? `A type named "${name}" already exists in this folder: rename it or reuse that type.`
+            ? `A type named "${name}" already exists in ${targetLabel(target)}: rename it or reuse that type.`
             : `"${name}" is used by another type in this import: pick a distinct name.`}
         </p>
       )}
@@ -527,12 +551,15 @@ export function typeSourceOf(value: unknown): { value: unknown; parsed: boolean 
 export function CreateTypeFromJsonButton({
   value,
   suggestedName,
+  workflowId,
   onCreated,
   preferParsed = false,
   size = "sm",
 }: {
   value: unknown;
   suggestedName?: string;
+  /** Create it local to this workflow unless switched to global. */
+  workflowId?: string;
   onCreated?: (created: CustomType[]) => void;
   preferParsed?: boolean;
   size?: "sm" | "md";
@@ -555,6 +582,7 @@ export function CreateTypeFromJsonButton({
         <JsonImportDrawer
           initialJson={JSON.stringify(source.value, null, 2)}
           initialRootName={suggestRootName(suggestedName)}
+          workflowId={workflowId}
           onCreated={onCreated}
           onClose={() => setOpen(false)}
         />

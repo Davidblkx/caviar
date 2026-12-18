@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { Archive, ArrowLeft, Ban, Bell, Download, RefreshCw, RotateCcw } from "lucide-react";
 import { ApiError } from "../../api/client.ts";
-import { useHistoryEntry, useJob, useJobChildren, useNodeCatalog } from "../../api/queries.ts";
+import { useHistoryEntry, useJob, useJobChildren, useNodeCatalog, useWorkflows } from "../../api/queries.ts";
 import { asResults, asTrace, type NodeResults, type TraceEntry, type WorkflowDefinition } from "../../api/types.ts";
 import { FailedOutputText } from "../../components/FailedOutput.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
@@ -111,11 +111,18 @@ export default function JobDetailPage({ source }: { source: "job" | "history" })
   return <JobDetail key={view.id} view={view} />;
 }
 
+/** The run's workflow, unless it was deleted: types created from its data belong to it. */
+function useOwnerId(view: JobView): string | undefined {
+  const workflows = useWorkflows();
+  return workflows.data?.find((w) => w.id === view.workflowId)?.id;
+}
+
 type Tab = "step" | "io" | "files" | "children";
 
 function JobDetail({ view }: { view: JobView }) {
   const navigate = useNavigate();
   const catalog = useNodeCatalog();
+  const ownerId = useOwnerId(view);
   const now = useNow(5_000);
   const { busy, retry, cancel, dismiss } = useJobActions();
   const { exporting, exportRun } = useRunExport();
@@ -230,14 +237,14 @@ function JobDetail({ view }: { view: JobView }) {
                 <section>
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Input ($input)</h3>
-                    <CreateTypeFromJsonButton value={view.input} suggestedName={`${view.workflowName}_input`} />
+                    <CreateTypeFromJsonButton workflowId={ownerId} value={view.input} suggestedName={`${view.workflowName}_input`} />
                   </div>
                   <JsonView value={view.input} className="max-h-80" />
                 </section>
                 <section>
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Output</h3>
-                    {!view.live && <CreateTypeFromJsonButton value={view.output} suggestedName={`${view.workflowName}_output`} />}
+                    {!view.live && <CreateTypeFromJsonButton workflowId={ownerId} value={view.output} suggestedName={`${view.workflowName}_output`} />}
                   </div>
                   {view.live ? <p className="text-xs text-muted">Available once the job completes.</p> : <JsonView value={view.output} className="max-h-80" />}
                 </section>
@@ -263,6 +270,7 @@ const OUTCOME_TONE: Record<string, string> = {
 };
 
 function StepPanel({ view, selected, onSelect }: { view: JobView; selected: string | null; onSelect: (id: string) => void }) {
+  const ownerId = useOwnerId(view);
   const node = selected ? view.snapshot?.nodes?.[selected] : undefined;
   const steps = view.trace.filter((s) => s.node_id === selected);
   const result = selected ? view.results[selected] : undefined;
@@ -319,7 +327,7 @@ function StepPanel({ view, selected, onSelect }: { view: JobView; selected: stri
                       <summary className="cursor-pointer text-[11px] text-muted select-none hover:text-bright">Failed output</summary>
                       <div className="mt-1 flex flex-col gap-1.5">
                         <div className="self-end">
-                          <CreateTypeFromJsonButton value={s.output} suggestedName={s.node_id} preferParsed />
+                          <CreateTypeFromJsonButton workflowId={ownerId} value={s.output} suggestedName={s.node_id} preferParsed />
                         </div>
                         <FailedOutputText output={s.output} />
                         <JsonView value={s.output} className="max-h-60" />
@@ -340,9 +348,9 @@ function StepPanel({ view, selected, onSelect }: { view: JobView; selected: stri
                 )}
               </h4>
               {result ? (
-                <CreateTypeFromJsonButton value={result.value} suggestedName={selected} preferParsed />
+                <CreateTypeFromJsonButton workflowId={ownerId} value={result.value} suggestedName={selected} preferParsed />
               ) : (
-                failed && <CreateTypeFromJsonButton value={failed.output} suggestedName={selected} preferParsed />
+                failed && <CreateTypeFromJsonButton workflowId={ownerId} value={failed.output} suggestedName={selected} preferParsed />
               )}
             </div>
             {result ? (

@@ -235,6 +235,36 @@ export function Tabs<T extends string>({
   );
 }
 
+/** A few mutually exclusive choices side by side. */
+export function SegmentedControl<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  /** Accessible name of the group. */
+  label: string;
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex gap-1 self-start rounded border border-subtle bg-canvas p-0.5" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`rounded px-3 py-1 text-[12px] ${value === o.value ? "bg-elevated font-medium text-bright" : "text-muted hover:text-bright"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function JsonView({ value, className = "" }: { value: unknown; className?: string }) {
   const text = value === undefined ? "—" : JSON.stringify(value, null, 2);
   return (

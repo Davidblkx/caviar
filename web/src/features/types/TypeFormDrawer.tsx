@@ -3,8 +3,9 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2 } from "luc
 import type { CustomType, CustomTypeInput, CustomTypeKind, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
 import Drawer from "../../components/Drawer.tsx";
 import { FolderSelect } from "../../components/FolderModals.tsx";
-import { Button, ErrorBanner, Field, JsonView, inputCls, inputClass } from "../../components/ui.tsx";
+import { Button, ErrorBanner, Field, JsonView, SegmentedControl, inputCls, inputClass } from "../../components/ui.tsx";
 import type { FolderMap } from "../../lib/folderUtils.ts";
+import { LocalBadge, ScopeToggle, type TypeScope } from "./TypeScope.tsx";
 import { TypeKindBadge } from "./TypeSummary.tsx";
 import {
   FIELD_NAME_RE,
@@ -47,20 +48,24 @@ function moved<T>(list: T[], index: number, by: -1 | 1): T[] {
 
 const DRAFT_ID = "__draft__";
 
-/** Problems with a field kind (enum without values, reference without a type). */
-function kindError(kind: TypeFieldKind): string | null {
+/** Problems with a field kind (enum without values, reference to a type not on offer). */
+function kindError(kind: TypeFieldKind, choices: RefChoices): string | null {
   if (kind.kind === "enum" && kind.values.length === 0) return "Add at least one value";
-  if ((kind.kind === "struct" || kind.kind === "enum_ref") && !kind.type_id) return "Choose a type";
-  if (kind.kind === "array") return kindError(kind.items);
+  if ((kind.kind === "struct" || kind.kind === "enum_ref") && !choices[kind.kind].some((t) => t.id === kind.type_id)) return "Choose a type";
+  if (kind.kind === "array") return kindError(kind.items, choices);
   return null;
 }
 
-/** Create or edit a global Complex Type: a struct (fields) or an enum (options). */
+/**
+ * Create or edit a Complex Type: a struct (fields) or an enum (options). With `workflowId`, a
+ * new type is local to that workflow unless switched to global.
+ */
 export default function TypeFormDrawer({
   type,
   defaultKind = "struct",
   lockKind = false,
   defaultFolderId = null,
+  workflowId,
   typesById,
   busy,
   error,
@@ -74,6 +79,9 @@ export default function TypeFormDrawer({
   lockKind?: boolean;
   /** Folder a new type starts in. */
   defaultFolderId?: string | null;
+  /** The workflow being edited, when opened from Studio. */
+  workflowId?: string;
+  /** Every type the new or edited one may see. */
   typesById: TypesById;
   busy: boolean;
   error: unknown;
@@ -86,6 +94,8 @@ export default function TypeFormDrawer({
   const folders = useTypeFolders();
   const foldersById = useTypeFoldersById();
   const [folderId, setFolderId] = useState<string | null>(type ? (type.folder_id ?? null) : defaultFolderId);
+  const [newScope, setNewScope] = useState<TypeScope>(workflowId ? "local" : "global");
+  const ownerId = type ? (type.workflow_id ?? null) : newScope === "local" ? (workflowId ?? null) : null;
   const [nextKey, setNextKey] = useState(() => (type?.fields.length ?? 0) + 1);
   const [rows, setRows] = useState<Row[]>(() =>
     type ? type.fields.map((spec, i) => ({ key: i, spec })) : [{ key: 0, spec: blankField() }],
@@ -96,15 +106,16 @@ export default function TypeFormDrawer({
   const [touched, setTouched] = useState(false);
   const [preview, setPreview] = useState(false);
 
-  // A struct field must not point at this type or at any type that contains it.
+  // A struct field must not point at this type or at any type that contains it, and a global
+  // type only refers to global ones.
   const choices = useMemo((): RefChoices => {
     const excluded = type ? typesContaining(type.id, typesById) : new Set<string>();
-    const all = sortTypesByPath(typesById.values(), foldersById);
+    const all = sortTypesByPath(typesById.values(), foldersById).filter((t) => !t.workflow_id || t.workflow_id === ownerId);
     return {
       struct: all.filter((t) => t.kind === "struct" && !excluded.has(t.id)),
       enum_ref: all.filter((t) => t.kind === "enum"),
     };
-  }, [type, typesById, foldersById]);
+  }, [type, typesById, foldersById, ownerId]);
 
   const update = (key: number, patch: Partial<TypeFieldSpec>) =>
     setRows((all) => all.map((r) => (r.key === key ? { ...r, spec: { ...r.spec, ...patch } } : r)));
@@ -119,7 +130,7 @@ export default function TypeFormDrawer({
     const n = names[i] ?? "";
     if (!FIELD_NAME_RE.test(n)) return "Letters, digits and _; not starting with a digit";
     if (names.indexOf(n) !== i) return "Duplicate field name";
-    return kindError(r.spec.field_type);
+    return kindError(r.spec.field_type, choices);
   });
   const nameError = TYPE_NAME_RE.test(name.trim()) ? null : "1–64 letters, digits, _ or -";
   const values = options.map((o) => o.value.trim());
@@ -134,13 +145,20 @@ export default function TypeFormDrawer({
         : [],
     enum_values: kind === "enum" ? options.map((o) => ({ value: o.value.trim(), description: o.description.trim() })) : [],
   };
-  const body: CustomTypeInput = { name: name.trim(), description: description.trim(), kind, folder_id: folderId, ...contents };
+  const body = {
+    name: name.trim(),
+    description: description.trim(),
+    kind,
+    workflow_id: ownerId,
+    folder_id: ownerId ? null : folderId,
+    ...contents,
+  } satisfies CustomTypeInput;
   // Cheap to compute: rebuilt on every render while the preview is open.
   let schema: unknown = null;
   if (preview) {
     const id = type?.id ?? DRAFT_ID;
     const now = new Date().toISOString();
-    const draft: CustomType = { name: name.trim(), description: description.trim(), kind, folder_id: folderId, ...contents, id, created_at: now, updated_at: now };
+    const draft: CustomType = { ...body, id, created_at: now, updated_at: now };
     schema = compileSchema(id, new Map(typesById).set(id, draft));
   }
 
@@ -167,22 +185,14 @@ export default function TypeFormDrawer({
       <div className="flex flex-col gap-4">
         {error !== null && error !== undefined && <ErrorBanner error={error} />}
         {type || lockKind ? (
-          <TypeKindBadge kind={kind} className="self-start" />
-        ) : (
-          <div className="flex gap-1 self-start rounded border border-subtle bg-canvas p-0.5" role="group" aria-label="Kind of type">
-            {KIND_CHOICES.map((c) => (
-              <button
-                key={c.kind}
-                type="button"
-                aria-pressed={kind === c.kind}
-                onClick={() => setKind(c.kind)}
-                className={`rounded px-3 py-1 text-[12px] ${kind === c.kind ? "bg-elevated font-medium text-bright" : "text-muted hover:text-bright"}`}
-              >
-                {c.label}
-              </button>
-            ))}
+          <div className="flex gap-2">
+            <TypeKindBadge kind={kind} />
+            {type?.workflow_id && <LocalBadge />}
           </div>
+        ) : (
+          <SegmentedControl label="Kind of type" options={KIND_CHOICES} value={kind} onChange={setKind} />
         )}
+        {!type && workflowId && <ScopeToggle value={newScope} onChange={setNewScope} />}
         <div className="grid grid-cols-[minmax(0,14rem)_1fr] gap-3">
           <Field label="Name" required error={touched ? nameError : undefined} hint="Letters, digits, _ or -">
             <input className={inputCls("font-mono")} value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "enum" ? "PackageStatus" : "InvoiceData"} />
@@ -191,9 +201,11 @@ export default function TypeFormDrawer({
             <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it describes" />
           </Field>
         </div>
-        <Field label="Folder">
-          <FolderSelect folders={folders.data ?? []} value={folderId} onChange={setFolderId} />
-        </Field>
+        {!ownerId && (
+          <Field label="Folder">
+            <FolderSelect folders={folders.data ?? []} value={folderId} onChange={setFolderId} />
+          </Field>
+        )}
 
         {kind === "enum" && <OptionsEditor options={options} errors={touched ? optionErrors : []} onChange={setOptions} />}
 
@@ -367,9 +379,9 @@ function KindOptions({
   return null;
 }
 
-const KIND_CHOICES: { kind: CustomTypeKind; label: string }[] = [
-  { kind: "struct", label: "Struct (object)" },
-  { kind: "enum", label: "Enum (options list)" },
+const KIND_CHOICES: { value: CustomTypeKind; label: string }[] = [
+  { value: "struct", label: "Struct (object)" },
+  { value: "enum", label: "Enum (options list)" },
 ];
 
 /** The options of an enum type: a value and optional guidance each. */

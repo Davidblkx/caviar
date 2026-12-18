@@ -660,7 +660,7 @@ function StudioEditor({
           onClose={() => setPicker(null)}
         />
       )}
-      {typesDrawerOpen && <StudioTypesDrawer usedTypeIds={usedTypeIds} onClose={() => setTypesDrawerOpen(false)} />}
+      {typesDrawerOpen && <StudioTypesDrawer workflowId={workflow.id} usedTypeIds={usedTypeIds} onClose={() => setTypesDrawerOpen(false)} />}
       {settingsOpen && (
         <WorkflowSettingsModal meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
       )}

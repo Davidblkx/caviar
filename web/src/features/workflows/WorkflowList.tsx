@@ -129,15 +129,12 @@ export default function WorkflowList() {
 
   const duplicate = (w: WorkflowSummary) =>
     act(`dup:${w.id}`, async () => {
-      const wf = await fetchWorkflow(w.id);
-      const copy = await call(
-        api.POST("/api/v1/workflows", { body: { ...inputOf(wf), name: uniqueName(`Copy of ${wf.name}`), status: "inactive" } }),
-      );
+      const copy = await call(api.POST("/api/v1/workflows/{id}/duplicate", { params: { path: { id: w.id } }, body: {} }));
       toast({ kind: "success", message: `Created ${copy.name}`, link: { to: `/workflows/${copy.id}`, label: "Open" } });
     });
 
   const remove = (w: WorkflowSummary) => {
-    if (!window.confirm(`Delete “${w.name}”? Running jobs keep their own copy.`)) return;
+    if (!window.confirm(`Delete “${w.name}”? Types local to it are deleted too. Running jobs keep their own copy of the graph.`)) return;
     void act(`del:${w.id}`, async () => {
       await call(api.DELETE("/api/v1/workflows/{id}", { params: { path: { id: w.id } } }));
     });

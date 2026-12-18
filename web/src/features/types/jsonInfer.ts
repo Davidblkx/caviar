@@ -7,7 +7,7 @@
 // where the server swaps those placeholders for real ids.
 
 import type { BatchCreateTypesRequest, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
-import { FIELD_NAME_RE, MAX_DEPTH, TYPE_NAME_RE, type TypesById } from "./typeModel.ts";
+import { FIELD_NAME_RE, MAX_DEPTH, TYPE_NAME_RE, typeRef, type TypesById } from "./typeModel.ts";
 
 export interface DraftField extends TypeFieldSpec {
   /** Stable client-side key for React lists. */
@@ -25,7 +25,7 @@ export interface InferredTypeDraft {
   /** True for the top-level root type (cannot be switched to "reuse existing"). */
   isRoot: boolean;
   /**
-   * Existing global type to use instead of creating this inner type. Parent `struct`
+   * Existing type to use instead of creating this inner type. Parent `struct`
    * fields pointing at `clientId` are rewritten to it, and this draft (with any inner
    * drafts only it used) is left out of the batch.
    */
@@ -99,10 +99,23 @@ export function suggestTypeName(rawKey: string, singularize = false): string {
 /** How the server compares type names. */
 export const typeNameKey = (name: string): string => name.trim().toLowerCase();
 
-/** Keys of the type names taken in a folder (`null` = root): other folders may reuse them. */
-export function takenTypeNames(types: TypesById, folderId: string | null): Set<string> {
-  return new Set([...types.values()].filter((t) => (t.folder_id ?? null) === folderId).map((t) => typeNameKey(t.name)));
+/** Where types are created: local to a workflow, or global in a folder (`null` = root). */
+export interface TypeTarget {
+  workflowId: string | null;
+  folderId: string | null;
 }
+
+/** Keys of the type names taken in the target: other folders and workflows may reuse them. */
+export function takenTypeNames(types: TypesById, target: TypeTarget): Set<string> {
+  return new Set(
+    [...types.values()]
+      .filter((t) => (t.workflow_id ?? null) === target.workflowId && (t.folder_id ?? null) === target.folderId)
+      .map((t) => typeNameKey(t.name)),
+  );
+}
+
+/** "this workflow" or "this folder", for messages about taken names. */
+export const targetLabel = (target: TypeTarget): string => (target.workflowId ? "this workflow" : "this folder");
 
 /** `base`, or `base2`, `base3`… — the first whose key is not in `taken` (which gets it). */
 export function allocateUniqueName(base: string, taken: Set<string>): string {
@@ -243,13 +256,13 @@ function inferKind(samples: unknown[], key: string, depth: number, ctx: Ctx, sin
 /**
  * Drafts for `rawJson` (an object, or a non-empty array of sample objects whose keys are
  * merged: keys missing or `null` in any sample become optional). `drafts[0]` is the root.
- * Suggested names never collide with each other or with the types in the target folder.
+ * Suggested names never collide with each other or with the types in the target.
  */
 export function inferTypesFromJson(
   rawJson: string,
   rootName: string,
   existingTypes: TypesById,
-  targetFolderId: string | null = null,
+  target: TypeTarget,
 ): InferResult {
   let value: unknown;
   try {
@@ -270,7 +283,7 @@ export function inferTypesFromJson(
   if (samples.every((s) => Object.keys(s).length === 0)) {
     return { ok: false, error: "The object has no keys: a type needs at least one field." };
   }
-  const ctx: Ctx = { drafts: [], taken: takenTypeNames(existingTypes, targetFolderId) };
+  const ctx: Ctx = { drafts: [], taken: takenTypeNames(existingTypes, target) };
   const trimmed = rootName.trim();
   const root = TYPE_NAME_RE.test(trimmed) ? trimmed : suggestTypeName(trimmed || "ImportedType");
   inferStruct(samples, root, true, 0, ctx);
@@ -320,21 +333,22 @@ export function activeDraftIds(drafts: InferredTypeDraft[]): Set<string> {
 export function validateDrafts(
   drafts: InferredTypeDraft[],
   existingTypes: TypesById,
-  targetFolderId: string | null = null,
+  target: TypeTarget,
 ): Record<string, string[]> {
   const active = activeDraftIds(drafts);
   const live = drafts.filter((d) => active.has(d.clientId));
-  const existingNames = takenTypeNames(existingTypes, targetFolderId);
+  const existingNames = takenTypeNames(existingTypes, target);
   const nameCounts = new Map<string, number>();
   for (const d of live) nameCounts.set(typeNameKey(d.name), (nameCounts.get(typeNameKey(d.name)) ?? 0) + 1);
   const draftIds = new Set(drafts.map((d) => d.clientId));
+  const reused = new Map(drafts.map((d) => [d.clientId, d.reuseTypeId]));
 
   const errors: Record<string, string[]> = {};
   for (const d of live) {
     const out: string[] = [];
     const name = d.name.trim();
     if (!TYPE_NAME_RE.test(name)) out.push("Type name must be 1–64 letters, digits, _ or -");
-    else if (existingNames.has(typeNameKey(name))) out.push(`A type named "${name}" already exists in this folder`);
+    else if (existingNames.has(typeNameKey(name))) out.push(`A type named "${name}" already exists in ${targetLabel(target)}`);
     else if ((nameCounts.get(typeNameKey(name)) ?? 0) > 1) out.push(`"${name}" is used by another type in this import`);
     if (d.fields.length === 0) out.push("A type needs at least one field");
     const fieldNames = new Set<string>();
@@ -354,6 +368,10 @@ export function validateDrafts(
         else if (!draftIds.has(kind.type_id) && !existingTypes.has(kind.type_id)) {
           out.push(`Field "${fname}" refers to an unknown type`);
         }
+      }
+      const ref = typeRef(kind) ?? "";
+      if (!target.workflowId && existingTypes.get(reused.get(ref) ?? ref)?.workflow_id) {
+        out.push(`Field "${fname}" refers to a type local to the workflow, which a global type cannot use`);
       }
       if (kind.kind === "enum_ref" && !kind.type_id) out.push(`Enum field "${fname}" needs a type`);
     }
@@ -400,11 +418,11 @@ function findDraftCycle(live: InferredTypeDraft[]): InferredTypeDraft[] | null {
 }
 
 /**
- * The `POST /types/batch` body: drafts to create in the target folder (root first), with references to drafts
- * that reuse an existing type rewritten to that type's id, and inner drafts no longer
+ * The `POST /types/batch` body: drafts to create in the target (root first), with references
+ * to drafts that reuse an existing type rewritten to that type's id, and inner drafts no longer
  * reachable from the root dropped.
  */
-export function buildBatchPayload(drafts: InferredTypeDraft[], targetFolderId: string | null = null): BatchCreateTypesRequest {
+export function buildBatchPayload(drafts: InferredTypeDraft[], target: TypeTarget): BatchCreateTypesRequest {
   const reuse = new Map<string, string>();
   for (const d of drafts) if (d.reuseTypeId !== null) reuse.set(d.clientId, d.reuseTypeId);
   const active = activeDraftIds(drafts);
@@ -415,7 +433,8 @@ export function buildBatchPayload(drafts: InferredTypeDraft[], targetFolderId: s
         client_id: d.clientId,
         name: d.name.trim(),
         description: d.description.trim(),
-        folder_id: targetFolderId,
+        workflow_id: target.workflowId,
+        folder_id: target.folderId,
         fields: d.fields.map(
           (f): TypeFieldSpec => ({
             name: f.name.trim(),

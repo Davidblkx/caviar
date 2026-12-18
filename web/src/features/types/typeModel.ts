@@ -88,6 +88,28 @@ export function labelOf(name: string): string {
   return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : name;
 }
 
+/** The struct or enum type a field refers to (through arrays, too). */
+export function typeRef(kind: TypeFieldKind): string | null {
+  if (kind.kind === "struct" || kind.kind === "enum_ref") return kind.type_id;
+  if (kind.kind === "array") return typeRef(kind.items);
+  return null;
+}
+
+/** Workflow-local types `id` refers to, directly or through others: promoted along with it. */
+export function localDependencies(id: string, types: TypesById): CustomType[] {
+  const found = new Map<string, CustomType>();
+  const visit = (t: CustomType | undefined) => {
+    for (const f of t?.fields ?? []) {
+      const target = types.get(typeRef(f.field_type) ?? "");
+      if (!target?.workflow_id || target.id === id || found.has(target.id)) continue;
+      found.set(target.id, target);
+      visit(target);
+    }
+  };
+  visit(types.get(id));
+  return [...found.values()];
+}
+
 function structRef(kind: TypeFieldKind): string | null {
   if (kind.kind === "struct") return kind.type_id;
   if (kind.kind === "array") return structRef(kind.items);

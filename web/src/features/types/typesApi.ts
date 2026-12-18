@@ -1,21 +1,22 @@
-// Query hooks for global Complex Types (`/api/v1/types`) and their folders. The "types" key
-// (and so ["types", "folders"]) is invalidated by the SSE `domain.changed` event the server sends after every change.
+// Query hooks for Complex Types (`/api/v1/types`) and their folders. Every key starts with
+// "types", which is invalidated by the SSE `domain.changed` event the server sends after every change.
 
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, call } from "../../api/client.ts";
 import type { BatchCreateTypesRequest, CustomType, CustomTypeInput, TypeFolder, TypeFolderInput } from "../../api/types.ts";
 
-export function useCustomTypes() {
+/** The global types and, with `workflowId`, the types local to that workflow. */
+export function useCustomTypes(workflowId?: string) {
   return useQuery({
-    queryKey: ["types"],
-    queryFn: () => call(api.GET("/api/v1/types")),
+    queryKey: workflowId ? ["types", "workflow", workflowId] : ["types", "global"],
+    queryFn: () => call(api.GET("/api/v1/types", { params: { query: { workflow_id: workflowId } } })),
   });
 }
 
-/** Every type by id (empty while loading). */
-export function useTypesById(): Map<string, CustomType> {
-  const types = useCustomTypes();
+/** The same types by id (empty while loading). */
+export function useTypesById(workflowId?: string): Map<string, CustomType> {
+  const types = useCustomTypes(workflowId);
   return useMemo(() => new Map((types.data ?? []).map((t) => [t.id, t])), [types.data]);
 }
 
@@ -41,6 +42,16 @@ export function useCreateCustomType() {
   const onSettled = useInvalidateTypes();
   return useMutation({
     mutationFn: (body: CustomTypeInput) => call(api.POST("/api/v1/types", { body })),
+    onSettled,
+  });
+}
+
+/** Makes a workflow-local type (and the local types it refers to) global. */
+export function usePromoteCustomType() {
+  const onSettled = useInvalidateTypes();
+  return useMutation({
+    mutationFn: ({ id, folder_id }: { id: string; folder_id: string | null }) =>
+      call(api.POST("/api/v1/types/{id}/promote", { params: { path: { id } }, body: { folder_id } })),
     onSettled,
   });
 }
