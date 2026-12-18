@@ -8,6 +8,7 @@ import WorkflowsPage from "./pages/WorkflowsPage.tsx";
 import JobsPage from "./pages/JobsPage.tsx";
 import FinancePage from "./pages/FinancePage.tsx";
 import PackagesPage from "./pages/PackagesPage.tsx";
+import EventsPage from "./pages/EventsPage.tsx";
 import SettingsPage from "./pages/SettingsPage.tsx";
 import TypesPage from "./pages/TypesPage.tsx";
 import LoginPage from "./pages/LoginPage.tsx";
@@ -45,6 +46,7 @@ export default function App() {
           />
           <Route path="finance/*" element={<FinancePage />} />
           <Route path="packages/*" element={<PackagesPage />} />
+          <Route path="events" element={<EventsPage />} />
           <Route path="settings/*" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

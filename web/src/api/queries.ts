@@ -1,9 +1,9 @@
 // Query hooks and cache keys. Keys start with the domain the SSE stream invalidates:
-// "jobs", "history", "finance", "packages".
+// "jobs", "history", "finance", "packages", "tickets".
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, call } from "./client.ts";
-import type { HistoryStatus, JobStatus, PackageStatus } from "./types.ts";
+import type { EventCategory, HistoryStatus, JobStatus, PackageStatus, TicketEventStatus } from "./types.ts";
 
 export interface JobFilter {
   status?: JobStatus;
@@ -83,6 +83,34 @@ export function usePackages(filter: PackageFilter = {}) {
   return useQuery({
     queryKey: ["packages", "list", filter],
     queryFn: () => call(api.GET("/api/v1/packages", { params: { query: filter } })),
+  });
+}
+
+export interface TicketEventFilter {
+  status?: TicketEventStatus;
+  category?: EventCategory;
+  upcoming_only?: boolean;
+  user_id?: string;
+  shared_only?: boolean;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** Events (concerts, trips, …) with their tickets. */
+export function useTicketEvents(filter: TicketEventFilter = {}) {
+  return useQuery({
+    queryKey: ["tickets", "events", filter],
+    queryFn: () => call(api.GET("/api/v1/tickets/events", { params: { query: filter } })),
+  });
+}
+
+/** One event, for links to events outside the loaded list. */
+export function useTicketEvent(id: string | null) {
+  return useQuery({
+    queryKey: ["tickets", "event", id],
+    queryFn: () => call(api.GET("/api/v1/tickets/events/{id}", { params: { path: { id: id! } } })),
+    enabled: !!id,
   });
 }
 

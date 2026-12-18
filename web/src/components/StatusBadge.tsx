@@ -2,7 +2,7 @@ import { humanize } from "../lib/format.ts";
 
 type Tone = "green" | "blue" | "amber" | "red" | "purple" | "cyan" | "muted";
 
-/** Colors for every status the API returns: jobs, history, workflows, invoices, packages. */
+/** Colors for every status the API returns: jobs, history, workflows, invoices, packages, events. */
 const TONES: Record<string, Tone> = {
   // jobs
   ready: "cyan",
@@ -32,6 +32,9 @@ const TONES: Record<string, Tone> = {
   in_transit: "blue",
   out_for_delivery: "purple",
   delivered: "green",
+  // events
+  upcoming: "blue",
+  attended: "green",
 };
 
 const CLASSES: Record<Tone, string> = {

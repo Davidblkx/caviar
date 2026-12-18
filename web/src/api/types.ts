@@ -59,6 +59,13 @@ export type FinanceSummary = S["FinanceSummaryDto"];
 export type BudgetStatus = S["BudgetStatusDto"];
 export type Package = S["PackageDto"];
 export type PackageStatus = S["PackageStatus"];
+export type TicketEvent = S["TicketEventDto"];
+export type EventTicket = S["EventTicketDto"];
+export type EventTicketInput = S["EventTicketInput"];
+export type EventCategory = S["EventCategory"];
+export type TicketEventStatus = S["TicketEventStatus"];
+export type TicketKind = S["TicketKind"];
+export type CreateTicketEventRequest = S["CreateTicketEventRequest"];
 export type InvoiceStatus = S["InvoiceStatus"];
 
 export type AuthMe = S["AuthMeResponse"];

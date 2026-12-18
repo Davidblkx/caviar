@@ -59,7 +59,7 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
 | 04 | [04-workflow-types-pickers-and-studio-wiring.md](./04-workflow-types-pickers-and-studio-wiring.md) | 03 | Grouped `TypePicker` & `AwaitInputFieldsEditor`, thread `workflowId` across Studio, `DecisionQuestionsEditor`, `SubWorkflowPicker`, `RunInputEditor` (#15) | ☑ |
 | 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☑ |
 | 06 | [06-tickets-events-workflow-nodes.md](./06-tickets-events-workflow-nodes.md) | 05 | `NodeCategory::Tickets`, `tickets_create_event`/`update_event`/`add_ticket`/`find_events` nodes, Studio category meta, docs & tests (#16) | ☑ |
-| 07 | [07-tickets-events-ui-and-qr-viewer.md](./07-tickets-events-ui-and-qr-viewer.md) | 05 | `qrcode` SVG renderer, `TicketViewerModal`, `EventFormDrawer` (file/QR/link tickets), `/events` page & sidebar nav (#16) | ☐ |
+| 07 | [07-tickets-events-ui-and-qr-viewer.md](./07-tickets-events-ui-and-qr-viewer.md) | 05 | `qrcode` SVG renderer, `TicketViewerModal`, `EventFormDrawer` (file/QR/link tickets), `/events` page & sidebar nav (#16) | ☑ |
 | 08 | [08-tickets-events-dashboard.md](./08-tickets-events-dashboard.md) | 07 | Dashboard `/` 30-day Upcoming Events KPI card + Upcoming Events widget with 1-click `TicketViewerModal` (#16) | ☐ |
 
 ## Implementation Notes (deviations from the task files)
@@ -92,6 +92,12 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
   - The `not_found` branches output the requested id (`id` / `event_id`), like `package_update`, instead of nothing.
   - In `tickets_update_event`, an empty string clears an optional field; a missing one keeps it.
   - Blank and null fields inside inline `tickets` items are ignored, because extracted data usually has every key.
+- **Task 07**:
+  - `QrCodeSvg` reads `modules.get(row, col)`: the sample in the plan passes `(x, y)`, which draws a transposed code that some scanners reject. Verified against the library's own text renderer. The quiet zone is the standard 4 modules.
+  - `InvoicePicker` moved to `features/finance/InvoicePicker.tsx`; the list row is its own `EventRow.tsx`.
+  - The open event lives in `?event=<id>` itself, so links also work for events the current filters hide (fetched by id).
+  - `today()` from `financeData.ts` is reused instead of adding `localIsoDate`; `addDays` replaces `localIsoDateOffset`.
+  - Exercised in headless Firefox: create with all three ticket kinds, viewer, edit, filters, attended, delete, direct link.
 
 ## Standard Verification Checklist (Every Task)
 

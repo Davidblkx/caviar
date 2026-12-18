@@ -14,6 +14,7 @@ import {
   Settings,
   Shapes,
   Sun,
+  Ticket,
   Wallet,
   Workflow,
   type LucideIcon,
@@ -40,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/jobs", label: "Jobs & History", icon: ListChecks },
   { to: "/finance", label: "Finance", icon: Wallet },
   { to: "/packages", label: "Packages", icon: Package },
+  { to: "/events", label: "Events", icon: Ticket },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
