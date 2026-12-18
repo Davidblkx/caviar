@@ -95,6 +95,9 @@ pub struct CustomTypeDto {
     pub fields: Vec<TypeFieldSpec>,
     /// Empty for structs.
     pub enum_values: Vec<EnumOptionSpec>,
+    /// Optional folder (`None` = root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -102,7 +105,8 @@ pub struct CustomTypeDto {
 /// Body of `POST /types` and `PUT /types/{id}` (full replacement; `kind` cannot change).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CustomTypeInput {
-    /// Letters, digits, `_` and `-`; at most 64 characters; unique.
+    /// Letters, digits, `_` and `-`; at most 64 characters; unique within its folder
+    /// (ignoring case).
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -114,6 +118,40 @@ pub struct CustomTypeInput {
     /// Enums need at least one option, each with a different `value`.
     #[serde(default)]
     pub enum_values: Vec<EnumOptionSpec>,
+    /// Optional folder (`None` = root).
+    #[serde(default)]
+    pub folder_id: Option<Uuid>,
+}
+
+/// A folder of Complex Types. Folders only organize the list and scope type names: types are
+/// always referenced by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct TypeFolderDto {
+    pub id: Uuid,
+    pub name: String,
+    /// Parent folder (`None` = root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Body of `POST /type-folders` and `PUT /type-folders/{id}` (full replacement).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct TypeFolderInput {
+    /// Unique among its siblings (ignoring case).
+    pub name: String,
+    /// Parent folder (`None` = root).
+    #[serde(default)]
+    pub parent_id: Option<Uuid>,
+}
+
+/// Body of `PATCH /types/{id}/folder`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MoveTypeFolderRequest {
+    /// Target folder, or `null` to move the type to root.
+    #[serde(default)]
+    pub folder_id: Option<Uuid>,
 }
 
 /// One type inside a batch creation request.

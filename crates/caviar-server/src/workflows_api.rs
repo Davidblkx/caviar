@@ -131,7 +131,7 @@ fn map_workflow_write_err(err: WorkflowWriteError) -> ApiError {
     }
 }
 
-fn map_folder_write_err(err: FolderWriteError) -> ApiError {
+pub(crate) fn map_folder_write_err(err: FolderWriteError) -> ApiError {
     match err {
         FolderWriteError::NotFound => ApiError::not_found("Folder not found"),
         FolderWriteError::UnknownParent(_) | FolderWriteError::Cycle => {
@@ -326,7 +326,7 @@ fn folder_dto(row: WorkflowFolderRow) -> WorkflowFolderDto {
     }
 }
 
-fn require_folder_name(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn require_folder_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(ApiError::unprocessable(

@@ -10,13 +10,14 @@ use uuid::Uuid;
 use crate::time::{fmt_ts, parse_ts, parse_uuid};
 use crate::{SqlitePool, StorageError};
 
-const COLUMNS: &str =
-    "id, name, description, kind, fields_json, enum_values_json, created_at, updated_at";
+const COLUMNS: &str = "id, name, description, kind, fields_json, enum_values_json, folder_id, \
+     created_at, updated_at";
 
 fn from_row(row: &SqliteRow) -> Result<CustomTypeDto, StorageError> {
     let kind: &str = row.try_get("kind")?;
     let fields: &str = row.try_get("fields_json")?;
     let enum_values: &str = row.try_get("enum_values_json")?;
+    let folder_id: Option<&str> = row.try_get("folder_id")?;
     Ok(CustomTypeDto {
         id: parse_uuid("custom_types.id", row.try_get("id")?)?,
         name: row.try_get("name")?,
@@ -28,6 +29,9 @@ fn from_row(row: &SqliteRow) -> Result<CustomTypeDto, StorageError> {
             .map_err(|e| StorageError::corrupt("custom_types.fields_json", e))?,
         enum_values: serde_json::from_str(enum_values)
             .map_err(|e| StorageError::corrupt("custom_types.enum_values_json", e))?,
+        folder_id: folder_id
+            .map(|id| parse_uuid("custom_types.folder_id", id))
+            .transpose()?,
         created_at: parse_ts("custom_types.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("custom_types.updated_at", row.try_get("updated_at")?)?,
     })
@@ -46,7 +50,7 @@ fn enum_values_json(input: &CustomTypeInput) -> Result<String, StorageError> {
 /// Every type, by name.
 pub async fn list(conn: &mut SqliteConnection) -> Result<Vec<CustomTypeDto>, StorageError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM custom_types ORDER BY name ASC"
+        "SELECT {COLUMNS} FROM custom_types ORDER BY name COLLATE NOCASE, id"
     )))
     .fetch_all(&mut *conn)
     .await?;
@@ -66,19 +70,6 @@ pub async fn get(
     row.map(|r| from_row(&r)).transpose()
 }
 
-pub async fn get_by_name(
-    conn: &mut SqliteConnection,
-    name: &str,
-) -> Result<Option<CustomTypeDto>, StorageError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM custom_types WHERE name = ?"
-    )))
-    .bind(name)
-    .fetch_optional(&mut *conn)
-    .await?;
-    row.map(|r| from_row(&r)).transpose()
-}
-
 pub async fn create(
     conn: &mut SqliteConnection,
     id: Uuid,
@@ -87,8 +78,8 @@ pub async fn create(
 ) -> Result<CustomTypeDto, StorageError> {
     sqlx::query(
         "INSERT INTO custom_types (id, name, description, kind, fields_json, enum_values_json,
-                                   created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   folder_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(&input.name)
@@ -96,6 +87,7 @@ pub async fn create(
     .bind(input.kind.as_str())
     .bind(fields_json(input)?)
     .bind(enum_values_json(input)?)
+    .bind(input.folder_id.map(|id| id.to_string()))
     .bind(fmt_ts(now))
     .bind(fmt_ts(now))
     .execute(&mut *conn)
@@ -107,6 +99,7 @@ pub async fn create(
         kind: input.kind,
         fields: input.fields.clone(),
         enum_values: input.enum_values.clone(),
+        folder_id: input.folder_id,
         created_at: now,
         updated_at: now,
     })
@@ -121,7 +114,7 @@ pub async fn update(
 ) -> Result<Option<CustomTypeDto>, StorageError> {
     let res = sqlx::query(
         "UPDATE custom_types SET name = ?, description = ?, kind = ?, fields_json = ?,
-                                 enum_values_json = ?, updated_at = ?
+                                 enum_values_json = ?, folder_id = ?, updated_at = ?
          WHERE id = ?",
     )
     .bind(&input.name)
@@ -129,6 +122,7 @@ pub async fn update(
     .bind(input.kind.as_str())
     .bind(fields_json(input)?)
     .bind(enum_values_json(input)?)
+    .bind(input.folder_id.map(|id| id.to_string()))
     .bind(fmt_ts(now))
     .bind(id.to_string())
     .execute(&mut *conn)
@@ -137,6 +131,22 @@ pub async fn update(
         return Ok(None);
     }
     get(conn, id).await
+}
+
+/// Moves a type to a folder (`None` = root). Returns `false` if the type does not exist.
+pub async fn set_folder(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<bool, StorageError> {
+    let res = sqlx::query("UPDATE custom_types SET folder_id = ?, updated_at = ? WHERE id = ?")
+        .bind(folder_id.map(|id| id.to_string()))
+        .bind(fmt_ts(now))
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 /// Deletes a type; workflows using it as their input type lose it (`ON DELETE SET NULL`).
@@ -167,10 +177,6 @@ impl CustomTypeRepo {
         get(&mut *self.pool.acquire().await?, id).await
     }
 
-    pub async fn get_by_name(&self, name: &str) -> Result<Option<CustomTypeDto>, StorageError> {
-        get_by_name(&mut *self.pool.acquire().await?, name).await
-    }
-
     pub async fn create(
         &self,
         id: Uuid,
@@ -197,6 +203,7 @@ impl CustomTypeRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::type_folders::TypeFolderRepo;
     use crate::{connect_in_memory, time};
     use caviar_protocol::types::{CustomTypeKind, EnumOptionSpec, TypeFieldKind, TypeFieldSpec};
 
@@ -248,7 +255,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repo.get(invoice.id).await.unwrap().unwrap(), invoice);
-        assert_eq!(repo.get_by_name("Line").await.unwrap().unwrap().id, line.id);
         let names: Vec<_> = repo
             .list()
             .await
@@ -257,12 +263,28 @@ mod tests {
             .map(|t| t.name)
             .collect();
         assert_eq!(names, ["Invoice", "Line"]);
+
+        // The same name may be used in different folders.
+        let folder = TypeFolderRepo::new(pool.clone())
+            .create_checked("Email".into(), None, now)
+            .await
+            .unwrap();
+        let filed = CustomTypeInput {
+            folder_id: Some(folder.id),
+            ..input("Line", vec![])
+        };
+        let filed = repo.create(Uuid::now_v7(), &filed, now).await.unwrap();
+        assert_eq!(filed.folder_id, Some(folder.id));
+        assert_eq!(repo.get(filed.id).await.unwrap().unwrap(), filed);
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(set_folder(&mut conn, filed.id, None, now).await.unwrap());
         assert!(
-            repo.create(Uuid::now_v7(), &input("Line", vec![]), now)
+            !set_folder(&mut conn, Uuid::now_v7(), None, now)
                 .await
-                .is_err(),
-            "names are unique"
+                .unwrap()
         );
+        drop(conn);
+        assert_eq!(repo.get(filed.id).await.unwrap().unwrap().folder_id, None);
 
         let later = time::now();
         let renamed = repo

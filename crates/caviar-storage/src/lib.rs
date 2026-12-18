@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod packages;
 pub mod readonly;
 pub mod time;
+pub mod type_folders;
 pub mod workflow_folders;
 pub mod workflows;
 

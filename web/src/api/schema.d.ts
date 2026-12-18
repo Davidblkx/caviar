@@ -1092,6 +1092,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/type-folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every type folder, by name. `parent_id` gives the tree. */
+        get: operations["list_type_folders"];
+        put?: never;
+        post: operations["create_type_folder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/type-folders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Renames and/or moves a type folder. */
+        put: operations["update_type_folder"];
+        post?: never;
+        /**
+         * Deletes a type folder. Its types and subfolders move up to its parent; where a name is
+         *     taken there, a type gets a `_2` suffix and a subfolder a ` (2)` suffix.
+         */
+        delete: operations["delete_type_folder"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/types": {
         parameters: {
             query?: never;
@@ -1138,7 +1176,10 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_type"];
-        /** Replaces a type (name, description and fields). */
+        /**
+         * Replaces a type (name, description, folder and fields). Leaving `folder_id` out moves it
+         *     to the root.
+         */
         put: operations["update_type"];
         post?: never;
         /**
@@ -1149,6 +1190,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/types/{id}/folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Moves a type to a folder without touching its contents. */
+        patch: operations["move_type_folder"];
         trace?: never;
     };
     "/api/v1/types/{id}/schema": {
@@ -1697,6 +1755,11 @@ export interface components {
             enum_values: components["schemas"]["EnumOptionSpec"][];
             /** @description Empty for enums. */
             fields: components["schemas"]["TypeFieldSpec"][];
+            /**
+             * Format: uuid
+             * @description Optional folder (`None` = root).
+             */
+            folder_id?: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["CustomTypeKind"];
@@ -1711,8 +1774,16 @@ export interface components {
             enum_values?: components["schemas"]["EnumOptionSpec"][];
             /** @description Structs need at least one field. */
             fields?: components["schemas"]["TypeFieldSpec"][];
+            /**
+             * Format: uuid
+             * @description Optional folder (`None` = root).
+             */
+            folder_id?: string | null;
             kind?: components["schemas"]["CustomTypeKind"];
-            /** @description Letters, digits, `_` and `-`; at most 64 characters; unique. */
+            /**
+             * @description Letters, digits, `_` and `-`; at most 64 characters; unique within its folder
+             *     (ignoring case).
+             */
             name: string;
         };
         /**
@@ -2168,6 +2239,14 @@ export interface components {
         };
         /** @enum {string} */
         MatchMode: "exact" | "contains";
+        /** @description Body of `PATCH /types/{id}/folder`. */
+        MoveTypeFolderRequest: {
+            /**
+             * Format: uuid
+             * @description Target folder, or `null` to move the type to root.
+             */
+            folder_id?: string | null;
+        };
         /** @description Body of `PATCH /workflows/{id}/folder`. */
         MoveWorkflowFolderRequest: {
             /**
@@ -2544,6 +2623,34 @@ export interface components {
             /** @description Identifier: `[a-zA-Z_][a-zA-Z0-9_]*`. */
             name: string;
             required?: boolean;
+        };
+        /**
+         * @description A folder of Complex Types. Folders only organize the list and scope type names: types are
+         *     always referenced by id.
+         */
+        TypeFolderDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description Parent folder (`None` = root).
+             */
+            parent_id?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Body of `POST /type-folders` and `PUT /type-folders/{id}` (full replacement). */
+        TypeFolderInput: {
+            /** @description Unique among its siblings (ignoring case). */
+            name: string;
+            /**
+             * Format: uuid
+             * @description Parent folder (`None` = root).
+             */
+            parent_id?: string | null;
         };
         /** @description `PUT /api/v1/config` body. Send `"**HIDDEN**"` to keep a secret, `""` to clear it. */
         UpdateConfigRequest: {
@@ -5528,6 +5635,142 @@ export interface operations {
             };
         };
     };
+    list_type_folders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TypeFolderDto"][];
+                };
+            };
+        };
+    };
+    create_type_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TypeFolderInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TypeFolderDto"];
+                };
+            };
+            /** @description `duplicate_folder_name` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_type_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TypeFolderInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TypeFolderDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description `duplicate_folder_name` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_type_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     list_types: {
         parameters: {
             query?: never;
@@ -5568,7 +5811,7 @@ export interface operations {
                     "application/json": components["schemas"]["CustomTypeDto"];
                 };
             };
-            /** @description Name already used */
+            /** @description Name already used in the folder */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5734,6 +5977,57 @@ export interface operations {
             };
             /** @description Nested in another type */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    move_type_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveTypeFolderRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Name already used in the folder */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unknown folder */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

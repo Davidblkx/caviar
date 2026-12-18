@@ -39,7 +39,7 @@ fn opt_str(id: Option<Uuid>) -> Option<String> {
 }
 
 /// `name`, or `name (2)`, `name (3)`… until it is not in `taken` (which then gets it).
-fn claim_name(name: &str, taken: &mut HashSet<String>) -> String {
+pub(crate) fn claim_name(name: &str, taken: &mut HashSet<String>) -> String {
     let mut candidate = name.to_owned();
     let mut n = 2;
     while !taken.insert(name_key(&candidate)) {

@@ -15,7 +15,7 @@ use caviar_protocol::types::{
     TypeFieldKind, TypeFieldSpec,
 };
 use caviar_storage::custom_types as db;
-use caviar_storage::{SqlitePool, begin_write, time};
+use caviar_storage::{SqlitePool, begin_write, time, type_folders};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ use crate::sse::SseHub;
 /// `domain.changed` name broadcast when types change.
 pub const DOMAIN: &str = "types";
 /// Longest type name.
-pub const MAX_NAME_LEN: usize = 64;
+pub const MAX_NAME_LEN: usize = type_folders::MAX_TYPE_NAME_LEN;
 /// Deepest nesting the schema compiler follows (cycles are rejected before that).
 pub const MAX_SCHEMA_DEPTH: usize = 16;
 /// Most types one batch may create.
@@ -36,6 +36,45 @@ type Res<T> = Result<T, DomainError>;
 
 fn invalid(message: impl Into<String>) -> DomainError {
     DomainError::Invalid(message.into())
+}
+
+/// How type names are compared.
+fn type_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Type names are unique within their folder, ignoring case.
+fn check_name_is_free(
+    id: Uuid,
+    name: &str,
+    folder_id: Option<Uuid>,
+    types: &[CustomTypeDto],
+) -> Res<()> {
+    let wanted = type_name_key(name);
+    match types
+        .iter()
+        .find(|t| t.id != id && t.folder_id == folder_id && type_name_key(&t.name) == wanted)
+    {
+        Some(other) => Err(DomainError::Conflict(format!(
+            "a type named `{}` already exists in this folder",
+            other.name
+        ))),
+        None => Ok(()),
+    }
+}
+
+async fn check_folder_exists(
+    conn: &mut sqlx::SqliteConnection,
+    folder_id: Option<Uuid>,
+) -> Res<()> {
+    if let Some(id) = folder_id
+        && !type_folders::exists_in(conn, id).await?
+    {
+        return Err(invalid(format!(
+            "`folder_id` refers to unknown folder {id}"
+        )));
+    }
+    Ok(())
 }
 
 fn is_type_name(name: &str) -> bool {
@@ -124,6 +163,7 @@ fn clean(input: CustomTypeInput) -> Res<CustomTypeInput> {
         kind: input.kind,
         fields,
         enum_values,
+        folder_id: input.folder_id,
     })
 }
 
@@ -201,19 +241,11 @@ fn check_kind(field: &str, kind: &TypeFieldKind) -> Res<()> {
     }
 }
 
-/// Checks a type against all the others: unique name, references to existing types of the
+/// Checks a type against all the others: unique name in its folder, references to existing types of the
 /// right kind and no reference cycle. `types` holds every stored type; `candidate` replaces the stored one
 /// with the same id (or is new).
 pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) -> Res<()> {
-    if let Some(other) = types
-        .iter()
-        .find(|t| t.id != candidate.id && t.name == candidate.name)
-    {
-        return Err(DomainError::Conflict(format!(
-            "a type named `{}` already exists",
-            other.name
-        )));
-    }
+    check_name_is_free(candidate.id, &candidate.name, candidate.folder_id, types)?;
     let mut by_id: HashMap<Uuid, &CustomTypeDto> = types.iter().map(|t| (t.id, t)).collect();
     by_id.insert(candidate.id, candidate);
     for field in &candidate.fields {
@@ -230,22 +262,17 @@ pub fn validate_custom_type(candidate: &CustomTypeDto, types: &[CustomTypeDto]) 
 }
 
 /// Checks a batch of new types against the stored ones and each other: names unique
-/// (within the batch and against stored types), every reference known and no cycle.
+/// in their folder (within the batch and against stored types), every reference known and no cycle.
 pub fn validate_batch(batch: &[CustomTypeDto], existing: &[CustomTypeDto]) -> Res<()> {
     let mut names = HashSet::new();
     for ty in batch {
-        if !names.insert(ty.name.as_str()) {
+        if !names.insert((ty.folder_id, type_name_key(&ty.name))) {
             return Err(DomainError::Conflict(format!(
                 "duplicate type name `{}` in batch",
                 ty.name
             )));
         }
-        if existing.iter().any(|t| t.name == ty.name) {
-            return Err(DomainError::Conflict(format!(
-                "a type named `{}` already exists",
-                ty.name
-            )));
-        }
+        check_name_is_free(ty.id, &ty.name, ty.folder_id, existing)?;
     }
     let by_id: HashMap<Uuid, &CustomTypeDto> =
         existing.iter().chain(batch).map(|t| (t.id, t)).collect();
@@ -459,7 +486,8 @@ impl CustomTypeService {
         Self { pool, sse }
     }
 
-    fn changed(&self) {
+    /// Tells clients that types or their folders changed.
+    pub fn notify_changed(&self) {
         self.sse.send(SseEvent::DomainChanged {
             domain: DOMAIN.into(),
         });
@@ -471,12 +499,6 @@ impl CustomTypeService {
 
     pub async fn get(&self, id: Uuid) -> Res<CustomTypeDto> {
         db::get(&mut *self.pool.acquire().await?, id)
-            .await?
-            .ok_or(DomainError::NotFound("type"))
-    }
-
-    pub async fn get_by_name(&self, name: &str) -> Res<CustomTypeDto> {
-        db::get_by_name(&mut *self.pool.acquire().await?, name)
             .await?
             .ok_or(DomainError::NotFound("type"))
     }
@@ -532,11 +554,12 @@ impl CustomTypeService {
         let now = time::now();
         let id = Uuid::now_v7();
         let mut tx = begin_write(&self.pool).await?;
+        check_folder_exists(&mut tx, input.folder_id).await?;
         let all = db::list(&mut tx).await?;
         validate_custom_type(&candidate(id, &input, now), &all)?;
         let dto = db::create(&mut tx, id, &input, now).await?;
         tx.commit().await?;
-        self.changed();
+        self.notify_changed();
         Ok(dto)
     }
 
@@ -568,6 +591,10 @@ impl CustomTypeService {
             batch.push(candidate(ids[&item.client_id], &input, now));
         }
         let mut tx = begin_write(&self.pool).await?;
+        let folders: HashSet<_> = batch.iter().map(|t| t.folder_id).collect();
+        for folder_id in folders {
+            check_folder_exists(&mut tx, folder_id).await?;
+        }
         let all = db::list(&mut tx).await?;
         validate_batch(&batch, &all)?;
         let mut created = Vec::with_capacity(batch.len());
@@ -578,11 +605,12 @@ impl CustomTypeService {
                 kind: ty.kind,
                 fields: ty.fields,
                 enum_values: ty.enum_values,
+                folder_id: ty.folder_id,
             };
             created.push(db::create(&mut tx, ty.id, &input, now).await?);
         }
         tx.commit().await?;
-        self.changed();
+        self.notify_changed();
         Ok(created)
     }
 
@@ -604,12 +632,32 @@ impl CustomTypeService {
                 kind_name(current.kind)
             )));
         }
+        check_folder_exists(&mut tx, input.folder_id).await?;
         validate_custom_type(&candidate(id, &input, now), &all)?;
         let dto = db::update(&mut tx, id, &input, now)
             .await?
             .ok_or(DomainError::NotFound("type"))?;
         tx.commit().await?;
-        self.changed();
+        self.notify_changed();
+        Ok(dto)
+    }
+
+    /// Moves a type to a folder (`None` = root) without touching its contents.
+    pub async fn move_folder(&self, id: Uuid, folder_id: Option<Uuid>) -> Res<CustomTypeDto> {
+        let mut tx = begin_write(&self.pool).await?;
+        let all = db::list(&mut tx).await?;
+        let current = all
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or(DomainError::NotFound("type"))?;
+        check_folder_exists(&mut tx, folder_id).await?;
+        check_name_is_free(id, &current.name, folder_id, &all)?;
+        db::set_folder(&mut tx, id, folder_id, time::now()).await?;
+        let dto = db::get(&mut tx, id)
+            .await?
+            .ok_or(DomainError::NotFound("type"))?;
+        tx.commit().await?;
+        self.notify_changed();
         Ok(dto)
     }
 
@@ -633,7 +681,7 @@ impl CustomTypeService {
             return Err(DomainError::NotFound("type"));
         }
         tx.commit().await?;
-        self.changed();
+        self.notify_changed();
         Ok(())
     }
 }
@@ -650,6 +698,7 @@ fn candidate(
         kind: input.kind,
         fields: input.fields.clone(),
         enum_values: input.enum_values.clone(),
+        folder_id: input.folder_id,
         created_at: now,
         updated_at: now,
     }
@@ -877,6 +926,40 @@ mod tests {
             validate_batch(&[a], &existing),
             Err(DomainError::Invalid(m)) if m.contains("A → A")
         ));
+    }
+
+    #[test]
+    fn names_are_unique_within_a_folder() {
+        let (email, finance) = (Some(Uuid::now_v7()), Some(Uuid::now_v7()));
+        let filed = |name: &str, folder_id| CustomTypeDto {
+            folder_id,
+            ..ty(name, vec![field("x", false, TypeFieldKind::String)])
+        };
+        let stored = [filed("result", email)];
+        for folder_id in [finance, None] {
+            let other = filed("result", folder_id);
+            validate_custom_type(&other, &stored).unwrap();
+            validate_batch(&[other], &stored).unwrap();
+        }
+        validate_batch(&[filed("a", finance), filed("a", None)], &stored).unwrap();
+
+        let same = filed("Result", email);
+        for result in [
+            validate_custom_type(&same, &stored),
+            validate_batch(std::slice::from_ref(&same), &stored),
+            validate_batch(&[filed("a", finance), filed("A", finance)], &stored),
+        ] {
+            assert!(
+                matches!(result, Err(DomainError::Conflict(_))),
+                "{result:?}"
+            );
+        }
+        // Changing only the case of its own name is fine.
+        let renamed = CustomTypeDto {
+            id: stored[0].id,
+            ..same
+        };
+        validate_custom_type(&renamed, &stored).unwrap();
     }
 
     #[test]

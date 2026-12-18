@@ -479,3 +479,215 @@ async fn enum_types_are_reusable() {
         .await;
     assert_eq!(made[0]["fields"][0]["field_type"]["type_id"], made[1]["id"]);
 }
+
+const FOLDERS: &str = "/api/v1/type-folders";
+
+impl Api {
+    async fn folder(&self, name: &str, parent_id: Option<&str>) -> String {
+        let body = json!({ "name": name, "parent_id": parent_id });
+        let dto = self
+            .expect(Method::POST, FOLDERS, Some(body), StatusCode::CREATED)
+            .await;
+        dto["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn get(&self, uri: &str) -> Value {
+        self.expect(Method::GET, uri, None, StatusCode::OK).await
+    }
+}
+
+fn filed(name: &str, folder_id: Option<&str>) -> Value {
+    json!({ "name": name, "folder_id": folder_id, "fields": [string("x")] })
+}
+
+#[tokio::test]
+async fn type_folders_crud() {
+    let api = Api::new().await;
+    let email = api.folder("  email ", None).await;
+    let sub = api.folder("sub", Some(&email)).await;
+    let finance = api.folder("finance", None).await;
+    api.folder("sub", Some(&finance)).await;
+
+    let list = api.get(FOLDERS).await;
+    assert_eq!(list_names(&list), ["email", "finance", "sub", "sub"]);
+    assert!(list[0].get("parent_id").is_none(), "{list}");
+
+    let missing = "00000000-0000-0000-0000-000000000000";
+    for (body, status) in [
+        (json!({ "name": " " }), StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            json!({ "name": "x", "parent_id": missing }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (json!({ "name": "EMAIL" }), StatusCode::CONFLICT),
+    ] {
+        let res = api.expect(Method::POST, FOLDERS, Some(body), status).await;
+        if status == StatusCode::CONFLICT {
+            assert_eq!(res["code"], "duplicate_folder_name");
+        }
+    }
+
+    let email_uri = format!("{FOLDERS}/{email}");
+    for (parent, status) in [
+        (&email, StatusCode::UNPROCESSABLE_ENTITY),
+        (&sub, StatusCode::UNPROCESSABLE_ENTITY),
+        (&finance, StatusCode::OK),
+    ] {
+        let body = json!({ "name": "mail", "parent_id": parent });
+        api.expect(Method::PUT, &email_uri, Some(body), status)
+            .await;
+    }
+    let list = api.get(FOLDERS).await;
+    let mail = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == email.as_str())
+        .unwrap();
+    assert_eq!(
+        (&mail["name"], &mail["parent_id"]),
+        (&json!("mail"), &json!(finance))
+    );
+
+    // Deleting `finance` moves both its folders to the root; `mail` keeps its own `sub`.
+    let finance_uri = format!("{FOLDERS}/{finance}");
+    api.expect(Method::DELETE, &finance_uri, None, StatusCode::NO_CONTENT)
+        .await;
+    api.expect(Method::DELETE, &finance_uri, None, StatusCode::NOT_FOUND)
+        .await;
+    let body = Some(json!({ "name": "x" }));
+    api.expect(Method::PUT, &finance_uri, body, StatusCode::NOT_FOUND)
+        .await;
+    api.expect(Method::DELETE, &email_uri, None, StatusCode::NO_CONTENT)
+        .await;
+    assert_eq!(list_names(&api.get(FOLDERS).await), ["sub", "sub (2)"]);
+
+    // Reading needs a token, writing needs full access.
+    let reader = api.app.api_token("read_only").await;
+    assert_eq!(
+        api.app.get(FOLDERS, Some(reader.clone())).await.status,
+        StatusCode::OK
+    );
+    let body = Some(json!({ "name": "x" }));
+    let res = api
+        .app
+        .send(Method::POST, FOLDERS, Some(reader), body)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn type_names_are_unique_within_their_folder() {
+    let api = Api::new().await;
+    let email = api.folder("email", None).await;
+    let finance = api.folder("finance", None).await;
+    let missing = "00000000-0000-0000-0000-000000000000";
+
+    let root = api.create(filed("result", None)).await;
+    assert!(root.get("folder_id").is_none(), "{root}");
+    let in_email = api.create(filed("result", Some(&email))).await;
+    assert_eq!(in_email["folder_id"], email.as_str());
+    let in_finance = api.create(filed("result", Some(&finance))).await;
+    for (body, status) in [
+        (filed("Result", Some(&email)), StatusCode::CONFLICT),
+        (
+            filed("other", Some(missing)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        api.expect(Method::POST, "/api/v1/types", Some(body), status)
+            .await;
+    }
+
+    // Batches follow the same rules.
+    let batch = |name: &str, folders: [Option<&str>; 2]| {
+        let item = |client_id: &str, folder_id| {
+            let mut item = filed(name, folder_id);
+            item["client_id"] = json!(client_id);
+            item
+        };
+        Some(json!({ "items": [
+            item("00000000-0000-4000-8000-000000000001", folders[0]),
+            item("00000000-0000-4000-8000-000000000002", folders[1]),
+        ] }))
+    };
+    let uri = "/api/v1/types/batch";
+    let made = api
+        .expect(
+            Method::POST,
+            uri,
+            batch("line", [Some(&email), Some(&finance)]),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(made[1]["folder_id"], finance.as_str());
+    for (name, folders, status) in [
+        ("pair", [Some(&*email); 2], StatusCode::CONFLICT),
+        ("LINE", [None, Some(&*email)], StatusCode::CONFLICT),
+        (
+            "pair",
+            [None, Some(missing)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        api.expect(Method::POST, uri, batch(name, folders), status)
+            .await;
+    }
+
+    // Moving: to root and back, refused when the name is taken or the folder is unknown.
+    let uri = |ty: &Value| format!("/api/v1/types/{}/folder", ty["id"].as_str().unwrap());
+    let line = &made[0];
+    let to = |folder: Option<&str>| Some(json!({ "folder_id": folder }));
+    let moved = api
+        .expect(Method::PATCH, &uri(line), to(None), StatusCode::OK)
+        .await;
+    assert!(moved.get("folder_id").is_none(), "{moved}");
+    assert_eq!(moved["fields"], line["fields"]);
+    let moved = api
+        .expect(Method::PATCH, &uri(line), to(Some(&email)), StatusCode::OK)
+        .await;
+    assert_eq!(moved["folder_id"], email.as_str());
+    for (ty, folder, status) in [
+        (line, Some(&*finance), StatusCode::CONFLICT),
+        (line, Some(missing), StatusCode::UNPROCESSABLE_ENTITY),
+        (&in_finance, None, StatusCode::CONFLICT),
+        (&json!({ "id": missing }), None, StatusCode::NOT_FOUND),
+    ] {
+        api.expect(Method::PATCH, &uri(ty), to(folder), status)
+            .await;
+    }
+
+    // Deleting a folder renames what collides; references by id survive.
+    let body = json!({ "name": "wf", "input_type_id": in_email["id"] });
+    let workflow = api
+        .expect(
+            Method::POST,
+            "/api/v1/workflows",
+            Some(body),
+            StatusCode::CREATED,
+        )
+        .await;
+    let holder = api
+        .create(json!({ "name": "holder", "fields": [
+            { "name": "r", "field_type": { "kind": "struct", "type_id": in_email["id"] } },
+        ] }))
+        .await;
+    api.expect(
+        Method::DELETE,
+        &format!("{FOLDERS}/{email}"),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let path = |kind: &str, dto: &Value| format!("/api/v1/{kind}/{}", dto["id"].as_str().unwrap());
+    let ty = api.get(&path("types", &in_email)).await;
+    assert_eq!(ty["name"], "result_2");
+    assert!(ty.get("folder_id").is_none(), "{ty}");
+    let workflow = api.get(&path("workflows", &workflow)).await;
+    assert_eq!(workflow["input_type_id"], in_email["id"]);
+    let schema = api.get(&format!("{}/schema", path("types", &holder))).await;
+    assert_eq!(
+        schema["properties"]["r"]["properties"]["x"]["type"],
+        "string"
+    );
+}

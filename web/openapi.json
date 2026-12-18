@@ -3848,6 +3848,174 @@
         }
       }
     },
+    "/api/v1/type-folders": {
+      "get": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Every type folder, by name. `parent_id` gives the tree.",
+        "operationId": "list_type_folders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TypeFolderDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "types"
+        ],
+        "operationId": "create_type_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TypeFolderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypeFolderDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate_folder_name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/type-folders/{id}": {
+      "put": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Renames and/or moves a type folder.",
+        "operationId": "update_type_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TypeFolderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypeFolderDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate_folder_name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Deletes a type folder. Its types and subfolders move up to its parent; where a name is\ntaken there, a type gets a `_2` suffix and a subfolder a ` (2)` suffix.",
+        "operationId": "delete_type_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/types": {
       "get": {
         "tags": [
@@ -3897,7 +4065,7 @@
             }
           },
           "409": {
-            "description": "Name already used",
+            "description": "Name already used in the folder",
             "content": {
               "application/json": {
                 "schema": {
@@ -4014,7 +4182,7 @@
         "tags": [
           "types"
         ],
-        "summary": "Replaces a type (name, description and fields).",
+        "summary": "Replaces a type (name, description, folder and fields). Leaving `folder_id` out moves it\nto the root.",
         "operationId": "update_type",
         "parameters": [
           {
@@ -4106,6 +4274,76 @@
           },
           "409": {
             "description": "Nested in another type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/types/{id}/folder": {
+      "patch": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Moves a type to a folder without touching its contents.",
+        "operationId": "move_type_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveTypeFolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomTypeDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Name already used in the folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown folder",
             "content": {
               "application/json": {
                 "schema": {
@@ -5924,6 +6162,14 @@
             },
             "description": "Empty for enums."
           },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional folder (`None` = root)."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -5964,12 +6210,20 @@
             },
             "description": "Structs need at least one field."
           },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional folder (`None` = root)."
+          },
           "kind": {
             "$ref": "#/components/schemas/CustomTypeKind"
           },
           "name": {
             "type": "string",
-            "description": "Letters, digits, `_` and `-`; at most 64 characters; unique."
+            "description": "Letters, digits, `_` and `-`; at most 64 characters; unique within its folder\n(ignoring case)."
           }
         }
       },
@@ -7281,6 +7535,20 @@
           "contains"
         ]
       },
+      "MoveTypeFolderRequest": {
+        "type": "object",
+        "description": "Body of `PATCH /types/{id}/folder`.",
+        "properties": {
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Target folder, or `null` to move the type to root."
+          }
+        }
+      },
       "MoveWorkflowFolderRequest": {
         "type": "object",
         "description": "Body of `PATCH /workflows/{id}/folder`.",
@@ -8500,6 +8768,62 @@
           },
           "required": {
             "type": "boolean"
+          }
+        }
+      },
+      "TypeFolderDto": {
+        "type": "object",
+        "description": "A folder of Complex Types. Folders only organize the list and scope type names: types are\nalways referenced by id.",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Parent folder (`None` = root)."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TypeFolderInput": {
+        "type": "object",
+        "description": "Body of `POST /type-folders` and `PUT /type-folders/{id}` (full replacement).",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique among its siblings (ignoring case)."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Parent folder (`None` = root)."
           }
         }
       },

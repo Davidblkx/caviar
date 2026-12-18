@@ -367,6 +367,7 @@ mod tests {
             description: String::new(),
             kind: CustomTypeKind::Struct,
             enum_values: Vec::new(),
+            folder_id: None,
             fields: vec![
                 TypeFieldSpec {
                     name: "provider".into(),

@@ -1,4 +1,6 @@
 use caviar_storage::{SqlitePool, connect_in_memory, connect_sqlite};
+use sqlx::migrate::Migrator;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tempfile::TempDir;
 
 const TS: &str = "2026-01-01T00:00:00.000000Z";
@@ -108,6 +110,7 @@ async fn all_tables_exist() {
         "provider_category_mappings",
         "sessions",
         "stored_files",
+        "type_folders",
         "users",
         "workflow_folders",
         "workflows",
@@ -212,6 +215,70 @@ async fn check_constraints_reject_invalid_values() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
+}
+
+#[tokio::test]
+async fn type_folders_migration_keeps_types_and_references() {
+    let dir = TempDir::new().unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(dir.path().join("old.db"))
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let all = sqlx::migrate!("./migrations");
+    let before =
+        Migrator::with_migrations(all.iter().filter(|m| m.version < 10).cloned().collect());
+    before.run(&pool).await.unwrap();
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO custom_types (id, name, kind, fields_json, enum_values_json, created_at, updated_at)
+             VALUES ('t', 'Status', 'enum', '[]', '[1]', '{TS}', '{TS}')"
+        ),
+    )
+    .await
+    .unwrap();
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO workflows (id, name, status, definition_json, input_type_id, created_at, updated_at)
+             VALUES ('w', 'n', 'inactive', '{{}}', 't', '{TS}', '{TS}')"
+        ),
+    )
+    .await
+    .unwrap();
+
+    all.run(&pool).await.unwrap();
+    let row: (String, String, String, Option<String>) =
+        sqlx::query_as("SELECT name, kind, enum_values_json, folder_id FROM custom_types")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("Status".into(), "enum".into(), "[1]".into(), None));
+    let input_type = async || -> Option<String> {
+        sqlx::query_scalar("SELECT input_type_id FROM workflows")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(input_type().await.as_deref(), Some("t"));
+
+    // Foreign keys are enforced again, against the rebuilt table.
+    let broken: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(broken.is_empty(), "{broken:?}");
+    let err = exec(&pool, "UPDATE custom_types SET folder_id = 'nope'")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
+    exec(&pool, "DELETE FROM custom_types").await.unwrap();
+    assert_eq!(input_type().await, None);
 }
 
 #[tokio::test]
