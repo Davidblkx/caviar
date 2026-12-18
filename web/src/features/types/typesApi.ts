@@ -1,10 +1,10 @@
-// Query hooks for global Complex Types (`/api/v1/types`). The "types" key is invalidated by
-// the SSE `domain.changed` event the server sends after every change.
+// Query hooks for global Complex Types (`/api/v1/types`) and their folders. The "types" key
+// (and so ["types", "folders"]) is invalidated by the SSE `domain.changed` event the server sends after every change.
 
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, call } from "../../api/client.ts";
-import type { BatchCreateTypesRequest, CustomType, CustomTypeInput } from "../../api/types.ts";
+import type { BatchCreateTypesRequest, CustomType, CustomTypeInput, TypeFolder, TypeFolderInput } from "../../api/types.ts";
 
 export function useCustomTypes() {
   return useQuery({
@@ -17,6 +17,19 @@ export function useCustomTypes() {
 export function useTypesById(): Map<string, CustomType> {
   const types = useCustomTypes();
   return useMemo(() => new Map((types.data ?? []).map((t) => [t.id, t])), [types.data]);
+}
+
+export function useTypeFolders() {
+  return useQuery({
+    queryKey: ["types", "folders"],
+    queryFn: () => call(api.GET("/api/v1/type-folders")),
+  });
+}
+
+/** Every type folder by id (empty while loading). */
+export function useTypeFoldersById(): Map<string, TypeFolder> {
+  const folders = useTypeFolders();
+  return useMemo(() => new Map((folders.data ?? []).map((f) => [f.id, f])), [folders.data]);
 }
 
 function useInvalidateTypes() {
@@ -54,6 +67,42 @@ export function useDeleteCustomType() {
   const onSettled = useInvalidateTypes();
   return useMutation({
     mutationFn: (id: string) => call(api.DELETE("/api/v1/types/{id}", { params: { path: { id } } })),
+    onSettled,
+  });
+}
+
+export function useMoveCustomTypeFolder() {
+  const onSettled = useInvalidateTypes();
+  return useMutation({
+    mutationFn: ({ id, folder_id }: { id: string; folder_id: string | null }) =>
+      call(api.PATCH("/api/v1/types/{id}/folder", { params: { path: { id } }, body: { folder_id } })),
+    onSettled,
+  });
+}
+
+export function useCreateTypeFolder() {
+  const onSettled = useInvalidateTypes();
+  return useMutation({
+    mutationFn: (body: TypeFolderInput) => call(api.POST("/api/v1/type-folders", { body })),
+    onSettled,
+  });
+}
+
+/** Renames and/or moves a folder. */
+export function useUpdateTypeFolder() {
+  const onSettled = useInvalidateTypes();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: TypeFolderInput }) =>
+      call(api.PUT("/api/v1/type-folders/{id}", { params: { path: { id } }, body })),
+    onSettled,
+  });
+}
+
+/** Deletes a folder; its types and subfolders move up to its parent. */
+export function useDeleteTypeFolder() {
+  const onSettled = useInvalidateTypes();
+  return useMutation({
+    mutationFn: (id: string) => call(api.DELETE("/api/v1/type-folders/{id}", { params: { path: { id } } })),
     onSettled,
   });
 }

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, ArrowLeft, Braces, Plus, Trash2 } from "lucide-react";
 import type { CustomType, TypeFieldKind } from "../../api/types.ts";
 import Drawer from "../../components/Drawer.tsx";
+import { FolderSelect } from "../../components/FolderModals.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { Button, ErrorBanner, Field, Spinner, inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
 import {
@@ -11,19 +12,23 @@ import {
   inferTypesFromJson,
   newClientId,
   suggestRootName,
+  takenTypeNames,
+  typeNameKey,
   validateDrafts,
   type DraftField,
   type InferredTypeDraft,
 } from "./jsonInfer.ts";
 import { EnumValuesInput } from "./TypeFormDrawer.tsx";
 import { KINDS, TYPE_NAME_RE, blankKind, type Kind, type TypesById } from "./typeModel.ts";
-import { useBatchCreateCustomTypes, useCustomTypes, useTypesById } from "./typesApi.ts";
+import { useBatchCreateCustomTypes, useCustomTypes, useTypeFolders, useTypesById } from "./typesApi.ts";
 
 export interface JsonImportDrawerProps {
   /** Pre-filled JSON text (e.g. from a node's output in Job History or Studio Debug). */
   initialJson?: string;
   /** Suggested root type name (e.g. "ParseInvoiceOutput"). */
   initialRootName?: string;
+  /** Folder the types are created in unless another is chosen. */
+  defaultFolderId?: string | null;
   /** Called after the batch is created; `created[0]` is always the root type. */
   onCreated?: (created: CustomType[]) => void;
   onClose: () => void;
@@ -58,17 +63,20 @@ type Step = "input" | "review";
 function ImportForm({
   initialJson,
   initialRootName,
+  defaultFolderId = null,
   onCreated,
   onClose,
   typesById,
 }: JsonImportDrawerProps & { typesById: TypesById }) {
   const toast = useToast();
   const batch = useBatchCreateCustomTypes();
+  const folders = useTypeFolders();
+  const [targetFolderId, setTargetFolderId] = useState<string | null>(defaultFolderId);
   const [rawJson, setRawJson] = useState(initialJson ?? "");
   const [rootName, setRootName] = useState(initialRootName ?? "");
   // Inference runs once on open for pre-filled JSON, then on "Analyze".
   const [initial] = useState(() =>
-    initialJson ? inferTypesFromJson(initialJson, initialRootName ?? "ImportedType", typesById) : null,
+    initialJson ? inferTypesFromJson(initialJson, initialRootName ?? "ImportedType", typesById, defaultFolderId) : null,
   );
   const [step, setStep] = useState<Step>(initial?.ok ? "review" : "input");
   const [inputError, setInputError] = useState<string | null>(initial && !initial.ok ? initial.error : null);
@@ -78,7 +86,7 @@ function ImportForm({
   const [touched, setTouched] = useState(false);
 
   const active = useMemo(() => activeDraftIds(drafts), [drafts]);
-  const errors = useMemo(() => validateDrafts(drafts, typesById), [drafts, typesById]);
+  const errors = useMemo(() => validateDrafts(drafts, typesById, targetFolderId), [drafts, typesById, targetFolderId]);
   const existing = useMemo(
     () => [...typesById.values()].filter((t) => t.kind === "struct").sort((a, b) => a.name.localeCompare(b.name)),
     [typesById],
@@ -91,7 +99,7 @@ function ImportForm({
       setStep("review");
       return;
     }
-    const result = inferTypesFromJson(rawJson, rootName || "ImportedType", typesById);
+    const result = inferTypesFromJson(rawJson, rootName || "ImportedType", typesById, targetFolderId);
     if (!result.ok) {
       setInputError(result.error);
       return;
@@ -106,7 +114,7 @@ function ImportForm({
   const create = () => {
     setTouched(true);
     if (Object.keys(errors).length > 0 || toCreate.length === 0) return;
-    batch.mutate(buildBatchPayload(drafts), {
+    batch.mutate(buildBatchPayload(drafts, targetFolderId), {
       onSuccess: (created) => {
         const [root] = created;
         if (root) {
@@ -123,6 +131,11 @@ function ImportForm({
     setDrafts((all) => all.map((d) => (d.clientId === clientId ? { ...d, ...patch } : d)));
 
   const innerCount = toCreate.filter((d) => !d.isRoot).length;
+  const folderField = (
+    <Field label="Folder">
+      <FolderSelect folders={folders.data ?? []} value={targetFolderId} onChange={setTargetFolderId} />
+    </Field>
+  );
   const reusedCount = drafts.filter((d) => d.reuseTypeId !== null).length;
 
   return (
@@ -162,6 +175,7 @@ function ImportForm({
               placeholder="InvoiceExtract"
             />
           </Field>
+          {folderField}
           <Field
             label="JSON sample"
             required
@@ -185,6 +199,7 @@ function ImportForm({
             {toCreate.length} type{toCreate.length === 1 ? "" : "s"} to create (1 root, {innerCount} inner)
             {reusedCount > 0 && `, reusing ${reusedCount} existing`}. Review names and fields before creating.
           </p>
+          {folderField}
           {drafts.map((d) => (
             <DraftCard
               key={d.clientId}
@@ -192,6 +207,7 @@ function ImportForm({
               drafts={drafts}
               active={active}
               existing={existing}
+              targetFolderId={targetFolderId}
               typesById={typesById}
               errors={touched ? (errors[d.clientId] ?? []) : []}
               onChange={(patch) => updateDraft(d.clientId, patch)}
@@ -216,6 +232,7 @@ function DraftCard({
   drafts,
   active,
   existing,
+  targetFolderId,
   typesById,
   errors,
   onChange,
@@ -226,14 +243,15 @@ function DraftCard({
   active: Set<string>;
   /** Stored struct types. */
   existing: CustomType[];
+  targetFolderId: string | null;
   typesById: TypesById;
   errors: string[];
   onChange: (patch: Partial<InferredTypeDraft>) => void;
 }) {
   const skipped = !active.has(draft.clientId) && draft.reuseTypeId === null;
   const name = draft.name.trim();
-  const nameExists = [...typesById.values()].some((t) => t.name === name);
-  const nameDuplicated = drafts.some((o) => o.clientId !== draft.clientId && active.has(o.clientId) && o.name.trim() === name);
+  const nameExists = takenTypeNames(typesById, targetFolderId).has(typeNameKey(name));
+  const nameDuplicated = drafts.some((o) => o.clientId !== draft.clientId && active.has(o.clientId) && typeNameKey(o.name) === typeNameKey(name));
   const nameTaken = nameExists || nameDuplicated;
   const nameInvalid = !TYPE_NAME_RE.test(name);
 
@@ -307,7 +325,7 @@ function DraftCard({
       {nameTaken && !reusing && !skipped && (
         <p className="text-[11px] text-accent-red">
           {nameExists
-            ? `A type named "${name}" already exists: rename it or reuse that type.`
+            ? `A type named "${name}" already exists in this folder: rename it or reuse that type.`
             : `"${name}" is used by another type in this import: pick a distinct name.`}
         </p>
       )}

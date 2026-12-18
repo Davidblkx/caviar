@@ -42,7 +42,7 @@ This folder contains the self-contained implementation tasks for **v1.6: Conditi
 | 01 | [01-conditional-if-expression.md](./01-conditional-if-expression.md) | — | Backend `if(cond, then_val, else_val)` expression function (short-circuiting, strict `as_bool`, catalog, docs, tests) | ☑ |
 | 02 | [02-duration-input-helper.md](./02-duration-input-helper.md) | — | `NodeField.unit` (`seconds`), `deduplicate` overflow guard, Studio `DurationInput` for `ttl_secs`/`duration_secs`/`timeout_secs`/Retry (#13) | ☑ |
 | 03 | [03-type-folders-backend.md](./03-type-folders-backend.md) | — | Migration `0010`, `type_folders` CRUD, reparent-on-delete (`_2` type suffix), per-folder case-insensitive uniqueness, `PATCH /types/{id}/folder` (#14) | ☑ |
-| 04 | [04-type-folders-explorer-ui.md](./04-type-folders-explorer-ui.md) | 03 | Shared `FolderLike` utils/modals, `/types?folder=<id>` breadcrumb explorer, drag-and-drop, global search, `TypeFormDrawer`/`JsonImportDrawer` folder support (#14) | ☐ |
+| 04 | [04-type-folders-explorer-ui.md](./04-type-folders-explorer-ui.md) | 03 | Shared `FolderLike` utils/modals, `/types?folder=<id>` breadcrumb explorer, drag-and-drop, global search, `TypeFormDrawer`/`JsonImportDrawer` folder support (#14) | ☑ |
 | 05 | [05-type-path-disambiguation-ui.md](./05-type-path-disambiguation-ui.md) | 04 | Qualified `folder/name` display & sorting across `TypePicker`, `TypeSummary`, `StudioTypesDrawer`, `AwaitInputFieldsEditor`, `NodeInspector`, drawers (#14) | ☐ |
 
 ## Implementation Notes (deviations from the task files)
@@ -56,6 +56,10 @@ This folder contains the self-contained implementation tasks for **v1.6: Conditi
   - `move_folder` reports an unknown type (404) before an unknown folder (422).
   - A migration test upgrades a populated version 9 database and checks that types and `workflows.input_type_id` survive.
   - Names that only differ by case could coexist before v1.6 (the old constraint was case-sensitive). Such types still load, but saving either one returns 409 until it is renamed or moved.
+- **Task 04**:
+  - The drag-and-drop logic, breadcrumbs, search badge and folder counts of `WorkflowList.tsx` moved to `web/src/components/FolderExplorer.tsx` and are shared with `/types` instead of copied. `WorkflowList.tsx` behaves as before.
+  - Search on `/types` also lists matching folders (as `/workflows` does).
+  - `FolderModals.tsx` moved to `web/src/components/` and the workflow imports were updated (no re-exports).
 
 ## Standard Verification Checklist (Every Task)
 

@@ -1,31 +1,33 @@
-import { useState, type DragEvent, type ReactNode } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Clock, Copy, Folder, FolderInput, FolderPlus, Pencil, Play, Plus, Power, Search, Trash2, X, Zap } from "lucide-react";
+import { Clock, Copy, Folder, FolderInput, FolderPlus, Pencil, Play, Plus, Power, Search, Trash2, X, Zap } from "lucide-react";
 import { api, call, errorMessage } from "../../api/client.ts";
 import { useWorkflowFolders, useWorkflows } from "../../api/queries.ts";
 import type { Workflow, WorkflowFolder, WorkflowInput, WorkflowSummary } from "../../api/types.ts";
+import { FolderBadge, FolderCrumbs, folderContents, useFolderDrag, type DragEntry } from "../../components/FolderExplorer.tsx";
+import { FolderFormModal, MoveToFolderModal } from "../../components/FolderModals.tsx";
 import PageHeader from "../../components/PageHeader.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
 import { useToast } from "../../components/Toast.tsx";
+import { folderBreadcrumbs, folderPathLabel } from "../../lib/folderUtils.ts";
 import { relativeTime } from "../../lib/format.ts";
 import { useNow } from "../../lib/useNow.ts";
-import { FolderFormModal, MoveToFolderModal } from "./components/FolderModals.tsx";
 import ManualRunModal from "./components/ManualRunModal.tsx";
-import { folderBreadcrumbs, folderDescendantIds, folderPathLabel, uniqueWorkflowName } from "./folderUtils.ts";
+import { uniqueWorkflowName } from "./folderUtils.ts";
 
 /** A row that can be moved to another folder. */
-type Item = { kind: "workflow"; workflow: WorkflowSummary } | { kind: "folder"; folder: WorkflowFolder };
+type Item = DragEntry & ({ kind: "item"; workflow: WorkflowSummary } | { kind: "folder"; folder: WorkflowFolder });
+
+const workflowItem = (workflow: WorkflowSummary): Item => ({ kind: "item", id: workflow.id, parentId: workflow.folder_id ?? null, workflow });
+const folderItem = (folder: WorkflowFolder): Item => ({ kind: "folder", id: folder.id, parentId: folder.parent_id ?? null, folder });
 
 const DRAG_TYPE = "application/x-caviar-workflow-item";
 
-const itemName = (item: Item) => (item.kind === "workflow" ? item.workflow.name : item.folder.name);
-const itemParent = (item: Item) => (item.kind === "workflow" ? item.workflow.folder_id : item.folder.parent_id) ?? null;
+const itemName = (item: Item) => (item.kind === "item" ? item.workflow.name : item.folder.name);
 
 const folderUrl = (folderId: string | null) => (folderId ? `/workflows?folder=${folderId}` : "/workflows");
-
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 function inputOf(wf: Workflow): WorkflowInput {
   return {
@@ -57,9 +59,6 @@ export default function WorkflowList() {
   const [query, setQuery] = useState("");
   const [editingFolder, setEditingFolder] = useState<WorkflowFolder | "new" | null>(null);
   const [moving, setMoving] = useState<Item | null>(null);
-  const [dragged, setDragged] = useState<Item | null>(null);
-  // The hovered drop target; `undefined` when there is none (`null` is the root).
-  const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
 
   const allFolders = folders.data ?? [];
   const allWorkflows = workflows.data ?? [];
@@ -164,7 +163,7 @@ export default function WorkflowList() {
 
   const move = (item: Item, target: string | null) =>
     act("move", async () => {
-      if (item.kind === "workflow") {
+      if (item.kind === "item") {
         await call(
           api.PATCH("/api/v1/workflows/{id}/folder", { params: { path: { id: item.workflow.id } }, body: { folder_id: target } }),
         );
@@ -182,62 +181,7 @@ export default function WorkflowList() {
 
   // ---------------------------------------------------------------- drag and drop
 
-  const canDrop = (target: string | null): boolean => {
-    if (!dragged || itemParent(dragged) === target) return false;
-    return dragged.kind === "workflow" || target === null || !folderDescendantIds(dragged.folder.id, allFolders).has(target);
-  };
-
-  const dragProps = (item: Item) => ({
-    draggable: true,
-    onDragStart: (e: DragEvent) => {
-      e.dataTransfer.setData(DRAG_TYPE, itemName(item));
-      e.dataTransfer.effectAllowed = "move";
-      setDragged(item);
-    },
-    onDragEnd: () => {
-      setDragged(null);
-      setDropTarget(undefined);
-    },
-  });
-
-  const dropProps = (target: string | null) => ({
-    onDragOver: (e: DragEvent) => {
-      if (!canDrop(target)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      setDropTarget(target);
-    },
-    onDragLeave: (e: DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-        setDropTarget((cur) => (cur === target ? undefined : cur));
-      }
-    },
-    onDrop: (e: DragEvent) => {
-      if (!dragged || !canDrop(target)) return;
-      e.preventDefault();
-      const item = dragged;
-      setDragged(null);
-      setDropTarget(undefined);
-      void move(item, target);
-    },
-  });
-  const dropClass = (target: string | null) => (dropTarget === target ? "bg-accent-blue/10 ring-1 ring-accent-blue ring-inset" : "");
-
-  const crumb = (id: string | null, label: string) => {
-    const here = id === currentId;
-    return (
-      <Link
-        to={folderUrl(id)}
-        draggable={false}
-        onClick={() => setQuery("")}
-        aria-current={here ? "page" : undefined}
-        className={`max-w-56 truncate rounded px-1.5 py-1 ${here ? "font-medium text-bright" : "text-muted hover:text-accent-blue"} ${dropClass(id)}`}
-        {...dropProps(id)}
-      >
-        {label}
-      </Link>
-    );
-  };
+  const drag = useFolderDrag<Item>(DRAG_TYPE, allFolders, (item, target) => void move(item, target));
 
   const error = workflows.error ?? folders.error;
   const retry = () => void Promise.all([workflows.refetch(), folders.refetch()]);
@@ -259,15 +203,7 @@ export default function WorkflowList() {
       />
       <div className="flex flex-col gap-3 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <nav aria-label="Folder path" className="flex min-w-0 flex-wrap items-center text-[13px]">
-            {crumb(null, "Workflows")}
-            {crumbs.map((f) => (
-              <span key={f.id} className="flex min-w-0 items-center">
-                <ChevronRight className="size-3.5 shrink-0 text-muted" aria-hidden />
-                {crumb(f.id, f.name)}
-              </span>
-            ))}
-          </nav>
+          <FolderCrumbs rootLabel="Workflows" path={crumbs} urlOf={folderUrl} onNavigate={() => setQuery("")} drag={drag} />
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted" aria-hidden />
             <input
@@ -325,9 +261,9 @@ export default function WorkflowList() {
                 {shownFolders.map((f) => (
                   <tr
                     key={f.id}
-                    className={`border-b border-subtle last:border-0 hover:bg-hover/50 ${dropClass(f.id)}`}
-                    {...dragProps({ kind: "folder", folder: f })}
-                    {...dropProps(f.id)}
+                    className={`border-b border-subtle last:border-0 hover:bg-hover/50 ${drag.dropClass(f.id)}`}
+                    {...drag.dragProps(folderItem(f))}
+                    {...drag.dropProps(f.id)}
                   >
                     <td className="max-w-[360px] px-4 py-2.5">
                       <Link
@@ -339,18 +275,19 @@ export default function WorkflowList() {
                         <Folder className="size-4 shrink-0 text-accent-amber" aria-hidden />
                         <span className="truncate">{f.name}</span>
                       </Link>
-                      {searching && <FolderBadge folderId={f.parent_id ?? null} label={folderPathLabel(f.parent_id ?? null, folderMap)} onOpen={() => setQuery("")} />}
+                      {searching && <FolderBadge to={folderUrl(f.parent_id ?? null)} label={folderPathLabel(f.parent_id ?? null, folderMap)} onOpen={() => setQuery("")} />}
                     </td>
                     <td colSpan={4} className="px-2 py-2.5 text-xs text-muted">
                       {folderContents(
                         allFolders.filter((c) => c.parent_id === f.id).length,
                         allWorkflows.filter((w) => w.folder_id === f.id).length,
+                        "workflow",
                       )}
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="flex justify-end gap-1">
                         <Button size="sm" variant="ghost" icon={Pencil} title="Rename" aria-label={`Rename folder ${f.name}`} onClick={() => setEditingFolder(f)} />
-                        <Button size="sm" variant="ghost" icon={FolderInput} title="Move to folder" aria-label={`Move folder ${f.name}`} onClick={() => setMoving({ kind: "folder", folder: f })} />
+                        <Button size="sm" variant="ghost" icon={FolderInput} title="Move to folder" aria-label={`Move folder ${f.name}`} onClick={() => setMoving(folderItem(f))} />
                         <Button size="sm" variant="ghost" icon={Trash2} busy={busy === `folder:${f.id}`} title="Delete" aria-label={`Delete folder ${f.name}`} className="hover:text-accent-red" onClick={() => removeFolder(f)} />
                       </div>
                     </td>
@@ -359,13 +296,13 @@ export default function WorkflowList() {
                 {shownWorkflows.map((w) => {
                   const issues = w.validation_errors.length;
                   return (
-                    <tr key={w.id} className="border-b border-subtle last:border-0 hover:bg-hover/50" {...dragProps({ kind: "workflow", workflow: w })}>
+                    <tr key={w.id} className="border-b border-subtle last:border-0 hover:bg-hover/50" {...drag.dragProps(workflowItem(w))}>
                       <td className="max-w-[360px] px-4 py-2.5">
                         <Link to={`/workflows/${w.id}`} draggable={false} className="block truncate font-medium text-bright hover:text-accent-blue">
                           {w.name}
                         </Link>
                         {w.description && <span className="block truncate text-xs text-muted">{w.description}</span>}
-                        {searching && <FolderBadge folderId={w.folder_id ?? null} label={folderPathLabel(w.folder_id ?? null, folderMap)} onOpen={() => setQuery("")} />}
+                        {searching && <FolderBadge to={folderUrl(w.folder_id ?? null)} label={folderPathLabel(w.folder_id ?? null, folderMap)} onOpen={() => setQuery("")} />}
                       </td>
                       <td className="px-2 py-2.5">
                         <div className="flex items-center gap-1.5">
@@ -417,7 +354,7 @@ export default function WorkflowList() {
                             onClick={() => void toggle(w)}
                           />
                           <Button size="sm" variant="ghost" icon={Copy} busy={busy === `dup:${w.id}`} title="Duplicate" aria-label={`Duplicate ${w.name}`} onClick={() => void duplicate(w)} />
-                          <Button size="sm" variant="ghost" icon={FolderInput} title="Move to folder" aria-label={`Move ${w.name}`} onClick={() => setMoving({ kind: "workflow", workflow: w })} />
+                          <Button size="sm" variant="ghost" icon={FolderInput} title="Move to folder" aria-label={`Move ${w.name}`} onClick={() => setMoving(workflowItem(w))} />
                           <Button size="sm" variant="ghost" icon={Trash2} busy={busy === `del:${w.id}`} title="Delete" aria-label={`Delete ${w.name}`} className="hover:text-accent-red" onClick={() => remove(w)} />
                         </div>
                       </td>
@@ -441,8 +378,8 @@ export default function WorkflowList() {
       {moving && (
         <MoveToFolderModal
           title={`Move “${itemName(moving)}”`}
-          currentFolderId={itemParent(moving)}
-          excludeFolderId={moving.kind === "folder" ? moving.folder.id : undefined}
+          currentFolderId={moving.parentId}
+          excludeFolderId={moving.kind === "folder" ? moving.id : undefined}
           folders={allFolders}
           onClose={() => setMoving(null)}
           onMove={(target) => move(moving, target)}
@@ -450,25 +387,5 @@ export default function WorkflowList() {
       )}
       {running && <ManualRunModal workflowId={running.id} workflowName={running.name} inputTypeId={running.input_type_id} onClose={() => setRunning(null)} />}
     </>
-  );
-}
-
-function folderContents(folders: number, workflows: number): ReactNode {
-  if (folders + workflows === 0) return "Empty";
-  return [...(folders ? [count(folders, "folder")] : []), ...(workflows ? [count(workflows, "workflow")] : [])].join(" · ");
-}
-
-/** Where a search result lives; opens that folder. */
-function FolderBadge({ folderId, label, onOpen }: { folderId: string | null; label: string; onOpen: () => void }) {
-  return (
-    <Link
-      to={folderUrl(folderId)}
-      draggable={false}
-      onClick={onOpen}
-      className="mt-0.5 inline-flex max-w-full items-center gap-1 text-[11px] text-muted hover:text-accent-blue"
-    >
-      <Folder className="size-3 shrink-0" aria-hidden />
-      <span className="truncate">{label}</span>
-    </Link>
   );
 }

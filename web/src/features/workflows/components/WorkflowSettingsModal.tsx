@@ -5,7 +5,7 @@ import type { EventCatalogEntry } from "../../../api/types.ts";
 import { Button, Field, Modal, inputClass, inputCls, textareaClass } from "../../../components/ui.tsx";
 import TypePicker from "../../types/TypePicker.tsx";
 import { useCustomTypes } from "../../types/typesApi.ts";
-import { FolderSelect } from "./FolderModals.tsx";
+import { FolderSelect } from "../../../components/FolderModals.tsx";
 
 export interface WorkflowMeta {
   name: string;

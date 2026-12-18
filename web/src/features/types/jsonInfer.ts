@@ -96,14 +96,22 @@ export function suggestTypeName(rawKey: string, singularize = false): string {
   return TYPE_NAME_RE.test(name) ? name : singularize ? "Item" : "Record";
 }
 
-/** `base`, or `base2`, `base3`… — the first not in `taken` (which it is added to). */
+/** How the server compares type names. */
+export const typeNameKey = (name: string): string => name.trim().toLowerCase();
+
+/** Keys of the type names taken in a folder (`null` = root): other folders may reuse them. */
+export function takenTypeNames(types: TypesById, folderId: string | null): Set<string> {
+  return new Set([...types.values()].filter((t) => (t.folder_id ?? null) === folderId).map((t) => typeNameKey(t.name)));
+}
+
+/** `base`, or `base2`, `base3`… — the first whose key is not in `taken` (which gets it). */
 export function allocateUniqueName(base: string, taken: Set<string>): string {
   let name = base;
-  for (let n = 2; taken.has(name); n++) {
+  for (let n = 2; taken.has(typeNameKey(name)); n++) {
     const suffix = String(n);
     name = `${base.slice(0, 64 - suffix.length)}${suffix}`;
   }
-  taken.add(name);
+  taken.add(typeNameKey(name));
   return name;
 }
 
@@ -235,9 +243,14 @@ function inferKind(samples: unknown[], key: string, depth: number, ctx: Ctx, sin
 /**
  * Drafts for `rawJson` (an object, or a non-empty array of sample objects whose keys are
  * merged: keys missing or `null` in any sample become optional). `drafts[0]` is the root.
- * Suggested names never collide with `existingTypes` or each other.
+ * Suggested names never collide with each other or with the types in the target folder.
  */
-export function inferTypesFromJson(rawJson: string, rootName: string, existingTypes: TypesById): InferResult {
+export function inferTypesFromJson(
+  rawJson: string,
+  rootName: string,
+  existingTypes: TypesById,
+  targetFolderId: string | null = null,
+): InferResult {
   let value: unknown;
   try {
     value = JSON.parse(rawJson);
@@ -257,7 +270,7 @@ export function inferTypesFromJson(rawJson: string, rootName: string, existingTy
   if (samples.every((s) => Object.keys(s).length === 0)) {
     return { ok: false, error: "The object has no keys: a type needs at least one field." };
   }
-  const ctx: Ctx = { drafts: [], taken: new Set([...existingTypes.values()].map((t) => t.name)) };
+  const ctx: Ctx = { drafts: [], taken: takenTypeNames(existingTypes, targetFolderId) };
   const trimmed = rootName.trim();
   const root = TYPE_NAME_RE.test(trimmed) ? trimmed : suggestTypeName(trimmed || "ImportedType");
   inferStruct(samples, root, true, 0, ctx);
@@ -304,12 +317,16 @@ export function activeDraftIds(drafts: InferredTypeDraft[]): Set<string> {
  * Problems per draft (`clientId` → messages) among the drafts that will be created; an
  * empty object means the batch is valid.
  */
-export function validateDrafts(drafts: InferredTypeDraft[], existingTypes: TypesById): Record<string, string[]> {
+export function validateDrafts(
+  drafts: InferredTypeDraft[],
+  existingTypes: TypesById,
+  targetFolderId: string | null = null,
+): Record<string, string[]> {
   const active = activeDraftIds(drafts);
   const live = drafts.filter((d) => active.has(d.clientId));
-  const existingNames = new Set([...existingTypes.values()].map((t) => t.name));
+  const existingNames = takenTypeNames(existingTypes, targetFolderId);
   const nameCounts = new Map<string, number>();
-  for (const d of live) nameCounts.set(d.name.trim(), (nameCounts.get(d.name.trim()) ?? 0) + 1);
+  for (const d of live) nameCounts.set(typeNameKey(d.name), (nameCounts.get(typeNameKey(d.name)) ?? 0) + 1);
   const draftIds = new Set(drafts.map((d) => d.clientId));
 
   const errors: Record<string, string[]> = {};
@@ -317,8 +334,8 @@ export function validateDrafts(drafts: InferredTypeDraft[], existingTypes: Types
     const out: string[] = [];
     const name = d.name.trim();
     if (!TYPE_NAME_RE.test(name)) out.push("Type name must be 1–64 letters, digits, _ or -");
-    else if (existingNames.has(name)) out.push(`A type named "${name}" already exists`);
-    else if ((nameCounts.get(name) ?? 0) > 1) out.push(`"${name}" is used by another type in this import`);
+    else if (existingNames.has(typeNameKey(name))) out.push(`A type named "${name}" already exists in this folder`);
+    else if ((nameCounts.get(typeNameKey(name)) ?? 0) > 1) out.push(`"${name}" is used by another type in this import`);
     if (d.fields.length === 0) out.push("A type needs at least one field");
     const fieldNames = new Set<string>();
     for (const f of d.fields) {
@@ -383,11 +400,11 @@ function findDraftCycle(live: InferredTypeDraft[]): InferredTypeDraft[] | null {
 }
 
 /**
- * The `POST /types/batch` body: drafts to create (root first), with references to drafts
+ * The `POST /types/batch` body: drafts to create in the target folder (root first), with references to drafts
  * that reuse an existing type rewritten to that type's id, and inner drafts no longer
  * reachable from the root dropped.
  */
-export function buildBatchPayload(drafts: InferredTypeDraft[]): BatchCreateTypesRequest {
+export function buildBatchPayload(drafts: InferredTypeDraft[], targetFolderId: string | null = null): BatchCreateTypesRequest {
   const reuse = new Map<string, string>();
   for (const d of drafts) if (d.reuseTypeId !== null) reuse.set(d.clientId, d.reuseTypeId);
   const active = activeDraftIds(drafts);
@@ -398,6 +415,7 @@ export function buildBatchPayload(drafts: InferredTypeDraft[]): BatchCreateTypes
         client_id: d.clientId,
         name: d.name.trim(),
         description: d.description.trim(),
+        folder_id: targetFolderId,
         fields: d.fields.map(
           (f): TypeFieldSpec => ({
             name: f.name.trim(),

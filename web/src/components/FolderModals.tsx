@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { WorkflowFolder } from "../../../api/types.ts";
-import { Button, Field, Modal, inputClass } from "../../../components/ui.tsx";
-import { ROOT_LABEL, folderTreeOptions } from "../folderUtils.ts";
+import { Button, Field, Modal, inputClass } from "./ui.tsx";
+import { ROOT_LABEL, folderTreeOptions, type FolderLike } from "../lib/folderUtils.ts";
 
 /** Any folder by its path, or the root (`null`). */
 export function FolderSelect({
@@ -10,7 +9,7 @@ export function FolderSelect({
   excludeSubtreeOf,
   onChange,
 }: {
-  folders: WorkflowFolder[];
+  folders: readonly FolderLike[];
   value: string | null;
   /** Leave out this folder and everything inside it. */
   excludeSubtreeOf?: string;
@@ -40,13 +39,16 @@ export function FolderFormModal({
   folder,
   parentId,
   folders,
+  placeholder = "Finance",
   onClose,
   onSubmit,
 }: {
   /** The folder to rename; `null` creates one. */
-  folder: WorkflowFolder | null;
+  folder: FolderLike | null;
   parentId: string | null;
-  folders: WorkflowFolder[];
+  folders: readonly FolderLike[];
+  /** Example name. */
+  placeholder?: string;
   onClose: () => void;
   /** Resolves to whether it was saved; the modal then closes. */
   onSubmit: (name: string, parentId: string | null) => Promise<boolean>;
@@ -91,7 +93,7 @@ export function FolderFormModal({
         }}
       >
         <Field label="Name" required>
-          <input ref={input} className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Finance" />
+          <input ref={input} className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder={placeholder} />
         </Field>
         <Field label="Inside">
           <FolderSelect folders={folders} value={parent} excludeSubtreeOf={folder?.id} onChange={setParent} />
@@ -101,7 +103,7 @@ export function FolderFormModal({
   );
 }
 
-/** Picks where to move a workflow or folder. */
+/** Picks where to move an item or folder. */
 export function MoveToFolderModal({
   title,
   currentFolderId,
@@ -114,7 +116,7 @@ export function MoveToFolderModal({
   currentFolderId: string | null;
   /** The folder being moved, which cannot go inside itself. */
   excludeFolderId?: string;
-  folders: WorkflowFolder[];
+  folders: readonly FolderLike[];
   onClose: () => void;
   /** Resolves to whether it was moved; the modal then closes. */
   onMove: (targetFolderId: string | null) => Promise<boolean>;

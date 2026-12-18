@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import type { CustomType, CustomTypeInput, CustomTypeKind, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
 import Drawer from "../../components/Drawer.tsx";
+import { FolderSelect } from "../../components/FolderModals.tsx";
 import { Button, ErrorBanner, Field, JsonView, inputCls, inputClass } from "../../components/ui.tsx";
 import { TypeKindBadge } from "./TypeSummary.tsx";
 import {
@@ -15,6 +16,7 @@ import {
   type Kind,
   type TypesById,
 } from "./typeModel.ts";
+import { useTypeFolders } from "./typesApi.ts";
 
 interface Row {
   key: number;
@@ -55,6 +57,7 @@ export default function TypeFormDrawer({
   type,
   defaultKind = "struct",
   lockKind = false,
+  defaultFolderId = null,
   typesById,
   busy,
   error,
@@ -66,6 +69,8 @@ export default function TypeFormDrawer({
   defaultKind?: CustomTypeKind;
   /** Keep the kind fixed (used when creating a type from a kind-filtered picker). */
   lockKind?: boolean;
+  /** Folder a new type starts in. */
+  defaultFolderId?: string | null;
   typesById: TypesById;
   busy: boolean;
   error: unknown;
@@ -75,6 +80,8 @@ export default function TypeFormDrawer({
   const [name, setName] = useState(type?.name ?? "");
   const [description, setDescription] = useState(type?.description ?? "");
   const [kind, setKind] = useState<CustomTypeKind>(type?.kind ?? defaultKind);
+  const folders = useTypeFolders();
+  const [folderId, setFolderId] = useState<string | null>(type ? (type.folder_id ?? null) : defaultFolderId);
   const [nextKey, setNextKey] = useState(() => (type?.fields.length ?? 0) + 1);
   const [rows, setRows] = useState<Row[]>(() =>
     type ? type.fields.map((spec, i) => ({ key: i, spec })) : [{ key: 0, spec: blankField() }],
@@ -123,13 +130,13 @@ export default function TypeFormDrawer({
         : [],
     enum_values: kind === "enum" ? options.map((o) => ({ value: o.value.trim(), description: o.description.trim() })) : [],
   };
-  const body: CustomTypeInput = { name: name.trim(), description: description.trim(), kind, ...contents };
+  const body: CustomTypeInput = { name: name.trim(), description: description.trim(), kind, folder_id: folderId, ...contents };
   // Cheap to compute: rebuilt on every render while the preview is open.
   let schema: unknown = null;
   if (preview) {
     const id = type?.id ?? DRAFT_ID;
     const now = new Date().toISOString();
-    const draft: CustomType = { name: name.trim(), description: description.trim(), kind, ...contents, id, created_at: now, updated_at: now };
+    const draft: CustomType = { name: name.trim(), description: description.trim(), kind, folder_id: folderId, ...contents, id, created_at: now, updated_at: now };
     schema = compileSchema(id, new Map(typesById).set(id, draft));
   }
 
@@ -180,6 +187,9 @@ export default function TypeFormDrawer({
             <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it describes" />
           </Field>
         </div>
+        <Field label="Folder">
+          <FolderSelect folders={folders.data ?? []} value={folderId} onChange={setFolderId} />
+        </Field>
 
         {kind === "enum" && <OptionsEditor options={options} errors={touched ? optionErrors : []} onChange={setOptions} />}
 
