@@ -84,7 +84,9 @@ function ImportForm({
   const [inputError, setInputError] = useState<string | null>(initial && !initial.ok ? initial.error : null);
   const [drafts, setDrafts] = useState<InferredTypeDraft[]>(initial?.ok ? initial.drafts : []);
   // What the current drafts were inferred from: re-analyzing unchanged input keeps edits.
-  const [analyzed, setAnalyzed] = useState(initial?.ok ? `${initialRootName ?? ""}\n${initialJson}` : null);
+  const [analyzed, setAnalyzed] = useState(
+    initial?.ok ? `${defaultFolderId ?? ""}\n${initialRootName ?? ""}\n${initialJson}` : null,
+  );
   const [touched, setTouched] = useState(false);
 
   const active = useMemo(() => activeDraftIds(drafts), [drafts]);
@@ -96,7 +98,7 @@ function ImportForm({
   const toCreate = drafts.filter((d) => active.has(d.clientId));
 
   const analyze = () => {
-    const key = `${rootName}\n${rawJson}`;
+    const key = `${targetFolderId ?? ""}\n${rootName}\n${rawJson}`;
     if (key === analyzed && drafts.length > 0) {
       setStep("review");
       return;

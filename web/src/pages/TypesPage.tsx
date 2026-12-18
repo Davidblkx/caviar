@@ -11,6 +11,7 @@ import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../component
 import JsonImportDrawer from "../features/types/JsonImportDrawer.tsx";
 import TypeFormDrawer from "../features/types/TypeFormDrawer.tsx";
 import { TypeContents, TypeKindBadge, typeSize } from "../features/types/TypeSummary.tsx";
+import { typeQualifiedName } from "../features/types/typeModel.ts";
 import {
   useCreateCustomType,
   useCreateTypeFolder,
@@ -94,7 +95,7 @@ export default function TypesPage() {
   };
   const save = (body: CustomTypeInput) => {
     const done = (t: CustomType, verb: string) => {
-      toast({ kind: "success", message: `Type ${t.name} ${verb}` });
+      toast({ kind: "success", message: `Type ${typeQualifiedName(t, foldersById)} ${verb}` });
       setEditing(null);
     };
     if (editing === "new") create.mutate(body, { onSuccess: (t) => done(t, "created") });
@@ -113,8 +114,9 @@ export default function TypesPage() {
     }
   };
   const del = (t: CustomType) => {
-    if (!window.confirm(`Delete type ${t.name}? Workflows using it as their input type lose it.`)) return;
-    void attempt(remove.mutateAsync(t.id), `Type ${t.name} deleted`);
+    const label = typeQualifiedName(t, foldersById);
+    if (!window.confirm(`Delete type ${label}? Workflows using it as their input type lose it.`)) return;
+    void attempt(remove.mutateAsync(t.id), `Type ${label} deleted`);
   };
   const delFolder = (f: TypeFolder) => {
     const parent = folderPathLabel(f.parent_id, foldersById);

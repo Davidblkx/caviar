@@ -125,27 +125,30 @@ function TypeSection({
     <section className="flex flex-col gap-1.5">
       <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h3>
       <ul className="flex flex-col divide-y divide-subtle rounded border border-subtle">
-        {types.map((t) => (
-          <li key={t.id} className="flex items-start gap-2 px-3 py-2 hover:bg-hover/40">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onEdit(t)}
-                  className="truncate font-mono text-[13px] text-bright hover:text-accent-blue"
-                >
-                  {t.folder_id && <span className="text-muted">{typeFolderPath(t.folder_id, foldersById)}/</span>}
-                  {t.name}
-                </button>
-                <TypeKindBadge kind={t.kind} />
-                <span className="text-[11px] text-muted">{typeSize(t)}</span>
+        {types.map((t) => {
+          const folder = typeFolderPath(t.folder_id, foldersById);
+          return (
+            <li key={t.id} className="flex items-start gap-2 px-3 py-2 hover:bg-hover/40">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onEdit(t)}
+                    className="truncate font-mono text-[13px] text-bright hover:text-accent-blue"
+                  >
+                    {folder && <span className="text-muted">{folder}/</span>}
+                    {t.name}
+                  </button>
+                  <TypeKindBadge kind={t.kind} />
+                  <span className="text-[11px] text-muted">{typeSize(t)}</span>
+                </div>
+                {t.description && <p className="text-[12px] text-muted">{t.description}</p>}
+                <TypeContents type={t} typesById={typesById} />
               </div>
-              {t.description && <p className="text-[12px] text-muted">{t.description}</p>}
-              <TypeContents type={t} typesById={typesById} />
-            </div>
-            <Button size="sm" variant="ghost" icon={Pencil} onClick={() => onEdit(t)} aria-label={`Edit ${typeQualifiedName(t, foldersById)}`} />
-          </li>
-        ))}
+              <Button size="sm" variant="ghost" icon={Pencil} onClick={() => onEdit(t)} aria-label={`Edit ${typeQualifiedName(t, foldersById)}`} />
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
