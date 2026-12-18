@@ -320,6 +320,40 @@ async fn deduplicate_single_and_array_modes() {
     );
 }
 
+#[tokio::test]
+async fn deduplicate_rejects_an_out_of_range_ttl() {
+    let h = harness().await;
+    let wf = h
+        .workflow(
+            "ttl",
+            &[],
+            vec![
+                node(
+                    "seen",
+                    "deduplicate",
+                    json!({ "key": "k", "ttl_secs": "{{$input.ttl}}" }),
+                    &[("new", "done"), ("duplicate", "done")],
+                ),
+                node("done", "end", json!({}), &[]),
+            ],
+        )
+        .await;
+    // Too large for a duration, and too large to add to the current time.
+    for ttl in [i64::MAX, i64::MAX / 1000] {
+        let job = h.run(wf, json!({ "ttl": ttl })).await;
+        assert_eq!(h.status(job).await, JobStatus::Failed);
+        assert!(
+            h.live(job)
+                .await
+                .last_error
+                .unwrap()
+                .contains("`ttl_secs` is too large")
+        );
+    }
+    let job = h.run(wf, json!({ "ttl": 60 })).await;
+    assert_eq!(h.branch(job, "seen").await, "new");
+}
+
 // 4
 #[tokio::test]
 async fn delay_waits_then_continues() {

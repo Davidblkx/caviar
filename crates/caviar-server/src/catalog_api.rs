@@ -7,13 +7,14 @@ use caviar_core::events::EventCatalogEntry;
 use caviar_core::expr::{ExprError, Func, parse_expr};
 use caviar_core::interpolate::{InterpError, validate_template};
 use caviar_core::node::{
-    NodeBranch, NodeCatalogEntry, NodeCategory, NodeField, NodeFieldType, RetryPolicy,
+    NodeBranch, NodeCatalogEntry, NodeCategory, NodeField, NodeFieldType, NodeFieldUnit,
+    RetryPolicy,
 };
 use caviar_core::workflow::WorkflowRecord;
 use caviar_protocol::workflows::{
     EventCatalogEntryDto, ExpectedJsonKindDto, ExprFunctionDto, ExpressionModeDto, NodeBranchDto,
-    NodeCatalogEntryDto, NodeCategoryDto, NodeFieldDto, NodeFieldTypeDto, RetryPolicyDto,
-    ValidateExpressionRequest, ValidateExpressionResponse,
+    NodeCatalogEntryDto, NodeCategoryDto, NodeFieldDto, NodeFieldTypeDto, NodeFieldUnitDto,
+    RetryPolicyDto, ValidateExpressionRequest, ValidateExpressionResponse,
 };
 use caviar_storage::workflows::WorkflowRepo;
 use rr_value::RRValue;
@@ -47,6 +48,9 @@ pub fn field_dto(field: NodeField) -> NodeFieldDto {
         description: field.description,
         required: field.required,
         default: field.default.and_then(|v| serde_json::to_value(v).ok()),
+        unit: field.unit.map(|u| match u {
+            NodeFieldUnit::Seconds => NodeFieldUnitDto::Seconds,
+        }),
     }
 }
 

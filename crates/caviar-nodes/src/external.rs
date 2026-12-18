@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use caviar_core::node::{
-    Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T, NodeOutcome,
-    RetryPolicy,
+    Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T, NodeFieldUnit,
+    NodeOutcome, RetryPolicy,
 };
 use reqwest::{Method, StatusCode};
 use rr_value::RRValue;
@@ -365,7 +365,9 @@ impl Node for Request {
             NodeField::optional("headers", T::Map, "Request headers"),
             NodeField::optional("query", T::Map, "Query parameters"),
             NodeField::optional("body", T::Any, "Body: JSON for maps/arrays, text otherwise"),
-            NodeField::optional("timeout_secs", T::Int, "Timeout").with_default(30),
+            NodeField::optional("timeout_secs", T::Int, "Timeout")
+                .with_default(30)
+                .with_unit(NodeFieldUnit::Seconds),
             NodeField::optional("parse_json", T::Bool, "Parse a JSON response into `body`")
                 .with_default(true),
         ]

@@ -2200,10 +2200,16 @@ export interface components {
             description: string;
             name: string;
             required: boolean;
+            unit?: components["schemas"]["NodeFieldUnitDto"] | null;
             value_type: components["schemas"]["NodeFieldTypeDto"];
         };
         /** @enum {string} */
         NodeFieldTypeDto: "int" | "float" | "string" | "bool" | "array" | "map" | "any";
+        /**
+         * @description How Studio should display and edit a field's value.
+         * @enum {string}
+         */
+        NodeFieldUnitDto: "seconds";
         /** @description Editor position of a node. */
         NodeUiPositionDto: {
             /** Format: double */

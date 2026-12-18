@@ -3,6 +3,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use caviar_core::workflow::{WorkflowDefinition, WorkflowRecord};
 use caviar_protocol::workflows::WorkflowStatus;
+use caviar_server::catalog_api::field_dto;
 use caviar_storage::workflows::WorkflowRepo;
 use common::TestApp;
 use serde_json::json;
@@ -37,6 +38,26 @@ async fn node_catalog_lists_registered_nodes() {
         app.get("/api/v1/nodes/catalog", None).await.status,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[test]
+fn second_based_inputs_declare_their_unit() {
+    use caviar_core::node::Node;
+    use caviar_nodes::{external, flow};
+
+    let units = |node: &dyn Node| -> Vec<(String, serde_json::Value)> {
+        node.inputs()
+            .into_iter()
+            .map(|f| serde_json::to_value(field_dto(f)).unwrap())
+            .filter_map(|f| Some((f["name"].as_str()?.to_owned(), f.get("unit")?.clone())))
+            .collect()
+    };
+    // Fields without a unit leave the key out.
+    let seconds = |name: &str| vec![(name.to_owned(), json!("seconds"))];
+    assert_eq!(units(&flow::Deduplicate), seconds("ttl_secs"));
+    assert_eq!(units(&flow::Delay), seconds("duration_secs"));
+    let request = external::Request::new(caviar_server::http_client().unwrap());
+    assert_eq!(units(&request), seconds("timeout_secs"));
 }
 
 #[tokio::test]

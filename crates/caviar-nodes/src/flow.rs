@@ -6,7 +6,7 @@ use caviar_core::expr::{eval_bool, eval_expr, parse_expr};
 use caviar_core::interpolate::{resolve_str, resolve_value};
 use caviar_core::node::{
     ChildErrorPolicy, EmittedEvent, INVOKE_WORKFLOW_KEY, Node, NodeBranch, NodeCategory,
-    NodeContext, NodeField, NodeFieldType as T, NodeOutcome,
+    NodeContext, NodeField, NodeFieldType as T, NodeFieldUnit, NodeOutcome,
 };
 use caviar_core::workflow::{SWITCH_DEFAULT_BRANCH, switch_case_expression};
 use caviar_storage::dedup::DedupRepo;
@@ -358,7 +358,8 @@ impl Node for Deduplicate {
             NodeField::optional("key", T::String, "Single-item mode: the key to check"),
             NodeField::optional("items", T::Array, "Array mode: items to filter"),
             NodeField::optional("key_path", T::String, "Array mode: path of each item's key"),
-            NodeField::optional("ttl_secs", T::Int, "Forget keys after this many seconds"),
+            NodeField::optional("ttl_secs", T::Int, "Forget keys after this many seconds")
+                .with_unit(NodeFieldUnit::Seconds),
         ]
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
@@ -390,7 +391,15 @@ impl Node for Deduplicate {
             return NodeOutcome::fail("`ttl_secs` must be positive");
         }
         let now = caviar_storage::time::now();
-        let expires_at = ttl.map(|t| now + chrono::TimeDelta::seconds(t));
+        let expires_at = match ttl {
+            Some(t) => {
+                match chrono::TimeDelta::try_seconds(t).and_then(|d| now.checked_add_signed(d)) {
+                    Some(at) => Some(at),
+                    None => return NodeOutcome::fail("`ttl_secs` is too large"),
+                }
+            }
+            None => None,
+        };
         let metadata =
             serde_json::json!({ "job_id": ctx.job_id, "workflow_id": ctx.workflow_id }).to_string();
         let bypass = ctx.bypass_dedup();
@@ -475,7 +484,8 @@ impl Node for Delay {
     }
     fn inputs(&self) -> Vec<NodeField> {
         vec![
-            NodeField::optional("duration_secs", T::Int, "Seconds to wait"),
+            NodeField::optional("duration_secs", T::Int, "Seconds to wait")
+                .with_unit(NodeFieldUnit::Seconds),
             NodeField::optional("until", T::String, "Time to wait until (RFC 3339)"),
         ]
     }

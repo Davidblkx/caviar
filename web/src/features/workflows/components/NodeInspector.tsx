@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
 import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
+import DurationInput from "../../../components/DurationInput.tsx";
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { Link } from "react-router-dom";
 import { useWorkflows } from "../../../api/queries.ts";
@@ -467,11 +468,11 @@ function NodeIdField({ id, taken, onRename }: { id: string; taken: Set<string>; 
   );
 }
 
-const RETRY_FIELDS: { key: keyof RetryPolicy; label: string; step: number }[] = [
+const RETRY_FIELDS: { key: keyof RetryPolicy; label: string; step: number; isDuration?: boolean }[] = [
   { key: "max_attempts", label: "Retries", step: 1 },
-  { key: "base_delay_secs", label: "Base delay (s)", step: 1 },
+  { key: "base_delay_secs", label: "Base delay", step: 1, isDuration: true },
   { key: "backoff_multiplier", label: "Backoff ×", step: 0.1 },
-  { key: "max_delay_secs", label: "Max delay (s)", step: 1 },
+  { key: "max_delay_secs", label: "Max delay", step: 1, isDuration: true },
 ];
 
 /** `max_attempts` counts retries after the first attempt. */
@@ -516,21 +517,36 @@ function RetrySection({
             Override the node's default
           </label>
           <div className="grid grid-cols-2 gap-2">
-            {RETRY_FIELDS.map(({ key, label, step }) => (
+            {RETRY_FIELDS.map(({ key, label, step, isDuration }) => (
               <label key={key} className="flex flex-col gap-1 text-[11px] text-muted">
                 {label}
-                <input
-                  type="number"
-                  min={0}
-                  step={step}
-                  disabled={value === null}
-                  className={inputCls("h-7 font-mono")}
-                  value={policy[key]}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
-                    if (value && !Number.isNaN(n)) onChange({ ...value, [key]: n });
-                  }}
-                />
+                {isDuration ? (
+                  <DurationInput
+                    // Remounted by the checkbox, so an invalid draft does not outlive the override.
+                    key={value === null ? "default" : "override"}
+                    value={policy[key]}
+                    allowEmpty={false}
+                    disabled={value === null}
+                    inputClassName="h-7"
+                    ariaLabel={label}
+                    onChange={(secs) => {
+                      if (value && secs !== undefined) onChange({ ...value, [key]: secs });
+                    }}
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    min={0}
+                    step={step}
+                    disabled={value === null}
+                    className={inputCls("h-7 font-mono")}
+                    value={policy[key]}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (value && !Number.isNaN(n)) onChange({ ...value, [key]: n });
+                    }}
+                  />
+                )}
               </label>
             ))}
           </div>

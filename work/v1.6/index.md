@@ -40,7 +40,7 @@ This folder contains the self-contained implementation tasks for **v1.6: Conditi
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
 | 01 | [01-conditional-if-expression.md](./01-conditional-if-expression.md) | — | Backend `if(cond, then_val, else_val)` expression function (short-circuiting, strict `as_bool`, catalog, docs, tests) | ☑ |
-| 02 | [02-duration-input-helper.md](./02-duration-input-helper.md) | — | `NodeField.unit` (`seconds`), `deduplicate` overflow guard, Studio `DurationInput` for `ttl_secs`/`duration_secs`/`timeout_secs`/Retry (#13) | ☐ |
+| 02 | [02-duration-input-helper.md](./02-duration-input-helper.md) | — | `NodeField.unit` (`seconds`), `deduplicate` overflow guard, Studio `DurationInput` for `ttl_secs`/`duration_secs`/`timeout_secs`/Retry (#13) | ☑ |
 | 03 | [03-type-folders-backend.md](./03-type-folders-backend.md) | — | Migration `0010`, `type_folders` CRUD, reparent-on-delete (`_2` type suffix), per-folder case-insensitive uniqueness, `PATCH /types/{id}/folder` (#14) | ☐ |
 | 04 | [04-type-folders-explorer-ui.md](./04-type-folders-explorer-ui.md) | 03 | Shared `FolderLike` utils/modals, `/types?folder=<id>` breadcrumb explorer, drag-and-drop, global search, `TypeFormDrawer`/`JsonImportDrawer` folder support (#14) | ☐ |
 | 05 | [05-type-path-disambiguation-ui.md](./05-type-path-disambiguation-ui.md) | 04 | Qualified `folder/name` display & sorting across `TypePicker`, `TypeSummary`, `StudioTypesDrawer`, `AwaitInputFieldsEditor`, `NodeInspector`, drawers (#14) | ☐ |
@@ -49,7 +49,7 @@ This folder contains the self-contained implementation tasks for **v1.6: Conditi
 
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.6 is complete.*
 
-*(None yet.)*
+- **Task 02**: the unit of the second-based inputs is asserted in `catalog_api_test.rs` through `field_dto`. Retry duration inputs are remounted when the override checkbox toggles, so an invalid draft does not linger. A stored value the helper cannot express (e.g. negative) is shown as the raw number.
 
 ## Standard Verification Checklist (Every Task)
 

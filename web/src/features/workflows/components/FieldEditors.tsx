@@ -3,32 +3,23 @@
 
 import { useRef, useState } from "react";
 import type { NodeField } from "../../../api/types.ts";
+import DurationInput from "../../../components/DurationInput.tsx";
 import { inputCls, textareaClass } from "../../../components/ui.tsx";
+import { formatDurationSeconds } from "../../../lib/duration.ts";
 import ExpandEditorButton from "./ExpandEditorButton.tsx";
 import VariablePickerPopover, { type PickerScope } from "./VariablePickerPopover.tsx";
 
-type Mode = "text" | "number" | "bool" | "json" | "template";
+type Mode = "text" | "number" | "duration" | "bool" | "json" | "template";
 
 function initialMode(field: NodeField, value: unknown): Mode {
   const t = field.value_type;
   if (typeof value === "string" && t !== "string" && t !== "any") return "template";
-  switch (t) {
-    case "string":
-      return "text";
-    case "int":
-    case "float":
-      return "number";
-    case "bool":
-      return "bool";
-    case "array":
-    case "map":
-      return "json";
-    default:
-      return value === undefined || typeof value === "string" ? "text" : "json";
-  }
+  if (t === "any" && value !== undefined && typeof value !== "string") return "json";
+  return nativeMode(field);
 }
 
 function nativeMode(field: NodeField): Mode {
+  if (field.value_type === "int" && field.unit === "seconds") return "duration";
   switch (field.value_type) {
     case "int":
     case "float":
@@ -64,7 +55,9 @@ export function FieldEditor({
         <span className="min-w-0 flex-1 truncate text-[12px] text-bright" title={field.description}>
           {field.name}
           {field.required && <span className="text-accent-red"> *</span>}
-          <span className="ml-1.5 font-mono text-[10px] text-muted">{field.value_type}</span>
+          <span className="ml-1.5 font-mono text-[10px] text-muted">
+            {field.unit === "seconds" ? "duration (s)" : field.value_type}
+          </span>
         </span>
         {canToggle && (
           <button
@@ -78,6 +71,7 @@ export function FieldEditor({
         )}
       </div>
       {mode === "number" && <NumberEditor field={field} value={value} onChange={onChange} />}
+      {mode === "duration" && <DurationFieldEditor field={field} value={value} onChange={onChange} />}
       {mode === "bool" && <BoolEditor field={field} value={value} onChange={onChange} />}
       {mode === "json" && <JsonEditor field={field} value={value} onChange={onChange} scope={scope} />}
       {(mode === "text" || mode === "template") && (
@@ -165,6 +159,29 @@ function NumberEditor({ field, value, onChange }: { field: NodeField; value: unk
         const n = field.value_type === "int" ? Math.trunc(Number(raw)) : Number(raw);
         if (!Number.isNaN(n)) onChange(n);
       }}
+    />
+  );
+}
+
+function DurationFieldEditor({
+  field,
+  value,
+  onChange,
+}: {
+  field: NodeField;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  return (
+    <DurationInput
+      value={typeof value === "number" ? value : undefined}
+      onChange={onChange}
+      placeholder={
+        typeof field.default === "number"
+          ? `Default: ${formatDurationSeconds(field.default)} (${field.default}s)`
+          : "e.g. 30m, 24h, 7d"
+      }
+      ariaLabel={field.name}
     />
   );
 }

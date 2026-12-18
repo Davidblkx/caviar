@@ -115,6 +115,14 @@ pub enum NodeFieldTypeDto {
     Any,
 }
 
+/// How Studio should display and edit a field's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeFieldUnitDto {
+    /// Integer duration in seconds.
+    Seconds,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct NodeFieldDto {
     pub name: String,
@@ -122,6 +130,8 @@ pub struct NodeFieldDto {
     pub description: String,
     pub required: bool,
     pub default: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<NodeFieldUnitDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

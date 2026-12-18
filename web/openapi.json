@@ -7393,6 +7393,16 @@
           "required": {
             "type": "boolean"
           },
+          "unit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeFieldUnitDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "value_type": {
             "$ref": "#/components/schemas/NodeFieldTypeDto"
           }
@@ -7408,6 +7418,13 @@
           "array",
           "map",
           "any"
+        ]
+      },
+      "NodeFieldUnitDto": {
+        "type": "string",
+        "description": "How Studio should display and edit a field's value.",
+        "enum": [
+          "seconds"
         ]
       },
       "NodeUiPositionDto": {

@@ -45,6 +45,14 @@ pub enum NodeFieldType {
     Any,
 }
 
+/// Display/input hint for Studio's field editors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeFieldUnit {
+    /// Integer duration stored in seconds. Studio shows an input accepting `30m`, `24h`, `7d`.
+    Seconds,
+}
+
 /// A declared input of a node, or a field of a branch's output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeField {
@@ -53,6 +61,8 @@ pub struct NodeField {
     pub description: String,
     pub required: bool,
     pub default: Option<RRValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<NodeFieldUnit>,
 }
 
 impl NodeField {
@@ -63,6 +73,7 @@ impl NodeField {
             description: description.into(),
             required: true,
             default: None,
+            unit: None,
         }
     }
 
@@ -75,6 +86,11 @@ impl NodeField {
 
     pub fn with_default(mut self, default: impl Into<RRValue>) -> Self {
         self.default = Some(default.into());
+        self
+    }
+
+    pub fn with_unit(mut self, unit: NodeFieldUnit) -> Self {
+        self.unit = Some(unit);
         self
     }
 }
