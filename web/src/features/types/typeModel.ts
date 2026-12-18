@@ -2,6 +2,7 @@
 // compiler), variable-picker paths, `await_input` fields and typed-form values.
 
 import type { CustomType, NodeField, NodeFieldType, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
+import { folderBreadcrumbs, type FolderMap } from "../../lib/folderUtils.ts";
 
 export type Kind = TypeFieldKind["kind"];
 export type TypesById = Map<string, CustomType>;
@@ -44,14 +45,38 @@ export function enumValues(typeId: string, types: TypesById): string[] {
   return types.get(typeId)?.enum_values.map((o) => o.value) ?? [];
 }
 
-/** Short type label: `string`, `enum`, `Line[]`, `Address`. */
-export function kindLabel(kind: TypeFieldKind, types: TypesById): string {
+/** `"email"` or `"email/invoices"`; empty at the root and while folders are loading. */
+export function typeFolderPath(folderId: string | null | undefined, folders?: FolderMap): string {
+  if (!folders) return "";
+  return folderBreadcrumbs(folderId, folders)
+    .map((f) => f.name)
+    .join("/");
+}
+
+/** `email/result`, or `result` at the root: types in different folders may share a name. */
+export function typeQualifiedName(type: Pick<CustomType, "name" | "folder_id">, folders?: FolderMap): string {
+  const path = typeFolderPath(type.folder_id, folders);
+  return path ? `${path}/${type.name}` : type.name;
+}
+
+/** Types ordered by their qualified name. */
+export function sortTypesByPath(types: Iterable<CustomType>, folders?: FolderMap): CustomType[] {
+  return [...types]
+    .map((type) => ({ type, path: typeQualifiedName(type, folders) }))
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map(({ type }) => type);
+}
+
+/** Short type label: `string`, `enum`, `Line[]`, `email/Address`. */
+export function kindLabel(kind: TypeFieldKind, types: TypesById, folders?: FolderMap): string {
   switch (kind.kind) {
     case "array":
-      return `${kindLabel(kind.items, types)}[]`;
+      return `${kindLabel(kind.items, types, folders)}[]`;
     case "struct":
-    case "enum_ref":
-      return types.get(kind.type_id)?.name ?? "missing type";
+    case "enum_ref": {
+      const target = types.get(kind.type_id);
+      return target ? typeQualifiedName(target, folders) : "missing type";
+    }
     default:
       return kind.kind;
   }
@@ -146,7 +171,7 @@ function valueType(kind: TypeFieldKind): NodeFieldType {
  * A type's fields as variable-picker entries with dot paths (`customer.name`), nested
  * structs expanded. Field names are identifiers, so joining with `.` is unambiguous.
  */
-export function expandTypeFields(typeId: string, types: TypesById, prefix = "", depth = 0): NodeField[] {
+export function expandTypeFields(typeId: string, types: TypesById, folders?: FolderMap, prefix = "", depth = 0): NodeField[] {
   const t = types.get(typeId);
   if (!t || depth > MAX_DEPTH) return [];
   const out: NodeField[] = [];
@@ -157,12 +182,12 @@ export function expandTypeFields(typeId: string, types: TypesById, prefix = "", 
     out.push({
       name,
       value_type: valueType(f.field_type),
-      description: [f.description, options.length > 0 ? options.join(" | ") : kindLabel(kind, types)]
+      description: [f.description, options.length > 0 ? options.join(" | ") : kindLabel(kind, types, folders)]
         .filter(Boolean)
         .join(" · "),
       required: f.required === true,
     });
-    if (f.field_type.kind === "struct") out.push(...expandTypeFields(f.field_type.type_id, types, name, depth + 1));
+    if (f.field_type.kind === "struct") out.push(...expandTypeFields(f.field_type.type_id, types, folders, name, depth + 1));
   }
   return out;
 }

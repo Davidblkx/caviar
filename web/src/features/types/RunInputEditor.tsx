@@ -5,8 +5,8 @@ import { useState, type ReactNode } from "react";
 import { errorMessage } from "../../api/client.ts";
 import { Field, textareaClass } from "../../components/ui.tsx";
 import TypedObjectForm from "./TypedObjectForm.tsx";
-import { emptyValue, missingRequired } from "./typeModel.ts";
-import { useCustomTypes, useTypesById } from "./typesApi.ts";
+import { emptyValue, missingRequired, typeQualifiedName } from "./typeModel.ts";
+import { useCustomTypes, useTypeFoldersById, useTypesById } from "./typesApi.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -34,6 +34,7 @@ export function useRunInput(inputTypeId: string | null | undefined, rawRows = 8)
 } {
   const types = useCustomTypes();
   const typesById = useTypesById();
+  const foldersById = useTypeFoldersById();
   const type = inputTypeId ? typesById.get(inputTypeId) : undefined;
   const [mode, setMode] = useState<"form" | "json" | null>(null);
   const [form, setForm] = useState<Obj | null>(null);
@@ -69,7 +70,7 @@ export function useRunInput(inputTypeId: string | null | undefined, rawRows = 8)
       {type && (
         <div className="flex items-center gap-2 text-[12px]">
           <span className="text-muted">
-            Input type <code className="font-mono text-bright">{type.name}</code>
+            Input type <code className="font-mono text-bright">{typeQualifiedName(type, foldersById)}</code>
           </span>
           <div className="ml-auto flex rounded border border-subtle" role="group" aria-label="Input editor">
             {(["form", "json"] as const).map((m) => (

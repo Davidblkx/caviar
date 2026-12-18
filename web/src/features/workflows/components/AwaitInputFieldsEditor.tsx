@@ -5,7 +5,8 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import type { CustomType } from "../../../api/types.ts";
 import { inputCls, inputClass } from "../../../components/ui.tsx";
-import { labelOf, promptFieldsFromType, type PromptFieldSpec } from "../../types/typeModel.ts";
+import { labelOf, promptFieldsFromType, sortTypesByPath, typeQualifiedName, type PromptFieldSpec } from "../../types/typeModel.ts";
+import { useTypeFoldersById } from "../../types/typesApi.ts";
 import { isObject } from "../graphUtils.ts";
 import { ExpressionInput } from "./FieldEditors.tsx";
 import type { PickerScope } from "./VariablePickerPopover.tsx";
@@ -64,6 +65,7 @@ export default function AwaitInputFieldsEditor({
   /** Sets the output type and, when binding, the generated fields: in one change. */
   onBindType: (typeId: string | null, fields?: PromptFieldSpec[]) => void;
 }) {
+  const foldersById = useTypeFoldersById();
   const [rows, setRows] = useState<Row[]>(() => toRows(readFields(value)));
   const [nextKey, setNextKey] = useState(rows.length);
 
@@ -82,7 +84,7 @@ export default function AwaitInputFieldsEditor({
   const bind = (typeId: string) => {
     const t = types.find((x) => x.id === typeId);
     if (!t) return onBindType(null);
-    if (rows.length && !window.confirm(`Replace the ${rows.length} current field(s) with the fields of ${t.name}?`)) return;
+    if (rows.length && !window.confirm(`Replace the ${rows.length} current field(s) with the fields of ${typeQualifiedName(t, foldersById)}?`)) return;
     const generated = toRows(promptFieldsFromType(t, new Map(types.map((x) => [x.id, x]))), nextKey);
     setNextKey((k) => k + generated.length);
     setRows(generated);
@@ -101,9 +103,9 @@ export default function AwaitInputFieldsEditor({
           title="Generates the form from a type's scalar and enum fields and sets it as the output type"
         >
           <option value="">— none —</option>
-          {types.filter((t) => t.kind === "struct").map((t) => (
+          {sortTypesByPath(types.filter((t) => t.kind === "struct"), foldersById).map((t) => (
             <option key={t.id} value={t.id}>
-              {t.name}
+              {typeQualifiedName(t, foldersById)}
             </option>
           ))}
         </select>

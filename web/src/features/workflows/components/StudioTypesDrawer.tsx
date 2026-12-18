@@ -7,8 +7,8 @@ import { Button, EmptyState, ErrorBanner, Spinner, inputClass } from "../../../c
 import JsonImportDrawer from "../../types/JsonImportDrawer.tsx";
 import TypeFormDrawer from "../../types/TypeFormDrawer.tsx";
 import { TypeContents, TypeKindBadge, typeSize } from "../../types/TypeSummary.tsx";
-import type { TypesById } from "../../types/typeModel.ts";
-import { useCreateCustomType, useCustomTypes, useTypesById, useUpdateCustomType } from "../../types/typesApi.ts";
+import { sortTypesByPath, typeFolderPath, typeQualifiedName, type TypesById } from "../../types/typeModel.ts";
+import { useCreateCustomType, useCustomTypes, useTypeFoldersById, useTypesById, useUpdateCustomType } from "../../types/typesApi.ts";
 
 export interface StudioTypesDrawerProps {
   /** Type IDs referenced by this workflow (its input type and nodes' output types). */
@@ -23,6 +23,7 @@ export interface StudioTypesDrawerProps {
 export default function StudioTypesDrawer({ usedTypeIds, onClose }: StudioTypesDrawerProps) {
   const types = useCustomTypes();
   const typesById = useTypesById();
+  const foldersById = useTypeFoldersById();
   const create = useCreateCustomType();
   const update = useUpdateCustomType();
   const toast = useToast();
@@ -33,10 +34,10 @@ export default function StudioTypesDrawer({ usedTypeIds, onClose }: StudioTypesD
   const { used, others } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = (t: CustomType) =>
-      !q || [t.name, ...t.fields.map((f) => f.name), ...t.enum_values.map((o) => o.value)].some((s) => s.toLowerCase().includes(q));
-    const all = [...(types.data ?? [])].filter(matches).sort((a, b) => a.name.localeCompare(b.name));
+      !q || [typeQualifiedName(t, foldersById), ...t.fields.map((f) => f.name), ...t.enum_values.map((o) => o.value)].some((s) => s.toLowerCase().includes(q));
+    const all = sortTypesByPath((types.data ?? []).filter(matches), foldersById);
     return { used: all.filter((t) => usedTypeIds.has(t.id)), others: all.filter((t) => !usedTypeIds.has(t.id)) };
-  }, [types.data, query, usedTypeIds]);
+  }, [types.data, query, usedTypeIds, foldersById]);
 
   const open = (target: CustomType | "new") => {
     create.reset();
@@ -45,7 +46,7 @@ export default function StudioTypesDrawer({ usedTypeIds, onClose }: StudioTypesD
   };
   const save = (body: CustomTypeInput) => {
     const done = (t: CustomType, verb: string) => {
-      toast({ kind: "success", message: `Type ${t.name} ${verb}` });
+      toast({ kind: "success", message: `Type ${typeQualifiedName(t, foldersById)} ${verb}` });
       setEditing(null);
     };
     if (editing === "new") create.mutate(body, { onSuccess: (t) => done(t, "created") });
@@ -119,6 +120,7 @@ function TypeSection({
   typesById: TypesById;
   onEdit: (t: CustomType) => void;
 }) {
+  const foldersById = useTypeFoldersById();
   return (
     <section className="flex flex-col gap-1.5">
       <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h3>
@@ -132,6 +134,7 @@ function TypeSection({
                   onClick={() => onEdit(t)}
                   className="truncate font-mono text-[13px] text-bright hover:text-accent-blue"
                 >
+                  {t.folder_id && <span className="text-muted">{typeFolderPath(t.folder_id, foldersById)}/</span>}
                   {t.name}
                 </button>
                 <TypeKindBadge kind={t.kind} />
@@ -140,7 +143,7 @@ function TypeSection({
               {t.description && <p className="text-[12px] text-muted">{t.description}</p>}
               <TypeContents type={t} typesById={typesById} />
             </div>
-            <Button size="sm" variant="ghost" icon={Pencil} onClick={() => onEdit(t)} aria-label={`Edit ${t.name}`} />
+            <Button size="sm" variant="ghost" icon={Pencil} onClick={() => onEdit(t)} aria-label={`Edit ${typeQualifiedName(t, foldersById)}`} />
           </li>
         ))}
       </ul>

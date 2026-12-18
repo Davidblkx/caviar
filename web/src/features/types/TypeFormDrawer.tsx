@@ -4,6 +4,7 @@ import type { CustomType, CustomTypeInput, CustomTypeKind, TypeFieldKind, TypeFi
 import Drawer from "../../components/Drawer.tsx";
 import { FolderSelect } from "../../components/FolderModals.tsx";
 import { Button, ErrorBanner, Field, JsonView, inputCls, inputClass } from "../../components/ui.tsx";
+import type { FolderMap } from "../../lib/folderUtils.ts";
 import { TypeKindBadge } from "./TypeSummary.tsx";
 import {
   FIELD_NAME_RE,
@@ -12,11 +13,13 @@ import {
   blankField,
   blankKind,
   compileSchema,
+  sortTypesByPath,
+  typeQualifiedName,
   typesContaining,
   type Kind,
   type TypesById,
 } from "./typeModel.ts";
-import { useTypeFolders } from "./typesApi.ts";
+import { useTypeFolders, useTypeFoldersById } from "./typesApi.ts";
 
 interface Row {
   key: number;
@@ -81,6 +84,7 @@ export default function TypeFormDrawer({
   const [description, setDescription] = useState(type?.description ?? "");
   const [kind, setKind] = useState<CustomTypeKind>(type?.kind ?? defaultKind);
   const folders = useTypeFolders();
+  const foldersById = useTypeFoldersById();
   const [folderId, setFolderId] = useState<string | null>(type ? (type.folder_id ?? null) : defaultFolderId);
   const [nextKey, setNextKey] = useState(() => (type?.fields.length ?? 0) + 1);
   const [rows, setRows] = useState<Row[]>(() =>
@@ -95,12 +99,12 @@ export default function TypeFormDrawer({
   // A struct field must not point at this type or at any type that contains it.
   const choices = useMemo((): RefChoices => {
     const excluded = type ? typesContaining(type.id, typesById) : new Set<string>();
-    const all = [...typesById.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const all = sortTypesByPath(typesById.values(), foldersById);
     return {
       struct: all.filter((t) => t.kind === "struct" && !excluded.has(t.id)),
       enum_ref: all.filter((t) => t.kind === "enum"),
     };
-  }, [type, typesById]);
+  }, [type, typesById, foldersById]);
 
   const update = (key: number, patch: Partial<TypeFieldSpec>) =>
     setRows((all) => all.map((r) => (r.key === key ? { ...r, spec: { ...r.spec, ...patch } } : r)));
@@ -147,7 +151,7 @@ export default function TypeFormDrawer({
 
   return (
     <Drawer
-      title={type ? `Edit type · ${type.name}` : "New type"}
+      title={type ? `Edit type · ${typeQualifiedName(type, foldersById)}` : "New type"}
       onClose={onClose}
       onSubmit={save}
       width="max-w-2xl"
@@ -228,6 +232,7 @@ export default function TypeFormDrawer({
                 <KindOptions
                   kind={row.spec.field_type}
                   choices={choices}
+                  foldersById={foldersById}
                   onChange={(field_type) => update(row.key, { field_type })}
                 />
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
@@ -305,11 +310,13 @@ function IconButton({
 function KindOptions({
   kind,
   choices,
+  foldersById,
   onChange,
   nested = false,
 }: {
   kind: TypeFieldKind;
   choices: RefChoices;
+  foldersById: FolderMap;
   onChange: (kind: TypeFieldKind) => void;
   nested?: boolean;
 }) {
@@ -328,7 +335,7 @@ function KindOptions({
         <option value="">{choices[kind.kind].length > 0 ? "Choose a type…" : `No ${isEnum ? "enum" : "struct"} types yet`}</option>
         {choices[kind.kind].map((t) => (
           <option key={t.id} value={t.id}>
-            {t.name}
+            {typeQualifiedName(t, foldersById)}
           </option>
         ))}
       </select>
@@ -353,7 +360,7 @@ function KindOptions({
             ))}
           </select>
         </label>
-        <KindOptions kind={items} choices={choices} onChange={(next) => onChange({ kind: "array", items: next })} nested />
+        <KindOptions kind={items} choices={choices} foldersById={foldersById} onChange={(next) => onChange({ kind: "array", items: next })} nested />
       </div>
     );
   }

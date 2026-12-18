@@ -4,7 +4,8 @@
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
 import { inputCls } from "../../../components/ui.tsx";
-import { kindLabel, type TypesById } from "../../types/typeModel.ts";
+import { kindLabel, typeQualifiedName, type TypesById } from "../../types/typeModel.ts";
+import { useTypeFoldersById } from "../../types/typesApi.ts";
 import { isObject } from "../graphUtils.ts";
 import { ExpressionInput } from "./FieldEditors.tsx";
 import type { PickerScope } from "./VariablePickerPopover.tsx";
@@ -34,6 +35,7 @@ export default function TransformFieldsEditor({
   /** `eval_expressions` is on: values without `{{ }}` are bare expressions. */
   evalExpressions: boolean;
 }) {
+  const foldersById = useTypeFoldersById();
   const modeOf = (v: unknown) => (evalExpressions && !asText(v).includes("{{") ? "expression" : "template");
   const fields = isObject(value) ? value : {};
   const type = outputTypeId ? typesById.get(outputTypeId) : undefined;
@@ -80,7 +82,7 @@ export default function TransformFieldsEditor({
           <div className="flex items-baseline gap-1.5 text-[12px]">
             <code className="font-mono text-bright">{f.name}</code>
             {f.required && <span className="text-accent-red">*</span>}
-            <span className="rounded bg-elevated px-1 font-mono text-[10px] text-muted">{kindLabel(f.field_type, typesById)}</span>
+            <span className="rounded bg-elevated px-1 font-mono text-[10px] text-muted">{kindLabel(f.field_type, typesById, foldersById)}</span>
             {f.description && <span className="truncate text-[11px] text-muted">{f.description}</span>}
           </div>
           <ExpressionInput
@@ -136,7 +138,7 @@ export default function TransformFieldsEditor({
         <Plus className="size-3" /> Add field
       </button>
       {type && type.fields.some((f) => f.required && asText(fields[f.name]) === "") && (
-        <p className="text-[11px] text-accent-amber">Some required fields of {type.name} have no value.</p>
+        <p className="text-[11px] text-accent-amber">Some required fields of {typeQualifiedName(type, foldersById)} have no value.</p>
       )}
     </div>
   );

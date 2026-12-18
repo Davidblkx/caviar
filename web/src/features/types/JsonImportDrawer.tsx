@@ -18,9 +18,10 @@ import {
   type DraftField,
   type InferredTypeDraft,
 } from "./jsonInfer.ts";
+import type { FolderMap } from "../../lib/folderUtils.ts";
 import { EnumValuesInput } from "./TypeFormDrawer.tsx";
-import { KINDS, TYPE_NAME_RE, blankKind, type Kind, type TypesById } from "./typeModel.ts";
-import { useBatchCreateCustomTypes, useCustomTypes, useTypeFolders, useTypesById } from "./typesApi.ts";
+import { KINDS, TYPE_NAME_RE, blankKind, sortTypesByPath, typeQualifiedName, type Kind, type TypesById } from "./typeModel.ts";
+import { useBatchCreateCustomTypes, useCustomTypes, useTypeFolders, useTypeFoldersById, useTypesById } from "./typesApi.ts";
 
 export interface JsonImportDrawerProps {
   /** Pre-filled JSON text (e.g. from a node's output in Job History or Studio Debug). */
@@ -71,6 +72,7 @@ function ImportForm({
   const toast = useToast();
   const batch = useBatchCreateCustomTypes();
   const folders = useTypeFolders();
+  const foldersById = useTypeFoldersById();
   const [targetFolderId, setTargetFolderId] = useState<string | null>(defaultFolderId);
   const [rawJson, setRawJson] = useState(initialJson ?? "");
   const [rootName, setRootName] = useState(initialRootName ?? "");
@@ -88,8 +90,8 @@ function ImportForm({
   const active = useMemo(() => activeDraftIds(drafts), [drafts]);
   const errors = useMemo(() => validateDrafts(drafts, typesById, targetFolderId), [drafts, typesById, targetFolderId]);
   const existing = useMemo(
-    () => [...typesById.values()].filter((t) => t.kind === "struct").sort((a, b) => a.name.localeCompare(b.name)),
-    [typesById],
+    () => sortTypesByPath(typesById.values(), foldersById).filter((t) => t.kind === "struct"),
+    [typesById, foldersById],
   );
   const toCreate = drafts.filter((d) => active.has(d.clientId));
 
@@ -119,7 +121,7 @@ function ImportForm({
         const [root] = created;
         if (root) {
           const extra = created.length > 1 ? ` (+${created.length - 1} inner)` : "";
-          toast({ kind: "success", message: `Created ${root.name}${extra}` });
+          toast({ kind: "success", message: `Created ${typeQualifiedName(root, foldersById)}${extra}` });
         }
         onCreated?.(created);
         onClose();
@@ -209,6 +211,7 @@ function ImportForm({
               existing={existing}
               targetFolderId={targetFolderId}
               typesById={typesById}
+              foldersById={foldersById}
               errors={touched ? (errors[d.clientId] ?? []) : []}
               onChange={(patch) => updateDraft(d.clientId, patch)}
             />
@@ -234,6 +237,7 @@ function DraftCard({
   existing,
   targetFolderId,
   typesById,
+  foldersById,
   errors,
   onChange,
 }: {
@@ -245,6 +249,7 @@ function DraftCard({
   existing: CustomType[];
   targetFolderId: string | null;
   typesById: TypesById;
+  foldersById: FolderMap;
   errors: string[];
   onChange: (patch: Partial<InferredTypeDraft>) => void;
 }) {
@@ -256,24 +261,23 @@ function DraftCard({
   const nameInvalid = !TYPE_NAME_RE.test(name);
 
   // Struct targets: other drafts of this import, then existing types.
-  const choices: RefChoices = useMemo(
-    () => ({
+  const choices: RefChoices = useMemo(() => {
+    const refName = (t: CustomType | undefined) => (t ? typeQualifiedName(t, foldersById) : "?");
+    return {
       struct: [
         ...drafts
           .filter((o) => o.clientId !== draft.clientId)
           .map((o) => ({
             id: o.clientId,
-            label: o.reuseTypeId !== null ? `${typesById.get(o.reuseTypeId)?.name ?? "?"} (existing)` : `${o.name} (new)`,
+            label: o.reuseTypeId !== null ? `${refName(typesById.get(o.reuseTypeId))} (existing)` : `${o.name} (new)`,
           })),
-        ...existing.map((t) => ({ id: t.id, label: t.name })),
+        ...existing.map((t) => ({ id: t.id, label: refName(t) })),
       ],
-      enum_ref: [...typesById.values()]
+      enum_ref: sortTypesByPath(typesById.values(), foldersById)
         .filter((t) => t.kind === "enum")
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((t) => ({ id: t.id, label: t.name })),
-    }),
-    [drafts, draft.clientId, existing, typesById],
-  );
+        .map((t) => ({ id: t.id, label: refName(t) })),
+    };
+  }, [drafts, draft.clientId, existing, typesById, foldersById]);
 
   const updateField = (key: string, patch: Partial<DraftField>) =>
     onChange({ fields: draft.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)) });
@@ -316,7 +320,7 @@ function DraftCard({
             <option value="">Create new</option>
             {existing.map((t) => (
               <option key={t.id} value={t.id}>
-                Reuse existing: {t.name}
+                Reuse existing: {typeQualifiedName(t, foldersById)}
               </option>
             ))}
           </select>

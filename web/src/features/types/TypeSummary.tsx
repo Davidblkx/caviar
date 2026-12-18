@@ -1,5 +1,6 @@
 import type { CustomType, CustomTypeKind } from "../../api/types.ts";
 import { kindLabel, type TypesById } from "./typeModel.ts";
+import { useTypeFoldersById } from "./typesApi.ts";
 
 const CHIP = "rounded border border-subtle bg-elevated px-1.5 py-0.5 font-mono text-[11px]";
 
@@ -21,6 +22,7 @@ export function typeSize(t: CustomType): string {
 
 /** A type's fields or options as small chips. */
 export function TypeContents({ type, typesById }: { type: CustomType; typesById: TypesById }) {
+  const foldersById = useTypeFoldersById();
   return (
     <div className="flex flex-wrap gap-1">
       {type.enum_values.map((o) => (
@@ -32,7 +34,7 @@ export function TypeContents({ type, typesById }: { type: CustomType; typesById:
         <span key={f.name} className={CHIP} title={f.description}>
           <span className="text-bright">{f.name}</span>
           {f.required && <span className="text-accent-red">*</span>}
-          <span className="text-muted">: {kindLabel(f.field_type, typesById)}</span>
+          <span className="text-muted">: {kindLabel(f.field_type, typesById, foldersById)}</span>
         </span>
       ))}
     </div>

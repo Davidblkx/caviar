@@ -6,7 +6,8 @@ import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { Link } from "react-router-dom";
 import { useWorkflows } from "../../../api/queries.ts";
 import TypePicker from "../../types/TypePicker.tsx";
-import { useCustomTypes, useTypesById } from "../../types/typesApi.ts";
+import { typeQualifiedName, type TypesById } from "../../types/typeModel.ts";
+import { useCustomTypes, useTypeFoldersById, useTypesById } from "../../types/typesApi.ts";
 import { CATEGORY_META } from "../studioContext.ts";
 import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
 import AwaitInputFieldsEditor from "./AwaitInputFieldsEditor.tsx";
@@ -299,15 +300,20 @@ function SubWorkflowPicker({
 }: {
   value: string;
   currentId: string;
-  typeNames: Map<string, { name: string }>;
+  typeNames: TypesById;
   onChange: (id: string) => void;
 }) {
   const workflows = useWorkflows();
+  const foldersById = useTypeFoldersById();
+  const typeLabel = (id: string | null | undefined) => {
+    const t = id ? typeNames.get(id) : undefined;
+    return t && typeQualifiedName(t, foldersById);
+  };
   const choices = (workflows.data ?? []).filter((w) => w.id !== currentId);
   const templated = value.includes("{{");
   const chosen = choices.find((w) => w.id === value);
   const missing = !!value && !templated && workflows.isSuccess && !chosen;
-  const expected = chosen?.input_type_id ? typeNames.get(chosen.input_type_id)?.name : undefined;
+  const expected = typeLabel(chosen?.input_type_id);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
@@ -320,7 +326,7 @@ function SubWorkflowPicker({
           <option value="">{templated ? `Template: ${value}` : "— choose a workflow —"}</option>
           {missing && <option value={value}>{value === currentId ? "This workflow (not allowed)" : "Deleted workflow"}</option>}
           {choices.map((w) => {
-            const typeName = w.input_type_id ? typeNames.get(w.input_type_id)?.name : undefined;
+            const typeName = typeLabel(w.input_type_id);
             return (
               <option key={w.id} value={w.id}>
                 {w.name}

@@ -10,7 +10,8 @@ import type {
   WorkflowDefinition,
   WorkflowNode,
 } from "../../api/types.ts";
-import { expandTypeFields, type TypesById } from "../types/typeModel.ts";
+import type { FolderMap } from "../../lib/folderUtils.ts";
+import { expandTypeFields, typeQualifiedName, type TypesById } from "../types/typeModel.ts";
 
 /** Branch every node may wire to handle a permanent failure. */
 export const ON_ERROR = "on_error";
@@ -204,19 +205,21 @@ export function typedBranchesFor(
   entry: NodeCatalogEntry | undefined,
   data: Pick<StudioNodeData, "input" | "output_type_id">,
   types: TypesById,
+  folders?: FolderMap,
 ): NodeBranch[] {
   const branches = branchesFor(entry, data.input);
   // Gemini's enforced schema (`input.output_type_id`) is authoritative for its parsed reply.
   const inputType = entry?.key === "gemini" && typeof data.input.output_type_id === "string" ? data.input.output_type_id : "";
   const typeId = entry?.key === "gemini" ? inputType : data.output_type_id;
-  if (!entry || !typeId || !types.has(typeId)) return branches;
+  const type = typeId ? types.get(typeId) : undefined;
+  if (!entry || !type) return branches;
   const llm = LLM_NODE_KEYS.has(entry.key);
   const typed = llm
     ? [
-        { name: "parsed", value_type: "map" as const, description: `Reply parsed as ${types.get(typeId)?.name}`, required: false },
-        ...expandTypeFields(typeId, types, "parsed"),
+        { name: "parsed", value_type: "map" as const, description: `Reply parsed as ${typeQualifiedName(type, folders)}`, required: false },
+        ...expandTypeFields(type.id, types, folders, "parsed"),
       ]
-    : expandTypeFields(typeId, types);
+    : expandTypeFields(type.id, types, folders);
   const main =
     branches.find((b) => b.key === "ok")?.key ?? branches.find((b) => b.key === "submitted")?.key ?? branches[0]?.key;
   return branches.map((b) => {

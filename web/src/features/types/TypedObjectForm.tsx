@@ -5,6 +5,7 @@ import { Plus, X } from "lucide-react";
 import type { TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
 import { inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
 import { MAX_DEPTH, emptyValue, kindLabel, labelOf, type TypesById } from "./typeModel.ts";
+import { useTypeFoldersById } from "./typesApi.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -68,13 +69,14 @@ function FieldRow({
   onChange: (v: unknown) => void;
   depth: number;
 }) {
+  const foldersById = useTypeFoldersById();
   const kind = field.field_type;
   const label = (
     <span className="flex items-baseline gap-1.5 text-[13px]">
       <span className="text-bright">{labelOf(field.name)}</span>
       {field.required && <span className="text-accent-red">*</span>}
       <code className="font-mono text-[10px] text-muted">
-        {field.name}: {kindLabel(kind, types)}
+        {field.name}: {kindLabel(kind, types, foldersById)}
       </code>
     </span>
   );

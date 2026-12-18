@@ -43,7 +43,7 @@ This folder contains the self-contained implementation tasks for **v1.6: Conditi
 | 02 | [02-duration-input-helper.md](./02-duration-input-helper.md) | — | `NodeField.unit` (`seconds`), `deduplicate` overflow guard, Studio `DurationInput` for `ttl_secs`/`duration_secs`/`timeout_secs`/Retry (#13) | ☑ |
 | 03 | [03-type-folders-backend.md](./03-type-folders-backend.md) | — | Migration `0010`, `type_folders` CRUD, reparent-on-delete (`_2` type suffix), per-folder case-insensitive uniqueness, `PATCH /types/{id}/folder` (#14) | ☑ |
 | 04 | [04-type-folders-explorer-ui.md](./04-type-folders-explorer-ui.md) | 03 | Shared `FolderLike` utils/modals, `/types?folder=<id>` breadcrumb explorer, drag-and-drop, global search, `TypeFormDrawer`/`JsonImportDrawer` folder support (#14) | ☑ |
-| 05 | [05-type-path-disambiguation-ui.md](./05-type-path-disambiguation-ui.md) | 04 | Qualified `folder/name` display & sorting across `TypePicker`, `TypeSummary`, `StudioTypesDrawer`, `AwaitInputFieldsEditor`, `NodeInspector`, drawers (#14) | ☐ |
+| 05 | [05-type-path-disambiguation-ui.md](./05-type-path-disambiguation-ui.md) | 04 | Qualified `folder/name` display & sorting across `TypePicker`, `TypeSummary`, `StudioTypesDrawer`, `AwaitInputFieldsEditor`, `NodeInspector`, drawers (#14) | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -60,6 +60,10 @@ This folder contains the self-contained implementation tasks for **v1.6: Conditi
   - The drag-and-drop logic, breadcrumbs, search badge and folder counts of `WorkflowList.tsx` moved to `web/src/components/FolderExplorer.tsx` and are shared with `/types` instead of copied. `WorkflowList.tsx` behaves as before.
   - Search on `/types` also lists matching folders (as `/workflows` does).
   - `FolderModals.tsx` moved to `web/src/components/` and the workflow imports were updated (no re-exports).
+- **Task 05**:
+  - `TypeContents` reads the folders itself (no `foldersById` prop).
+  - The Studio variable picker hints (`typedBranchesFor`, `expandTypeFields`) show qualified names too.
+- **UI verification**: the flows of tasks 02, 04 and 05 were exercised in headless Firefox against a throwaway server. Drag-and-drop was driven with synthetic drag events, not a real pointer. The `AwaitInputFieldsEditor`, `StudioTypesDrawer`, `TransformFieldsEditor` and run-form labels were only type-checked.
 
 ## Standard Verification Checklist (Every Task)
 

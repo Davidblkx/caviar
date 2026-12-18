@@ -5,7 +5,8 @@ import { useToast } from "../../components/Toast.tsx";
 import { inputCls } from "../../components/ui.tsx";
 import JsonImportDrawer from "./JsonImportDrawer.tsx";
 import TypeFormDrawer from "./TypeFormDrawer.tsx";
-import { useCreateCustomType, useCustomTypes, useTypesById, useUpdateCustomType } from "./typesApi.ts";
+import { sortTypesByPath, typeQualifiedName } from "./typeModel.ts";
+import { useCreateCustomType, useCustomTypes, useTypeFoldersById, useTypesById, useUpdateCustomType } from "./typesApi.ts";
 
 export interface TypePickerProps {
   /** Currently selected CustomType ID, or null/empty for none. */
@@ -35,6 +36,7 @@ export default function TypePicker({
 }: TypePickerProps) {
   const types = useCustomTypes();
   const typesById = useTypesById();
+  const foldersById = useTypeFoldersById();
   const create = useCreateCustomType();
   const update = useUpdateCustomType();
   const toast = useToast();
@@ -42,8 +44,8 @@ export default function TypePicker({
 
   // A selected type of the other kind (set through the API) stays visible.
   const sorted = useMemo(
-    () => (types.data ?? []).filter((t) => t.kind === filterKind || t.id === value).sort((a, b) => a.name.localeCompare(b.name)),
-    [types.data, filterKind, value],
+    () => sortTypesByPath((types.data ?? []).filter((t) => t.kind === filterKind || t.id === value), foldersById),
+    [types.data, filterKind, value, foldersById],
   );
   const selected = value ? typesById.get(value) : undefined;
   const missing = !!value && !!types.data && !selected;
@@ -55,7 +57,7 @@ export default function TypePicker({
   };
   const save = (body: CustomTypeInput) => {
     const done = (t: CustomType, verb: string) => {
-      toast({ kind: "success", message: `Type ${t.name} ${verb}` });
+      toast({ kind: "success", message: `Type ${typeQualifiedName(t, foldersById)} ${verb}` });
       setOpen(null);
     };
     if (open === "new") {
@@ -82,11 +84,11 @@ export default function TypePicker({
         {missing && <option value={value ?? ""}>Deleted type</option>}
         {sorted.map((t) => (
           <option key={t.id} value={t.id}>
-            {t.name}
+            {typeQualifiedName(t, foldersById)}
           </option>
         ))}
       </select>
-      <PickerButton label={selected ? `Edit ${selected.name}` : "Edit type"} icon={Pencil} disabled={!selected} onClick={() => openForm("edit")} />
+      <PickerButton label={selected ? `Edit ${typeQualifiedName(selected, foldersById)}` : "Edit type"} icon={Pencil} disabled={!selected} onClick={() => openForm("edit")} />
       <PickerButton label="New type" icon={Plus} onClick={() => openForm("new")} />
       {filterKind === "struct" && <PickerButton label="New type from JSON" icon={Braces} onClick={() => setOpen("json")} />}
 
