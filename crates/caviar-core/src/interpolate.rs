@@ -379,6 +379,20 @@ mod tests {
     }
 
     #[test]
+    fn if_works_in_whole_and_mixed_templates() {
+        let f = Fixture::new();
+        assert_eq!(
+            f.resolve("{{ if($nested.deep, 100, 0) }}").unwrap(),
+            RRValue::Int(100)
+        );
+        assert_eq!(
+            f.resolve(r#"Status: {{ if($count > 5, "paid", "due") }}"#)
+                .unwrap(),
+            RRValue::from("Status: due")
+        );
+    }
+
+    #[test]
     fn mixed_strings_render_text() {
         let f = Fixture::new();
         assert_eq!(

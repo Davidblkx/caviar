@@ -124,13 +124,18 @@ async fn expression_functions_are_listed() {
     assert_eq!(res.status, StatusCode::OK);
     let body = res.json();
     let functions = body.as_array().unwrap();
-    assert_eq!(functions.len(), 22);
+    assert_eq!(functions.len(), 23);
     for f in functions {
         for key in ["name", "category", "signature", "description", "example"] {
             assert!(!f[key].as_str().unwrap().is_empty(), "{f}: {key}");
         }
     }
     assert!(functions.iter().any(|f| f["name"] == "to_cents"));
+    assert!(
+        functions
+            .iter()
+            .any(|f| f["name"] == "if" && f["category"] == "check")
+    );
     assert_eq!(app.get(path, None).await.status, StatusCode::UNAUTHORIZED);
 }
 
@@ -151,6 +156,18 @@ async fn expressions_are_validated() {
             None,
             "  nope(1)",
             Some(("unknown function `nope`", json!(2))),
+        ),
+        (
+            "expression",
+            None,
+            r#"if($amount > 100, "high", "low")"#,
+            None,
+        ),
+        (
+            "expression",
+            None,
+            "if(true, 1)",
+            Some(("`if` takes 3 argument(s), got 2", json!(0))),
         ),
         (
             "expression",

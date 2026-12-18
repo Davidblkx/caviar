@@ -11,7 +11,8 @@
 //! References use the interpolation path syntax (see [`crate::interpolate`]). A reference to
 //! something that does not exist is `null`. `null` works with `==`, `!=`, `??`, `exists` and
 //! `is_empty`; ordering, boolean operators and the other functions report a type error.
-//! `&&` and `||` short-circuit, so `exists(a.b) && a.b > 1` never fails.
+//! `&&` and `||` short-circuit, so `exists(a.b) && a.b > 1` never fails. So does
+//! `if(condition, then, else)`, which evaluates only the branch it returns.
 //!
 //! Array helpers: `first`, `last`, `pluck(arr, "a.b")`, `join(arr, sep)`, `flatten`,
 //! `unique`, `sum`, and `map` / `filter` / `find(arr, "expr")`, whose expression string is
@@ -126,6 +127,7 @@ pub enum CmpOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Func {
+    If,
     Contains,
     StartsWith,
     EndsWith,
@@ -166,6 +168,14 @@ pub struct ExprFunctionMeta {
 /// Every built-in function. The parser resolves names through this table, so a function
 /// cannot be called without being documented here.
 const CATALOG: &[ExprFunctionMeta] = &[
+    ExprFunctionMeta {
+        func: Func::If,
+        name: "if",
+        category: "check",
+        signature: "if(condition, then_value, else_value)",
+        description: "Returns `then_value` when `condition` is `true`, otherwise `else_value`. Only the chosen branch is evaluated.",
+        example: "if($amount > 100, \"high\", \"low\")",
+    },
     ExprFunctionMeta {
         func: Func::Exists,
         name: "exists",
@@ -356,6 +366,7 @@ impl Func {
 
     fn arity(self) -> (usize, usize) {
         match self {
+            Self::If => (3, 3),
             Self::Contains
             | Self::StartsWith
             | Self::EndsWith
@@ -978,12 +989,17 @@ fn compile_regex(pattern: &str) -> Result<regex::Regex, ExprError> {
 }
 
 fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRValue, ExprError> {
+    if func == Func::If {
+        let cond = as_bool(&eval_expr(&args[0], scope)?, "if")?;
+        return eval_expr(if cond { &args[1] } else { &args[2] }, scope);
+    }
     let values = args
         .iter()
         .map(|a| eval_expr(a, scope))
         .collect::<Result<Vec<_>, _>>()?;
     let arg = |i: usize| &values[i];
     Ok(match func {
+        Func::If => unreachable!("handled above"),
         Func::Contains => RRValue::Bool(match arg(0) {
             RRValue::String(s) => s.contains(as_str(arg(1), "contains")?),
             RRValue::Array(items) => items.iter().any(|item| values_equal(item, arg(1))),
@@ -1676,7 +1692,7 @@ mod tests {
     #[test]
     fn catalog_documents_every_function() {
         let catalog = Func::catalog();
-        assert_eq!(catalog.len(), 22);
+        assert_eq!(catalog.len(), 23);
         let names: std::collections::HashSet<_> = catalog.iter().map(|m| m.name).collect();
         assert_eq!(names.len(), catalog.len(), "duplicate names");
         for meta in catalog {
@@ -1757,6 +1773,98 @@ mod tests {
             assert!(matches!(f.eval(src), Err(ExprError::Type(_))), "{src}");
         }
         assert!(Func::catalog().iter().any(|m| m.name == "get"));
+    }
+
+    #[test]
+    fn if_returns_the_chosen_branch() {
+        let f = Fixture::new();
+        for (src, expected) in [
+            (r#"if(true, "yes", "no")"#, RRValue::from("yes")),
+            (r#"if(false, "yes", "no")"#, RRValue::from("no")),
+            ("if($a == 1, 1, 2)", RRValue::Int(1)),
+            ("if($flag, 1.5, 2)", RRValue::Float(1.5)),
+            ("if(false, 1, true)", RRValue::Bool(true)),
+            ("if(true, null, 1)", RRValue::None),
+            ("if(true, [1, 2], null)", rr_value!([1, 2])),
+            ("if(false, null, { a: 1 })", rr_value!({ a: 1 })),
+            // Nesting and composition.
+            (
+                r#"if($amount > 100, "high", if($amount > 10, "mid", "low"))"#,
+                RRValue::from("mid"),
+            ),
+            (
+                r#"map([3, -2, 1], "if($item > 0, $item, 0)")"#,
+                rr_value!([3, 0, 1]),
+            ),
+            (
+                r#"if(true, $missing, "b") ?? "fallback""#,
+                RRValue::from("fallback"),
+            ),
+            (r#"upper(if(true, "edp", "galp"))"#, RRValue::from("EDP")),
+        ] {
+            assert_eq!(f.eval(src), Ok(expected), "{src}");
+        }
+    }
+
+    #[test]
+    fn if_skips_the_other_branch() {
+        let f = Fixture::new();
+        for (src, expected) in [
+            (r#"if(true, "ok", lower(123))"#, "ok"),
+            (r#"if(false, lower(123), "ok")"#, "ok"),
+            (
+                r#"if(exists($missing), lower($missing), "fallback")"#,
+                "fallback",
+            ),
+            (
+                r#"if(!is_empty($missing), first($missing), "none")"#,
+                "none",
+            ),
+        ] {
+            assert_eq!(f.eval(src), Ok(RRValue::from(expected)), "{src}");
+        }
+        // The chosen branch still reports its errors.
+        assert!(matches!(
+            f.eval(r#"if(true, lower(123), "ok")"#),
+            Err(ExprError::Type(_))
+        ));
+        // Both branches are checked when parsing.
+        assert!(matches!(
+            parse_expr(r#"if(true, "ok", regex_extract("x", "(unclosed"))"#),
+            Err(ExprError::InvalidRegex(_))
+        ));
+    }
+
+    #[test]
+    fn if_needs_a_boolean_and_three_arguments() {
+        let f = Fixture::new();
+        for src in ["if($missing, 1, 2)", "if(null, 1, 2)"] {
+            assert!(matches!(f.eval(src), Err(ExprError::NullType(_))), "{src}");
+        }
+        for src in [r#"if(1, "a", "b")"#, r#"if("true", "a", "b")"#] {
+            assert!(matches!(f.eval(src), Err(ExprError::Type(_))), "{src}");
+        }
+        for src in ["if()", "if(true, 1)", "if(true, 1, 2, 3)"] {
+            assert!(
+                matches!(parse_expr(src), Err(ExprError::Syntax { .. })),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn if_is_not_a_reserved_word() {
+        let mut f = Fixture::new();
+        f.results.insert(
+            "if".to_owned(),
+            StoredNodeResult {
+                branch: "ok".into(),
+                value: rr_value!({ status: "done" }),
+            },
+        );
+        assert_eq!(f.eval("{ if: 42 }"), Ok(rr_value!({ "if": 42 })));
+        assert_eq!(f.eval("if.status"), Ok(RRValue::from("done")));
+        assert_eq!(f.eval("if"), Ok(rr_value!({ status: "done" })));
     }
 
     #[test]
