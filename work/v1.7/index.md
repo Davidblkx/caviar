@@ -56,7 +56,7 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
 | 01 | [01-workflow-types-backend-core.md](./01-workflow-types-backend-core.md) | — | Migration `0011`, `custom_types.workflow_id` storage/core scoping, `promote_to_global`, `input_type_name`, runtime scope checks (#15) | ☑ |
 | 02 | [02-workflow-types-api-and-duplicate.md](./02-workflow-types-api-and-duplicate.md) | 01 | `GET /types?workflow_id=`, `POST /types/{id}/promote`, atomic `POST /workflows/{id}/duplicate`, cascade SSE, OpenAPI & tests (#15) | ☑ |
 | 03 | [03-workflow-types-studio-drawer-and-forms.md](./03-workflow-types-studio-drawer-and-forms.md) | 02 | Scoped `typesApi`, `WorkflowList` duplicate API, `StudioTypesDrawer` local+global+promote/delete, `TypeFormDrawer` & `JsonImportDrawer` scope (#15) | ☑ |
-| 04 | [04-workflow-types-pickers-and-studio-wiring.md](./04-workflow-types-pickers-and-studio-wiring.md) | 03 | Grouped `TypePicker` & `AwaitInputFieldsEditor`, thread `workflowId` across Studio, `DecisionQuestionsEditor`, `SubWorkflowPicker`, `RunInputEditor` (#15) | ☐ |
+| 04 | [04-workflow-types-pickers-and-studio-wiring.md](./04-workflow-types-pickers-and-studio-wiring.md) | 03 | Grouped `TypePicker` & `AwaitInputFieldsEditor`, thread `workflowId` across Studio, `DecisionQuestionsEditor`, `SubWorkflowPicker`, `RunInputEditor` (#15) | ☑ |
 | 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☐ |
 | 06 | [06-tickets-events-workflow-nodes.md](./06-tickets-events-workflow-nodes.md) | 05 | `NodeCategory::Tickets`, `tickets_create_event`/`update_event`/`add_ticket`/`find_events` nodes, Studio category meta, docs & tests (#16) | ☐ |
 | 07 | [07-tickets-events-ui-and-qr-viewer.md](./07-tickets-events-ui-and-qr-viewer.md) | 05 | `qrcode` SVG renderer, `TicketViewerModal`, `EventFormDrawer` (file/QR/link tickets), `/events` page & sidebar nav (#16) | ☐ |
@@ -78,6 +78,10 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
   - The JSON helpers take one `TypeTarget { workflowId, folderId }` instead of two optional ids.
   - New shared pieces: `SegmentedControl` in `ui.tsx` (also used by the Struct/Enum switch) and `features/types/TypeScope.tsx`. The type form also rejects a nested type that is no longer on offer after switching to Global.
   - Global types used by the workflow come first and are marked "In use" (local ones too), rather than split in two lists.
+- **Task 04**:
+  - The `This workflow` / `Global` groups live in one `TypeOptions` component used by `TypePicker`, `AwaitInputFieldsEditor` and the type form.
+  - `SubWorkflowPicker` prefers the live type label and falls back to `input_type_name`, so a rename shows up at once.
+  - Tasks 03 and 04 were exercised in headless Firefox: drawer, scope toggle, JSON import, promote, delete, duplicate, all pickers, variable picker, run and debug forms, job detail.
 
 ## Standard Verification Checklist (Every Task)
 

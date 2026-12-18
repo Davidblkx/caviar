@@ -5,6 +5,7 @@ import Drawer from "../../components/Drawer.tsx";
 import { FolderSelect } from "../../components/FolderModals.tsx";
 import { Button, ErrorBanner, Field, JsonView, SegmentedControl, inputCls, inputClass } from "../../components/ui.tsx";
 import type { FolderMap } from "../../lib/folderUtils.ts";
+import TypeOptions from "./TypeOptions.tsx";
 import { LocalBadge, ScopeToggle, type TypeScope } from "./TypeScope.tsx";
 import { TypeKindBadge } from "./TypeSummary.tsx";
 import {
@@ -36,8 +37,11 @@ interface OptionRow {
 /** Types a field may refer to, by what it expects. */
 type RefChoices = Record<"struct" | "enum_ref", CustomType[]>;
 
-const firstChoice = (kind: Kind, choices: RefChoices) =>
-  kind === "struct" || kind === "enum_ref" ? choices[kind][0]?.id : undefined;
+/** The option listed first: local types come before global ones. */
+const firstChoice = (kind: Kind, choices: RefChoices) => {
+  if (kind !== "struct" && kind !== "enum_ref") return undefined;
+  return (choices[kind].find((t) => t.workflow_id) ?? choices[kind][0])?.id;
+};
 
 function moved<T>(list: T[], index: number, by: -1 | 1): T[] {
   const next = [...list];
@@ -345,11 +349,7 @@ function KindOptions({
         aria-label={isEnum ? "Enum type" : "Nested type"}
       >
         <option value="">{choices[kind.kind].length > 0 ? "Choose a type…" : `No ${isEnum ? "enum" : "struct"} types yet`}</option>
-        {choices[kind.kind].map((t) => (
-          <option key={t.id} value={t.id}>
-            {typeQualifiedName(t, foldersById)}
-          </option>
-        ))}
+        <TypeOptions types={choices[kind.kind]} folders={foldersById} />
       </select>
     );
   }

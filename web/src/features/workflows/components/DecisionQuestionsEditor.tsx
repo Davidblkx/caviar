@@ -57,10 +57,12 @@ function sourceOf(spec: Spec): ChoiceSource {
 }
 
 export default function DecisionQuestionsEditor({
+  workflowId,
   value,
   onChange,
   scope,
 }: {
+  workflowId: string;
   value: unknown;
   onChange: (value: Record<string, Spec> | undefined) => void;
   scope: PickerScope;
@@ -109,6 +111,7 @@ export default function DecisionQuestionsEditor({
       {rows.map((r, i) => (
         <QuestionCard
           key={r.key}
+          workflowId={workflowId}
           index={i}
           id={r.id}
           spec={r.spec}
@@ -127,6 +130,7 @@ export default function DecisionQuestionsEditor({
 }
 
 function QuestionCard({
+  workflowId,
   index,
   id,
   spec,
@@ -136,6 +140,7 @@ function QuestionCard({
   onSpec,
   onDelete,
 }: {
+  workflowId: string;
   index: number;
   id: string;
   spec: Spec;
@@ -185,7 +190,7 @@ function QuestionCard({
         ariaLabel={`${name} instructions`}
       />
       {known === "noul" && <YesNoSettings spec={spec} onSpec={onSpec} />}
-      {known === "choice" && <ChoiceSettings spec={spec} onSpec={onSpec} scope={scope} />}
+      {known === "choice" && <ChoiceSettings workflowId={workflowId} spec={spec} onSpec={onSpec} scope={scope} />}
       {known === "score" && <ScoreSettings spec={spec} onSpec={onSpec} scope={scope} />}
     </div>
   );
@@ -253,8 +258,18 @@ function without(spec: Spec, ...keys: string[]): Spec {
   return Object.fromEntries(Object.entries(spec).filter(([k]) => !keys.includes(k)));
 }
 
-function ChoiceSettings({ spec, onSpec, scope }: { spec: Spec; onSpec: (spec: Spec) => void; scope: PickerScope }) {
-  const typesById = useTypesById();
+function ChoiceSettings({
+  workflowId,
+  spec,
+  onSpec,
+  scope,
+}: {
+  workflowId: string;
+  spec: Spec;
+  onSpec: (spec: Spec) => void;
+  scope: PickerScope;
+}) {
+  const typesById = useTypesById(workflowId);
   const source = sourceOf(spec);
   const enumId = text(spec.enum_type_id);
   const enumType = typesById.get(enumId);
@@ -282,6 +297,7 @@ function ChoiceSettings({ spec, onSpec, scope }: { spec: Spec; onSpec: (spec: Sp
       {source === "enum" && (
         <>
           <TypePicker
+            workflowId={workflowId}
             value={enumId || null}
             onChange={(id) => onSpec({ ...spec, enum_type_id: id ?? "" })}
             filterKind="enum"

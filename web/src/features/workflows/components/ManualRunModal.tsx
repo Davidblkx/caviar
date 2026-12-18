@@ -25,7 +25,7 @@ export default function ManualRunModal({
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const { input, error: inputError, editor } = useRunInput(inputTypeId);
+  const { input, error: inputError, editor } = useRunInput(inputTypeId, workflowId);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);

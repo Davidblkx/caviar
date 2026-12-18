@@ -250,7 +250,7 @@ function StudioEditor({
   }, [meta.input_type_id, nodes]);
   const debugOverlay = useMemo(() => buildDebugOverlay(debugJob, nodes), [debugJob, nodes]);
   const debugResults = useMemo(() => (debugJob ? asResults(debugJob.results) : undefined), [debugJob]);
-  const typesById = useTypesById();
+  const typesById = useTypesById(workflow.id);
   const studio = useMemo(
     () => ({
       catalog: catalogMap,
@@ -662,7 +662,7 @@ function StudioEditor({
       )}
       {typesDrawerOpen && <StudioTypesDrawer workflowId={workflow.id} usedTypeIds={usedTypeIds} onClose={() => setTypesDrawerOpen(false)} />}
       {settingsOpen && (
-        <WorkflowSettingsModal meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
+        <WorkflowSettingsModal workflowId={workflow.id} meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
       )}
       {runOpen && <ManualRunModal workflowId={workflow.id} workflowName={meta.name} inputTypeId={meta.input_type_id} onClose={() => setRunOpen(false)} />}
       {debugOpen && (

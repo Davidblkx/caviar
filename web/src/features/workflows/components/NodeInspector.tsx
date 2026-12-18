@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
-import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue } from "../../../api/types.ts";
+import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue, WorkflowSummary } from "../../../api/types.ts";
 import DurationInput from "../../../components/DurationInput.tsx";
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { Link } from "react-router-dom";
@@ -44,8 +44,8 @@ export default function NodeInspector({
   onRenameBranch: (from: string, to: string) => void;
   onDelete: () => void;
 }) {
-  const types = useCustomTypes();
-  const typesById = useTypesById();
+  const types = useCustomTypes(workflowId);
+  const typesById = useTypesById(workflowId);
   const meta = entry ? CATEGORY_META[entry.category] : null;
   const Icon = meta?.icon;
   const setInput = (name: string, value: unknown) => {
@@ -109,6 +109,7 @@ export default function NodeInspector({
       {/* Gemini enforces its type through the `output_type_id` input instead. */}
       {node.data.node_key !== "gemini" && (
         <OutputTypeField
+          workflowId={workflowId}
           value={node.data.output_type_id ?? null}
           types={types.data ?? []}
           llm={LLM_NODE_KEYS.has(node.data.node_key)}
@@ -191,6 +192,7 @@ export default function NodeInspector({
                 hint="enforced JSON schema"
               >
                 <OutputTypeField
+                  workflowId={workflowId}
                   value={typeof node.data.input.output_type_id === "string" ? node.data.input.output_type_id || null : null}
                   types={types.data ?? []}
                   llm
@@ -233,6 +235,7 @@ export default function NodeInspector({
                 hint="answered in one pass"
               >
                 <DecisionQuestionsEditor
+                  workflowId={workflowId}
                   value={node.data.input.questions}
                   onChange={(v) => setInput("questions", v)}
                   scope={scope}
@@ -305,15 +308,16 @@ function SubWorkflowPicker({
 }) {
   const workflows = useWorkflows();
   const foldersById = useTypeFoldersById();
-  const typeLabel = (id: string | null | undefined) => {
-    const t = id ? typeNames.get(id) : undefined;
-    return t && typeQualifiedName(t, foldersById);
+  // Another workflow's local type is not in `typeNames`, but the summary names it.
+  const typeLabel = (w: WorkflowSummary | undefined) => {
+    const t = w?.input_type_id ? typeNames.get(w.input_type_id) : undefined;
+    return t ? typeQualifiedName(t, foldersById) : w?.input_type_name;
   };
   const choices = (workflows.data ?? []).filter((w) => w.id !== currentId);
   const templated = value.includes("{{");
   const chosen = choices.find((w) => w.id === value);
   const missing = !!value && !templated && workflows.isSuccess && !chosen;
-  const expected = typeLabel(chosen?.input_type_id);
+  const expected = typeLabel(chosen);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
@@ -326,7 +330,7 @@ function SubWorkflowPicker({
           <option value="">{templated ? `Template: ${value}` : "— choose a workflow —"}</option>
           {missing && <option value={value}>{value === currentId ? "This workflow (not allowed)" : "Deleted workflow"}</option>}
           {choices.map((w) => {
-            const typeName = typeLabel(w.input_type_id);
+            const typeName = typeLabel(w);
             return (
               <option key={w.id} value={w.id}>
                 {w.name}
@@ -364,12 +368,14 @@ function SubWorkflowPicker({
 
 /** The node's optional Complex Type output, for downstream variable hints. */
 function OutputTypeField({
+  workflowId,
   value,
   types,
   llm,
   hideLabel = false,
   onChange,
 }: {
+  workflowId: string;
   value: string | null;
   types: { id: string; name: string }[];
   llm: boolean;
@@ -382,6 +388,7 @@ function OutputTypeField({
     <div className="flex flex-col gap-1 text-[12px]">
       {!hideLabel && <span className="text-muted">Output type</span>}
       <TypePicker
+        workflowId={workflowId}
         value={templated ? null : value}
         onChange={onChange}
         emptyLabel={templated ? `Template: ${value}` : "None"}

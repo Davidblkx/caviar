@@ -5,7 +5,8 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import type { CustomType } from "../../../api/types.ts";
 import { inputCls, inputClass } from "../../../components/ui.tsx";
-import { labelOf, promptFieldsFromType, sortTypesByPath, typeQualifiedName, type PromptFieldSpec } from "../../types/typeModel.ts";
+import TypeOptions from "../../types/TypeOptions.tsx";
+import { labelOf, promptFieldsFromType, typeQualifiedName, type PromptFieldSpec } from "../../types/typeModel.ts";
 import { useTypeFoldersById } from "../../types/typesApi.ts";
 import { isObject } from "../graphUtils.ts";
 import { ExpressionInput } from "./FieldEditors.tsx";
@@ -103,11 +104,7 @@ export default function AwaitInputFieldsEditor({
           title="Generates the form from a type's scalar and enum fields and sets it as the output type"
         >
           <option value="">— none —</option>
-          {sortTypesByPath(types.filter((t) => t.kind === "struct"), foldersById).map((t) => (
-            <option key={t.id} value={t.id}>
-              {typeQualifiedName(t, foldersById)}
-            </option>
-          ))}
+          <TypeOptions types={types.filter((t) => t.kind === "struct")} folders={foldersById} />
         </select>
       </label>
       {rows.map((r, i) => {

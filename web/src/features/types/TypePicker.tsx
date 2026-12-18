@@ -5,13 +5,16 @@ import { useToast } from "../../components/Toast.tsx";
 import { inputCls } from "../../components/ui.tsx";
 import JsonImportDrawer from "./JsonImportDrawer.tsx";
 import TypeFormDrawer from "./TypeFormDrawer.tsx";
-import { sortTypesByPath, typeQualifiedName } from "./typeModel.ts";
+import TypeOptions from "./TypeOptions.tsx";
+import { typeQualifiedName } from "./typeModel.ts";
 import { useCreateCustomType, useCustomTypes, useTypeFoldersById, useTypesById, useUpdateCustomType } from "./typesApi.ts";
 
 export interface TypePickerProps {
   /** Currently selected CustomType ID, or null/empty for none. */
   value: string | null;
   onChange: (typeId: string | null) => void;
+  /** The workflow being edited: offers its local types too, and creates new ones there. */
+  workflowId?: string;
   /** Kind of type to offer (default: structs). */
   filterKind?: CustomTypeKind;
   /** Label for the empty option (default: "None"). */
@@ -29,13 +32,14 @@ export interface TypePickerProps {
 export default function TypePicker({
   value,
   onChange,
+  workflowId,
   filterKind = "struct",
   emptyLabel = "None",
   ariaLabel,
   className = "",
 }: TypePickerProps) {
-  const types = useCustomTypes();
-  const typesById = useTypesById();
+  const types = useCustomTypes(workflowId);
+  const typesById = useTypesById(workflowId);
   const foldersById = useTypeFoldersById();
   const create = useCreateCustomType();
   const update = useUpdateCustomType();
@@ -43,9 +47,9 @@ export default function TypePicker({
   const [open, setOpen] = useState<"edit" | "new" | "json" | null>(null);
 
   // A selected type of the other kind (set through the API) stays visible.
-  const sorted = useMemo(
-    () => sortTypesByPath((types.data ?? []).filter((t) => t.kind === filterKind || t.id === value), foldersById),
-    [types.data, filterKind, value, foldersById],
+  const offered = useMemo(
+    () => (types.data ?? []).filter((t) => t.kind === filterKind || t.id === value),
+    [types.data, filterKind, value],
   );
   const selected = value ? typesById.get(value) : undefined;
   const missing = !!value && !!types.data && !selected;
@@ -82,11 +86,7 @@ export default function TypePicker({
       >
         <option value="">{emptyLabel}</option>
         {missing && <option value={value ?? ""}>Deleted type</option>}
-        {sorted.map((t) => (
-          <option key={t.id} value={t.id}>
-            {typeQualifiedName(t, foldersById)}
-          </option>
-        ))}
+        <TypeOptions types={offered} folders={foldersById} />
       </select>
       <PickerButton label={selected ? `Edit ${typeQualifiedName(selected, foldersById)}` : "Edit type"} icon={Pencil} disabled={!selected} onClick={() => openForm("edit")} />
       <PickerButton label="New type" icon={Plus} onClick={() => openForm("new")} />
@@ -98,6 +98,7 @@ export default function TypePicker({
           type={open === "edit" ? (selected ?? null) : null}
           defaultKind={filterKind}
           lockKind
+          workflowId={workflowId}
           typesById={typesById}
           busy={create.isPending || update.isPending}
           error={open === "new" ? create.error : update.error}
@@ -107,6 +108,7 @@ export default function TypePicker({
       )}
       {open === "json" && (
         <JsonImportDrawer
+          workflowId={workflowId}
           onCreated={(created) => {
             if (created[0]) onChange(created[0].id);
           }}

@@ -24,7 +24,7 @@ export default function DebugRunModal({
   onStarted: (job: DebugJob) => void;
   onClose: () => void;
 }) {
-  const { input, error: inputError, editor } = useRunInput(inputTypeId, 6);
+  const { input, error: inputError, editor } = useRunInput(inputTypeId, workflowId, 6);
   const [files, setFiles] = useState<File[]>([]);
   const [bypassDedup, setBypassDedup] = useState(true);
   const [suppressEvents, setSuppressEvents] = useState(true);

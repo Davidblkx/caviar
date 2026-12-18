@@ -20,11 +20,13 @@ export interface WorkflowMeta {
 
 /** Name, description, folder, input type and triggers (cron schedule, subscribed events). */
 export default function WorkflowSettingsModal({
+  workflowId,
   meta,
   events,
   onApply,
   onClose,
 }: {
+  workflowId: string;
   meta: WorkflowMeta;
   events: EventCatalogEntry[];
   onApply: (meta: WorkflowMeta) => void;
@@ -32,7 +34,7 @@ export default function WorkflowSettingsModal({
 }) {
   const [draft, setDraft] = useState(meta);
   const [eventText, setEventText] = useState("");
-  const types = useCustomTypes();
+  const types = useCustomTypes(workflowId);
   const folders = useWorkflowFolders();
   const missingType = !!draft.input_type_id && !!types.data && !types.data.some((t) => t.id === draft.input_type_id);
   const missingFolder = !!draft.folder_id && !!folders.data && !folders.data.some((f) => f.id === draft.folder_id);
@@ -95,6 +97,7 @@ export default function WorkflowSettingsModal({
           }
         >
           <TypePicker
+            workflowId={workflowId}
             value={draft.input_type_id ?? null}
             onChange={(input_type_id) => setDraft((d) => ({ ...d, input_type_id }))}
             emptyLabel="None (free-form JSON)"

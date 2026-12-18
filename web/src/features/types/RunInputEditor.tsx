@@ -25,15 +25,15 @@ function parseObject(json: string): { value: Obj; error: string | null } {
 
 /**
  * State and UI for a run's `$input`. `error` blocks running: invalid JSON, or required
- * fields left empty in the typed form.
+ * fields left empty in the typed form. The input type may be local to `workflowId`.
  */
-export function useRunInput(inputTypeId: string | null | undefined, rawRows = 8): {
+export function useRunInput(inputTypeId: string | null | undefined, workflowId: string, rawRows = 8): {
   input: Obj;
   error: string | null;
   editor: ReactNode;
 } {
-  const types = useCustomTypes();
-  const typesById = useTypesById();
+  const types = useCustomTypes(workflowId);
+  const typesById = useTypesById(workflowId);
   const foldersById = useTypeFoldersById();
   const type = inputTypeId ? typesById.get(inputTypeId) : undefined;
   const [mode, setMode] = useState<"form" | "json" | null>(null);
