@@ -58,7 +58,7 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
 | 03 | [03-workflow-types-studio-drawer-and-forms.md](./03-workflow-types-studio-drawer-and-forms.md) | 02 | Scoped `typesApi`, `WorkflowList` duplicate API, `StudioTypesDrawer` local+global+promote/delete, `TypeFormDrawer` & `JsonImportDrawer` scope (#15) | ☑ |
 | 04 | [04-workflow-types-pickers-and-studio-wiring.md](./04-workflow-types-pickers-and-studio-wiring.md) | 03 | Grouped `TypePicker` & `AwaitInputFieldsEditor`, thread `workflowId` across Studio, `DecisionQuestionsEditor`, `SubWorkflowPicker`, `RunInputEditor` (#15) | ☑ |
 | 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☑ |
-| 06 | [06-tickets-events-workflow-nodes.md](./06-tickets-events-workflow-nodes.md) | 05 | `NodeCategory::Tickets`, `tickets_create_event`/`update_event`/`add_ticket`/`find_events` nodes, Studio category meta, docs & tests (#16) | ☐ |
+| 06 | [06-tickets-events-workflow-nodes.md](./06-tickets-events-workflow-nodes.md) | 05 | `NodeCategory::Tickets`, `tickets_create_event`/`update_event`/`add_ticket`/`find_events` nodes, Studio category meta, docs & tests (#16) | ☑ |
 | 07 | [07-tickets-events-ui-and-qr-viewer.md](./07-tickets-events-ui-and-qr-viewer.md) | 05 | `qrcode` SVG renderer, `TicketViewerModal`, `EventFormDrawer` (file/QR/link tickets), `/events` page & sidebar nav (#16) | ☐ |
 | 08 | [08-tickets-events-dashboard.md](./08-tickets-events-dashboard.md) | 07 | Dashboard `/` 30-day Upcoming Events KPI card + Upcoming Events widget with 1-click `TicketViewerModal` (#16) | ☐ |
 
@@ -88,6 +88,10 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
   - The batch ticket loader binds one JSON array (`json_each`) instead of building an `IN (?, ?, …)` list.
   - `tickets.ticket.added` carries `{ event_id, event_title, ticket }` and is only emitted by the add-ticket endpoint and node, not for tickets sent inline with an event.
   - Deleting an event emits no workflow event (the plan lists four), only the SSE change; stored files are kept.
+- **Task 06**:
+  - The `not_found` branches output the requested id (`id` / `event_id`), like `package_update`, instead of nothing.
+  - In `tickets_update_event`, an empty string clears an optional field; a missing one keeps it.
+  - Blank and null fields inside inline `tickets` items are ignored, because extracted data usually has every key.
 
 ## Standard Verification Checklist (Every Task)
 

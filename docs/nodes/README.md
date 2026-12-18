@@ -63,3 +63,12 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [Create package](package_create.md) | `package_create` | Starts tracking a shipment, optionally linked to an invoice and user |
 | [Update package](package_update.md) | `package_update` | Updates package fields/status (emits `packages.package.delivered` on delivery) |
 | [Find packages](package_find.md) | `package_find` | Queries packages by status, `active_only`, tracking number, provider, or invoice |
+
+## Events & Tickets
+
+| Node | Key | Summary |
+|---|---|---|
+| [Create event](tickets_create_event.md) | `tickets_create_event` | Adds a concert, trip or other event, optionally with its tickets |
+| [Update event](tickets_update_event.md) | `tickets_update_event` | Updates fields/status of an event, keeping the rest and its tickets |
+| [Add ticket to event](tickets_add_ticket.md) | `tickets_add_ticket` | Attaches a stored file, QR code or link to an existing event |
+| [Find events](tickets_find_events.md) | `tickets_find_events` | Queries events by text, status, category, dates, user or invoice |

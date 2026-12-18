@@ -530,6 +530,10 @@ fn default_registry_has_every_builtin_node() {
             "start",
             "switch",
             "telegram",
+            "tickets_add_ticket",
+            "tickets_create_event",
+            "tickets_find_events",
+            "tickets_update_event",
             "transform",
         ]
     );

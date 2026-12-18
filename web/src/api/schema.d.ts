@@ -2488,7 +2488,7 @@ export interface components {
             name: string;
         };
         /** @enum {string} */
-        NodeCategoryDto: "flow" | "human" | "io_external" | "finance" | "packages";
+        NodeCategoryDto: "flow" | "human" | "io_external" | "finance" | "packages" | "tickets";
         NodeFieldDto: {
             default?: unknown;
             description: string;

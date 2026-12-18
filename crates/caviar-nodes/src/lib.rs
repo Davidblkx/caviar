@@ -14,6 +14,7 @@ pub mod human;
 pub mod packages;
 pub mod proton;
 pub mod sql;
+pub mod tickets;
 mod util;
 
 /// Version of this crate, as declared in the workspace manifest.
@@ -57,7 +58,7 @@ pub fn register_io_external_nodes(
     Ok(())
 }
 
-/// Registers the finance and package nodes.
+/// Registers the finance, package and ticket/event nodes.
 pub fn register_domain_nodes(registry: &mut NodeRegistry) -> Result<(), RegistryError> {
     registry.register(Arc::new(finance::CreateInvoice))?;
     registry.register(Arc::new(finance::UpdateInvoice))?;
@@ -71,6 +72,10 @@ pub fn register_domain_nodes(registry: &mut NodeRegistry) -> Result<(), Registry
     registry.register(Arc::new(packages::PackageCreate))?;
     registry.register(Arc::new(packages::PackageUpdate))?;
     registry.register(Arc::new(packages::PackageFind))?;
+    registry.register(Arc::new(tickets::TicketsCreateEvent))?;
+    registry.register(Arc::new(tickets::TicketsUpdateEvent))?;
+    registry.register(Arc::new(tickets::TicketsAddTicket))?;
+    registry.register(Arc::new(tickets::TicketsFindEvents))?;
     Ok(())
 }
 

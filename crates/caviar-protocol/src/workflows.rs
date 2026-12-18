@@ -101,6 +101,7 @@ pub enum NodeCategoryDto {
     IoExternal,
     Finance,
     Packages,
+    Tickets,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]

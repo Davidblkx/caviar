@@ -31,6 +31,7 @@ pub enum NodeCategory {
     IoExternal,
     Finance,
     Packages,
+    Tickets,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

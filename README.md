@@ -34,7 +34,7 @@ It ships as a single lightweight container (`ghcr.io/davidblkx/caviar`) containi
 | Path | Description |
 | :--- | :--- |
 | `crates/caviar-core` | Configuration store, durable workflow engine, expression evaluator, event bus, and domain services |
-| `crates/caviar-nodes` | Built-in workflow node implementations (flow, human-in-the-loop, IO/LLM/mail, finance, packages) |
+| `crates/caviar-nodes` | Built-in workflow node implementations (flow, human-in-the-loop, IO/LLM/mail, finance, packages, events & tickets) |
 | `crates/caviar-storage` | SQLite connection pool, migrations, and repositories (`sqlx`) |
 | `crates/caviar-protocol` | Shared JSON REST API DTOs and OpenAPI schemas (`utoipa`) |
 | `crates/caviar-server` | Axum HTTP server, SSE event stream, static SPA serving, and `export_openapi` binary |

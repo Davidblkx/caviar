@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { CustomType, NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
-import { GitBranch, Package, Plug, UserCheck, Wallet, type LucideIcon } from "lucide-react";
+import { GitBranch, Package, Plug, Ticket, UserCheck, Wallet, type LucideIcon } from "lucide-react";
 
 export interface StudioContextValue {
   catalog: Map<string, NodeCatalogEntry>;
@@ -39,9 +39,10 @@ export const CATEGORY_META: Record<NodeCategory, { label: string; icon: LucideIc
   io_external: { label: "IO & External", icon: Plug, color: "var(--accent-cyan)" },
   finance: { label: "Finance", icon: Wallet, color: "var(--accent-green)" },
   packages: { label: "Packages", icon: Package, color: "var(--accent-purple)" },
+  tickets: { label: "Events & Tickets", icon: Ticket, color: "var(--accent-amber)" },
 };
 
-export const CATEGORY_ORDER: NodeCategory[] = ["flow", "human", "io_external", "finance", "packages"];
+export const CATEGORY_ORDER: NodeCategory[] = ["flow", "human", "io_external", "finance", "packages", "tickets"];
 
 /** Nodes matching `query` (name, key, description or category), by category, then name. */
 export function groupNodes(catalog: NodeCatalogEntry[], query: string): { category: NodeCategory; nodes: NodeCatalogEntry[] }[] {

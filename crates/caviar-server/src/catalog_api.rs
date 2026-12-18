@@ -82,6 +82,7 @@ fn node_dto(entry: NodeCatalogEntry) -> NodeCatalogEntryDto {
             NodeCategory::IoExternal => NodeCategoryDto::IoExternal,
             NodeCategory::Finance => NodeCategoryDto::Finance,
             NodeCategory::Packages => NodeCategoryDto::Packages,
+            NodeCategory::Tickets => NodeCategoryDto::Tickets,
         },
         description: entry.description,
         inputs: entry.inputs.into_iter().map(field_dto).collect(),
