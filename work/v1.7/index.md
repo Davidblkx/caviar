@@ -60,7 +60,7 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
 | 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☑ |
 | 06 | [06-tickets-events-workflow-nodes.md](./06-tickets-events-workflow-nodes.md) | 05 | `NodeCategory::Tickets`, `tickets_create_event`/`update_event`/`add_ticket`/`find_events` nodes, Studio category meta, docs & tests (#16) | ☑ |
 | 07 | [07-tickets-events-ui-and-qr-viewer.md](./07-tickets-events-ui-and-qr-viewer.md) | 05 | `qrcode` SVG renderer, `TicketViewerModal`, `EventFormDrawer` (file/QR/link tickets), `/events` page & sidebar nav (#16) | ☑ |
-| 08 | [08-tickets-events-dashboard.md](./08-tickets-events-dashboard.md) | 07 | Dashboard `/` 30-day Upcoming Events KPI card + Upcoming Events widget with 1-click `TicketViewerModal` (#16) | ☐ |
+| 08 | [08-tickets-events-dashboard.md](./08-tickets-events-dashboard.md) | 07 | Dashboard `/` 30-day Upcoming Events KPI card + Upcoming Events widget with 1-click `TicketViewerModal` (#16) | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -98,6 +98,10 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
   - The open event lives in `?event=<id>` itself, so links also work for events the current filters hide (fetched by id).
   - `today()` from `financeData.ts` is reused instead of adding `localIsoDate`; `addDays` replaces `localIsoDateOffset`.
   - Exercised in headless Firefox: create with all three ticket kinds, viewer, edit, filters, attended, delete, direct link.
+- **Task 08**:
+  - The widget grid is the uniform 2×2 (1280 px) / 4×1 (1920 px) variant from the plan. Long workflow names in "Recent jobs" now truncate; they used to push the table out of its card.
+  - The event title links to `/events?event=<id>`; the ticket button opens the viewer on the Dashboard.
+  - Exercised in headless Firefox at 1280, 1400 and 1920 px: empty state, 30-day count, amber tone, QR and PDF viewer.
 
 ## Standard Verification Checklist (Every Task)
 

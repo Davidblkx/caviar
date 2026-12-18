@@ -1,12 +1,16 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AlertOctagon, Bell, Package as PackageIcon, Receipt, type LucideIcon } from "lucide-react";
+import { AlertOctagon, Bell, Package as PackageIcon, MapPin, Receipt, Ticket, type LucideIcon } from "lucide-react";
 import PageHeader from "../components/PageHeader.tsx";
 import StatusBadge from "../components/StatusBadge.tsx";
 import MoneyText from "../components/MoneyText.tsx";
-import { Card, EmptyState, ErrorBanner, ProgressBar, Spinner } from "../components/ui.tsx";
-import { useFinanceSummary, useHistory, useJobs, usePackages } from "../api/queries.ts";
-import type { HistoryEntry, JobSummary, Package } from "../api/types.ts";
+import { Button, Card, EmptyState, ErrorBanner, ProgressBar, Spinner } from "../components/ui.tsx";
+import { useFinanceSummary, useHistory, useJobs, usePackages, useTicketEvents } from "../api/queries.ts";
+import type { HistoryEntry, JobSummary, Package, TicketEvent } from "../api/types.ts";
+import { today as localToday } from "../features/finance/financeData.ts";
+import { CountdownPill } from "../features/tickets/EventRow.tsx";
+import TicketViewerModal from "../features/tickets/TicketViewerModal.tsx";
+import { addDays, categoryLabel, formatEventSchedule, isImminent } from "../features/tickets/ticketMeta.ts";
 import { useNow } from "../lib/useNow.ts";
 import { durationBetween, formatDate, formatDuration, relativeTime, shortId } from "../lib/format.ts";
 
@@ -16,15 +20,22 @@ export default function DashboardPage() {
   const summary = useFinanceSummary();
   const packages = usePackages({ active_only: true, limit: 500 });
 
+  const events = useTicketEvents({ upcoming_only: true, limit: 100 });
+  const [viewing, setViewing] = useState<TicketEvent | null>(null);
+
   const activeJobs = jobs.data?.jobs ?? [];
   const failed = activeJobs.filter((j) => j.status === "failed").length;
   const activePackages = packages.data ?? [];
+  const upcomingEvents = events.data ?? [];
+  const today = localToday();
+  const in30Days = addDays(30, today);
+  const next30Events = upcomingEvents.filter((e) => e.event_date <= in30Days);
 
   return (
     <>
       <PageHeader title="Dashboard" />
       <div className="flex flex-col gap-4 p-6">
-        <div className="grid grid-cols-2 gap-4 min-[1280px]:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 min-[1280px]:grid-cols-5">
           <AttentionCard
             to="/action-needed"
             icon={Bell}
@@ -63,11 +74,18 @@ export default function DashboardPage() {
             value={packages.data ? String(activePackages.length) : "…"}
             tone="muted"
           />
+          <AttentionCard
+            to="/events"
+            icon={Ticket}
+            label="Events (next 30 days)"
+            value={events.data ? String(next30Events.length) : "…"}
+            tone={upcomingEvents.some((e) => isImminent(e, today)) ? "amber" : "muted"}
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-4 min-[1280px]:grid-cols-2 min-[1920px]:grid-cols-4">
           <FinanceSnapshot summary={summary} />
-          <Card title="Recent jobs" actions={<Link to="/jobs" className="text-xs text-accent-blue hover:underline">All jobs</Link>} bodyClassName="" className="min-[1920px]:col-span-2">
+          <Card title="Recent jobs" actions={<Link to="/jobs" className="text-xs text-accent-blue hover:underline">All jobs</Link>} bodyClassName="">
             {jobs.error ? (
               <div className="p-4"><ErrorBanner error={jobs.error} onRetry={() => void jobs.refetch()} /></div>
             ) : jobs.isPending || history.isPending ? (
@@ -85,8 +103,18 @@ export default function DashboardPage() {
               <UpcomingPackages packages={activePackages} />
             )}
           </Card>
+          <Card title="Upcoming events" actions={<Link to="/events" className="text-xs text-accent-blue hover:underline">All events</Link>} bodyClassName="">
+            {events.error ? (
+              <div className="p-4"><ErrorBanner error={events.error} onRetry={() => void events.refetch()} /></div>
+            ) : events.isPending ? (
+              <Spinner />
+            ) : (
+              <UpcomingEvents events={upcomingEvents} today={today} onOpenTickets={setViewing} />
+            )}
+          </Card>
         </div>
       </div>
+      {viewing && <TicketViewerModal event={viewing} onClose={() => setViewing(null)} />}
     </>
   );
 }
@@ -197,14 +225,14 @@ function RecentJobs({ jobs, history }: { jobs: JobSummary[]; history: HistoryEnt
               : durationBetween(row.entry.started_at, row.entry.finished_at);
           return (
             <tr key={id} className="border-b border-subtle last:border-0 hover:bg-hover">
-              <td className="px-4 py-2">
+              <td className="w-full max-w-0 px-4 py-2">
                 <Link to={row.kind === "job" ? `/jobs/${id}` : `/history/${id}`} className="block min-w-0">
                   <span className="block truncate text-bright">{name}</span>
                   <span className="font-mono text-[11px] text-muted">{shortId(id)}</span>
                 </Link>
               </td>
               <td className="px-2 py-2"><StatusBadge status={status} /></td>
-              <td className="px-2 py-2 text-right font-mono text-xs text-muted tabular-nums">{formatDuration(duration)}</td>
+              <td className="px-2 py-2 text-right font-mono text-xs whitespace-nowrap text-muted tabular-nums">{formatDuration(duration)}</td>
               <td className="px-4 py-2 text-right text-xs whitespace-nowrap text-muted">{relativeTime(row.at, now)}</td>
             </tr>
           );
@@ -231,6 +259,34 @@ function UpcomingPackages({ packages }: { packages: Package[] }) {
             </div>
           </div>
           <StatusBadge status={p.status} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The next few events, soonest first, with their tickets one click away. */
+function UpcomingEvents({ events, today, onOpenTickets }: { events: TicketEvent[]; today: string; onOpenTickets: (event: TicketEvent) => void }) {
+  if (events.length === 0) return <EmptyState>No upcoming events.</EmptyState>;
+  return (
+    <ul>
+      {events.slice(0, 5).map((e) => (
+        <li key={e.id} className="flex items-center gap-2 border-b border-subtle px-4 py-2 last:border-0">
+          <div className="min-w-0 flex-1">
+            <Link to={`/events?event=${e.id}`} className="block truncate text-[13px] text-bright hover:text-accent-blue">{e.title}</Link>
+            <div className="truncate text-[11px] text-muted">{categoryLabel(e.category)} · {formatEventSchedule(e)}</div>
+            {e.location && (
+              <div className="flex items-center gap-1 text-[11px] text-muted">
+                <MapPin className="size-3 shrink-0" aria-hidden /> <span className="truncate">{e.location}</span>
+              </div>
+            )}
+          </div>
+          <CountdownPill event={e} today={today} />
+          {e.tickets.length > 0 && (
+            <Button size="sm" variant="ghost" icon={Ticket} title="View tickets" aria-label={`View tickets for ${e.title}`} onClick={() => onOpenTickets(e)}>
+              {e.tickets.length}
+            </Button>
+          )}
         </li>
       ))}
     </ul>
