@@ -691,3 +691,95 @@ async fn type_names_are_unique_within_their_folder() {
         "string"
     );
 }
+
+#[tokio::test]
+async fn workflow_local_types_and_promotion() {
+    let api = Api::new().await;
+    let workflow = async |name: &str| {
+        let body = Some(json!({ "name": name }));
+        let wf = api
+            .expect(Method::POST, "/api/v1/workflows", body, StatusCode::CREATED)
+            .await;
+        wf["id"].as_str().unwrap().to_owned()
+    };
+    let (a, b) = (workflow("a").await, workflow("b").await);
+    let result = |workflow: Option<&str>| json!({ "name": "Result", "workflow_id": workflow, "fields": [string("x")] });
+    let global = api.create(result(None)).await;
+    let in_a = api.create(result(Some(&a))).await;
+    let in_b = api.create(result(Some(&b))).await;
+    assert!(global.get("workflow_id").is_none(), "{global}");
+    assert_eq!(in_a["workflow_id"], a.as_str());
+
+    for (query, expected) in [
+        (String::new(), vec![&global]),
+        (format!("?workflow_id={a}"), vec![&global, &in_a]),
+        (format!("?workflow_id={a}&local_only=true"), vec![&in_a]),
+        (
+            format!("?workflow_id={b}&local_only=false"),
+            vec![&global, &in_b],
+        ),
+    ] {
+        let list = api.get(&format!("/api/v1/types{query}")).await;
+        assert_eq!(list, json!(expected), "{query}");
+    }
+
+    let folder = async |name: &str| {
+        let body = Some(json!({ "name": name }));
+        let folder = api
+            .expect(Method::POST, FOLDERS, body, StatusCode::CREATED)
+            .await;
+        folder["id"].as_str().unwrap().to_owned()
+    };
+    let (email, full) = (folder("email").await, folder("full").await);
+    let path =
+        |ty: &Value, action: &str| format!("/api/v1/types/{}{action}", ty["id"].as_str().unwrap());
+    let to = |folder: &str| Some(json!({ "folder_id": folder }));
+    let filed =
+        json!({ "name": "F", "workflow_id": a, "folder_id": email, "fields": [string("x")] });
+    for (method, uri, body) in [
+        (Method::POST, "/api/v1/types".into(), Some(filed)),
+        (Method::PATCH, path(&in_a, "/folder"), to(&email)),
+        // Leaving the owner out must not make the type global.
+        (Method::PUT, path(&in_a, ""), Some(result(None))),
+        (Method::POST, path(&global, "/promote"), to(&email)),
+    ] {
+        api.expect(method, &uri, body, StatusCode::UNPROCESSABLE_ENTITY)
+            .await;
+    }
+
+    let nest = |name: &str, inner: &Value| {
+        json!({ "name": name, "workflow_id": a, "fields": [
+            { "name": "r", "field_type": { "kind": "struct", "type_id": inner["id"] } },
+        ] })
+    };
+    let outer = api.create(nest("Outer", &in_a)).await;
+    api.create(json!({ "name": "RESULT", "folder_id": full, "fields": [string("x")] }))
+        .await;
+    let uri = path(&outer, "/promote");
+    let err = api
+        .expect(Method::POST, &uri, to(&full), StatusCode::CONFLICT)
+        .await;
+    assert!(err["error"].as_str().unwrap().contains("RESULT"), "{err}");
+    assert_eq!(api.get(&path(&outer, "")).await, outer);
+    assert_eq!(api.get(&path(&in_a, "")).await, in_a);
+
+    let promoted = api
+        .expect(Method::POST, &uri, to(&email), StatusCode::OK)
+        .await;
+    for (ty, original) in promoted.as_array().unwrap().iter().zip([&outer, &in_a]) {
+        assert_eq!(ty["id"], original["id"]);
+        assert_eq!(ty["folder_id"], email.as_str());
+        assert!(ty.get("workflow_id").is_none(), "{ty}");
+    }
+    let left = api
+        .get(&format!("/api/v1/types?workflow_id={a}&local_only=true"))
+        .await;
+    assert_eq!(left, json!([]));
+    api.expect(
+        Method::POST,
+        "/api/v1/types/nope/promote",
+        to(&email),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}

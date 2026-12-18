@@ -126,6 +126,24 @@ pub async fn update_in(
     Ok(res.rows_affected() > 0)
 }
 
+/// Folder names from the root down to `id`, joined with `/`. Stops at a missing parent or a
+/// cycle.
+pub fn folder_path(folders: &[TypeFolderRow], id: Uuid) -> String {
+    let by_id: HashMap<Uuid, &TypeFolderRow> = folders.iter().map(|f| (f.id, f)).collect();
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    let mut current = Some(id);
+    while let Some(folder) = current.and_then(|id| by_id.get(&id)) {
+        if !seen.insert(folder.id) {
+            break;
+        }
+        names.push(folder.name.as_str());
+        current = folder.parent_id;
+    }
+    names.reverse();
+    names.join("/")
+}
+
 /// Whether another folder in `parent_id` has `name`, ignoring case and surrounding spaces.
 pub fn sibling_name_exists_in(
     folders: &[TypeFolderRow],

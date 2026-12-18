@@ -131,6 +131,38 @@ impl WorkflowRecord {
     }
 }
 
+impl WorkflowRecord {
+    /// Replaces the Complex Types the workflow refers to: its input type, its nodes' output
+    /// types and any id inside a node's input (such as an LLM node's `output_type_id`, also
+    /// within a template). Types not in `ids` are kept.
+    pub fn remap_types(&mut self, ids: &HashMap<Uuid, Uuid>) {
+        let remap = |id: Uuid| ids.get(&id).copied().unwrap_or(id);
+        self.input_type_id = self.input_type_id.map(remap);
+        for node in self.definition.nodes.values_mut() {
+            node.output_type_id = node.output_type_id.map(remap);
+            remap_ids(&mut node.input, ids);
+        }
+    }
+}
+
+/// Replaces ids found in strings, however deep.
+fn remap_ids(value: &mut RRValue, ids: &HashMap<Uuid, Uuid>) {
+    match value {
+        RRValue::Map(map) => map.values_mut().for_each(|v| remap_ids(v, ids)),
+        RRValue::Array(items) => items.iter_mut().for_each(|v| remap_ids(v, ids)),
+        _ => {
+            let Some(text) = value.as_str() else { return };
+            let mut next = text.to_owned();
+            for (from, to) in ids {
+                next = next.replace(&from.to_string(), &to.to_string());
+            }
+            if next != text {
+                *value = RRValue::from(next);
+            }
+        }
+    }
+}
+
 fn is_valid_node_id(id: &str) -> bool {
     let mut chars = id.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')

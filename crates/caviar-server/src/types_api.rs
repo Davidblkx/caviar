@@ -1,12 +1,13 @@
-//! `/api/v1/types/*` and `/api/v1/type-folders/*`: global Complex Types.
+//! `/api/v1/types/*` and `/api/v1/type-folders/*`: Complex Types, global or local
+//! to a workflow.
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::types::{
-    BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput, MoveTypeFolderRequest, TypeFolderDto,
-    TypeFolderInput,
+    BatchCreateTypesRequest, CustomTypeDto, CustomTypeInput, MoveTypeFolderRequest,
+    PromoteTypeRequest, TypeFolderDto, TypeFolderInput, TypeListQuery,
 };
 use caviar_storage::time;
 use caviar_storage::type_folders::{TypeFolderRepo, TypeFolderRow};
@@ -15,7 +16,7 @@ use utoipa_axum::routes;
 
 use crate::AppState;
 use crate::auth::{RequireFull, RequireRead};
-use crate::error::{ApiError, ApiJson, parse_id};
+use crate::error::{ApiError, ApiJson, ApiQuery, parse_id};
 use crate::workflows_api::{map_folder_write_err, require_folder_name};
 
 pub const TAG: &str = "types";
@@ -27,25 +28,29 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_type, update_type, delete_type))
         .routes(routes!(type_schema))
         .routes(routes!(move_type_folder))
+        .routes(routes!(promote_type))
         .routes(routes!(list_type_folders, create_type_folder))
         .routes(routes!(update_type_folder, delete_type_folder))
 }
 
-/// Every Complex Type, by name.
-#[utoipa::path(get, path = "/types", tag = TAG,
+/// Complex Types, by name: the global ones, and with `workflow_id` also (or with
+/// `local_only` just) that workflow's local types.
+#[utoipa::path(get, path = "/types", tag = TAG, params(TypeListQuery),
     responses((status = 200, body = Vec<CustomTypeDto>)))]
 async fn list_types(
     State(state): State<AppState>,
     _: RequireRead,
+    ApiQuery(query): ApiQuery<TypeListQuery>,
 ) -> Result<Json<Vec<CustomTypeDto>>, ApiError> {
-    Ok(Json(state.types.list().await?))
+    Ok(Json(state.types.list_filtered(&query).await?))
 }
 
-/// Creates a type. Nested `struct` fields must refer to existing types, without cycles.
+/// Creates a type, global or (with `workflow_id`) local to a workflow. Nested `struct` fields
+/// must refer to existing types, without cycles; a global type only to global ones.
 #[utoipa::path(post, path = "/types", tag = TAG, request_body = CustomTypeInput,
     responses(
         (status = 201, body = CustomTypeDto),
-        (status = 409, description = "Name already used in the folder", body = ApiErrorResponse),
+        (status = 409, description = "Name already used in the folder or workflow", body = ApiErrorResponse),
         (status = 422, description = "Invalid fields, unknown reference or cycle", body = ApiErrorResponse),
     ))]
 async fn create_type(
@@ -87,7 +92,7 @@ async fn get_type(
 }
 
 /// Replaces a type (name, description, folder and fields). Leaving `folder_id` out moves it
-/// to the root.
+/// to the root. A local type must be sent with its `workflow_id`, which cannot change.
 #[utoipa::path(put, path = "/types/{id}", tag = TAG, params(("id" = Uuid, Path)),
     request_body = CustomTypeInput,
     responses(
@@ -143,7 +148,7 @@ async fn type_schema(
         (status = 200, body = CustomTypeDto),
         (status = 404, body = ApiErrorResponse),
         (status = 409, description = "Name already used in the folder", body = ApiErrorResponse),
-        (status = 422, description = "Unknown folder", body = ApiErrorResponse),
+        (status = 422, description = "Unknown folder, or a workflow-local type", body = ApiErrorResponse),
     ))]
 async fn move_type_folder(
     State(state): State<AppState>,
@@ -153,6 +158,28 @@ async fn move_type_folder(
 ) -> Result<Json<CustomTypeDto>, ApiError> {
     let id = parse_id(&id)?;
     Ok(Json(state.types.move_folder(id, req.folder_id).await?))
+}
+
+/// Makes a workflow-local type global, along with the local types it refers to. Returns the
+/// promoted types, the requested one first.
+#[utoipa::path(post, path = "/types/{id}/promote", tag = TAG, params(("id" = Uuid, Path)),
+    request_body = PromoteTypeRequest,
+    responses(
+        (status = 200, body = Vec<CustomTypeDto>),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, description = "A name is already used in the target folder", body = ApiErrorResponse),
+        (status = 422, description = "Already global, or unknown folder", body = ApiErrorResponse),
+    ))]
+async fn promote_type(
+    State(state): State<AppState>,
+    _: RequireFull,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<PromoteTypeRequest>,
+) -> Result<Json<Vec<CustomTypeDto>>, ApiError> {
+    let id = parse_id(&id)?;
+    let promoted = state.types.promote_to_global(id, req.folder_id).await?;
+    tracing::info!(type_id = %id, count = promoted.len(), "custom types promoted to global");
+    Ok(Json(promoted))
 }
 
 // ----------------------------------------------------------------- folders

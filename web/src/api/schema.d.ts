@@ -1137,10 +1137,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every Complex Type, by name. */
+        /**
+         * Complex Types, by name: the global ones, and with `workflow_id` also (or with
+         *     `local_only` just) that workflow's local types.
+         */
         get: operations["list_types"];
         put?: never;
-        /** Creates a type. Nested `struct` fields must refer to existing types, without cycles. */
+        /**
+         * Creates a type, global or (with `workflow_id`) local to a workflow. Nested `struct` fields
+         *     must refer to existing types, without cycles; a global type only to global ones.
+         */
         post: operations["create_type"];
         delete?: never;
         options?: never;
@@ -1178,7 +1184,7 @@ export interface paths {
         get: operations["get_type"];
         /**
          * Replaces a type (name, description, folder and fields). Leaving `folder_id` out moves it
-         *     to the root.
+         *     to the root. A local type must be sent with its `workflow_id`, which cannot change.
          */
         put: operations["update_type"];
         post?: never;
@@ -1207,6 +1213,26 @@ export interface paths {
         head?: never;
         /** Moves a type to a folder without touching its contents. */
         patch: operations["move_type_folder"];
+        trace?: never;
+    };
+    "/api/v1/types/{id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes a workflow-local type global, along with the local types it refers to. Returns the
+         *     promoted types, the requested one first.
+         */
+        post: operations["promote_type"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/types/{id}/schema": {
@@ -1314,7 +1340,7 @@ export interface paths {
         /** Replaces a workflow. Cron and event subscriptions apply from the next tick. */
         put: operations["update_workflow"];
         post?: never;
-        /** Deletes a workflow. Jobs already started keep running on their snapshot. */
+        /** Deletes a workflow and its local types. Jobs already started keep running on their snapshot. */
         delete: operations["delete_workflow"];
         options?: never;
         head?: never;
@@ -1335,6 +1361,26 @@ export interface paths {
          *     or job history, and respect client-supplied breakpoints, `bypass_dedup`, and `suppress_events`.
          */
         post: operations["start_debug"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copies a workflow and its local types, atomically. The copy is inactive, sits in the same
+         *     folder and refers to its own copies of the local types; global types stay shared.
+         */
+        post: operations["duplicate_workflow"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1885,6 +1931,11 @@ export interface components {
             metadata?: unknown;
             scope: string;
         };
+        /** @description Body of `POST /workflows/{id}/duplicate`. */
+        DuplicateWorkflowRequest: {
+            /** @description Name of the copy; by default a free `Copy of <name>`. */
+            name?: string | null;
+        };
         /** @description Body of `POST /events/emit`. */
         EmitEventRequest: {
             data?: unknown;
@@ -2354,6 +2405,14 @@ export interface components {
         PayInvoiceResponse: {
             invoice: components["schemas"]["InvoiceDto"];
             ledger_row: components["schemas"]["LedgerRowDto"];
+        };
+        /** @description Body of `POST /types/{id}/promote`. */
+        PromoteTypeRequest: {
+            /**
+             * Format: uuid
+             * @description Target global folder (`None` = root).
+             */
+            folder_id?: string | null;
         };
         /** @description Credentials forwarded once to the sidecar; never stored or logged by Caviar. */
         ProtonAuthRequest: {
@@ -5789,7 +5848,12 @@ export interface operations {
     };
     list_types: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Also list this workflow's local types. Without it, only global types are listed. */
+                workflow_id?: string;
+                /** @description With `workflow_id`: leave the global types out. */
+                local_only?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5827,7 +5891,7 @@ export interface operations {
                     "application/json": components["schemas"]["CustomTypeDto"];
                 };
             };
-            /** @description Name already used in the folder */
+            /** @description Name already used in the folder or workflow */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6042,7 +6106,58 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
-            /** @description Unknown folder */
+            /** @description Unknown folder, or a workflow-local type */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    promote_type: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteTypeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDto"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description A name is already used in the target folder */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Already global, or unknown folder */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6449,6 +6564,48 @@ export interface operations {
             };
             /** @description Invalid input, or the workflow does not validate */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    duplicate_workflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DuplicateWorkflowRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description `duplicate_workflow_name` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

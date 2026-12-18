@@ -299,7 +299,7 @@ pub struct WorkflowSummaryDto {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Optional body of `POST /workflows/{id}/duplicate`.
+/// Body of `POST /workflows/{id}/duplicate`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct DuplicateWorkflowRequest {
     /// Name of the copy; by default a free `Copy of <name>`.

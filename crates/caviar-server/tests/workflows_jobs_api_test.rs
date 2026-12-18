@@ -1354,3 +1354,148 @@ async fn workflow_folders_and_unique_names() {
     let archived = folders.iter().find(|f| f["id"] == archive).unwrap();
     assert_eq!((folders.len(), &archived["parent_id"]), (3, &finance));
 }
+
+#[tokio::test]
+async fn duplicating_copies_local_types() {
+    let (app, auth) = app().await;
+    let send = async |method: Method, uri: &str, body: Value, expected: u16| {
+        let expected = StatusCode::from_u16(expected).unwrap();
+        let body = (!body.is_null()).then_some(body);
+        call(
+            &app,
+            &auth,
+            method,
+            &format!("/api/v1{uri}"),
+            body,
+            expected,
+        )
+        .await
+    };
+    let create = async |body: Value| send(Method::POST, "/types", body, 201).await["id"].clone();
+    let wf = send(Method::POST, "/workflows", json!({ "name": "Mail" }), 201).await;
+    let wf_id = wf["id"].as_str().unwrap();
+    let text = json!([{ "name": "x", "field_type": { "kind": "string" } }]);
+    let local = |name: &str, fields: &Value| {
+        create(json!({ "name": name, "workflow_id": wf_id, "fields": fields }))
+    };
+    let folder = send(
+        Method::POST,
+        "/type-folders",
+        json!({ "name": "email" }),
+        201,
+    )
+    .await;
+    let shared = create(json!({ "name": "Shared", "folder_id": folder["id"], "fields": text }));
+    let shared = shared.await;
+    let input = local("Input", &text).await;
+    let nested = local("Nested", &text).await;
+    let fields = json!([
+        { "name": "n", "field_type": { "kind": "array", "items": { "kind": "struct", "type_id": nested } } },
+        { "name": "s", "field_type": { "kind": "struct", "type_id": shared } },
+    ]);
+    let output = local("Output", &fields).await;
+    let status = create(
+        json!({ "name": "Status", "kind": "enum", "workflow_id": wf_id,
+        "enum_values": [{ "value": "open" }] }),
+    );
+    let status = status.await;
+
+    let mut llm = node(
+        "gemini",
+        json!({ "prompt": "x", "output_type_id": output }),
+        json!({}),
+    );
+    llm["output_type_id"] = output.clone();
+    let question = json!({ "type": "choice", "instructions": "?", "enum_type_id": status });
+    let questions = json!({ "input": "x", "questions": { "q": question } });
+    let mut copy_shared = node("transform", json!({ "fields": {} }), json!({}));
+    copy_shared["output_type_id"] = shared.clone();
+    let saved = json!({ "name": "Mail", "input_type_id": input, "definition": { "nodes": {
+        "gemini": llm,
+        "gemini_decision": node("gemini_decision", questions, json!({})),
+        "transform": copy_shared,
+    } } });
+    let wf_uri = format!("/workflows/{wf_id}");
+    send(Method::PUT, &wf_uri, saved, 200).await;
+
+    let duplicate_uri = format!("{wf_uri}/duplicate");
+    let copy = send(Method::POST, &duplicate_uri, json!({}), 201).await;
+    assert_eq!(copy["name"], "Copy of Mail");
+    assert_eq!(copy["status"], "inactive");
+    let second = send(Method::POST, &duplicate_uri, json!({ "name": " " }), 201).await;
+    assert_eq!(second["name"], "Copy of Mail (2)");
+    let named = send(
+        Method::POST,
+        &duplicate_uri,
+        json!({ "name": " Post " }),
+        201,
+    )
+    .await;
+    assert_eq!(named["name"], "Post");
+    let err = send(Method::POST, &duplicate_uri, json!({ "name": "MAIL" }), 409).await;
+    assert_eq!(err["code"], "duplicate_workflow_name");
+    let missing = "/workflows/00000000-0000-0000-0000-000000000000/duplicate";
+    send(Method::POST, missing, json!({}), 404).await;
+
+    // Every local type has its own copy, and everything in the copy refers to those.
+    let copy_id = copy["id"].as_str().unwrap();
+    let types_uri = format!("/types?workflow_id={copy_id}&local_only=true");
+    let copied = send(Method::GET, &types_uri, Value::Null, 200).await;
+    let by_name = |name: &str| {
+        let types = copied.as_array().unwrap();
+        types.iter().find(|t| t["name"] == name).unwrap().clone()
+    };
+    assert_eq!(copied.as_array().unwrap().len(), 4);
+    for (name, original) in [
+        ("Input", &input),
+        ("Nested", &nested),
+        ("Output", &output),
+        ("Status", &status),
+    ] {
+        assert_ne!(&by_name(name)["id"], original);
+        assert_eq!(by_name(name)["workflow_id"], copy["id"]);
+    }
+    let new_output = by_name("Output");
+    let fields = &new_output["fields"];
+    assert_eq!(
+        fields[0]["field_type"]["items"]["type_id"],
+        by_name("Nested")["id"]
+    );
+    assert_eq!(fields[1]["field_type"]["type_id"], shared);
+    assert_eq!(copy["input_type_id"], by_name("Input")["id"]);
+    let nodes = &copy["definition"]["nodes"];
+    assert_eq!(nodes["gemini"]["output_type_id"], new_output["id"]);
+    assert_eq!(nodes["gemini"]["input"]["output_type_id"], new_output["id"]);
+    assert_eq!(
+        nodes["gemini_decision"]["input"]["questions"]["q"]["enum_type_id"],
+        by_name("Status")["id"]
+    );
+    assert_eq!(nodes["transform"]["output_type_id"], shared);
+    let copy_uri = format!("/workflows/{copy_id}");
+    assert_eq!(send(Method::GET, &copy_uri, Value::Null, 200).await, copy);
+
+    // Another workflow's local type is refused; summaries name the input type.
+    let other = send(Method::POST, "/workflows", json!({ "name": "Other" }), 201).await;
+    let other_uri = format!("/workflows/{}", other["id"].as_str().unwrap());
+    let stolen = json!({ "name": "Other", "input_type_id": input });
+    send(Method::PUT, &other_uri, stolen, 422).await;
+    let typed = json!({ "name": "Other", "input_type_id": shared });
+    send(Method::PUT, &other_uri, typed, 200).await;
+    let list = send(Method::GET, "/workflows", Value::Null, 200).await;
+    let type_of = |name: &str| {
+        let list = list.as_array().unwrap();
+        list.iter().find(|w| w["name"] == name).unwrap()["input_type_name"].clone()
+    };
+    assert_eq!(type_of("Other"), "email/Shared");
+    assert_eq!(type_of("Copy of Mail"), "Input");
+
+    // Deleting the original only takes its own types along.
+    send(Method::DELETE, &wf_uri, Value::Null, 204).await;
+    let gone = format!("/types/{}", input.as_str().unwrap());
+    send(Method::GET, &gone, Value::Null, 404).await;
+    assert_eq!(
+        send(Method::GET, &types_uri, Value::Null, 200).await,
+        copied
+    );
+    assert_eq!(send(Method::GET, &copy_uri, Value::Null, 200).await, copy);
+}

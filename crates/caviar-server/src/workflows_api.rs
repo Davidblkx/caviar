@@ -1,8 +1,11 @@
 //! `/api/v1/workflows/*`, `/api/v1/workflow-folders/*` and `/api/v1/events/emit`.
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State};
 use axum::http::{StatusCode, header};
+use caviar_core::custom_types::copy_local_types;
 use caviar_core::events::is_reserved;
 use caviar_core::node::EmittedEvent;
 use caviar_core::workflow::{WorkflowDefinition, WorkflowRecord, validate_workflow};
@@ -10,7 +13,8 @@ use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::jobs::JobSummaryDto;
 use caviar_protocol::workflows::*;
 use caviar_storage::workflow_folders::{FolderWriteError, WorkflowFolderRepo, WorkflowFolderRow};
-use caviar_storage::workflows::{WorkflowRepo, WorkflowWriteError};
+use caviar_storage::workflows::{self, WorkflowRepo, WorkflowWriteError};
+use caviar_storage::{StorageError, begin_write, custom_types, type_folders};
 use rr_value::RRValue;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -30,6 +34,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_workflows, create_workflow))
         .routes(routes!(get_workflow, update_workflow, delete_workflow))
         .routes(routes!(move_workflow_folder))
+        .routes(routes!(duplicate_workflow))
         .routes(routes!(list_folders, create_folder))
         .routes(routes!(update_folder, delete_folder))
         .routes(routes!(validate))
@@ -60,7 +65,24 @@ fn definition_to_dto(definition: &WorkflowDefinition) -> Result<WorkflowDefiniti
         .map_err(ApiError::internal)
 }
 
-fn summary(record: &WorkflowRecord) -> WorkflowSummaryDto {
+/// Type id → `folder/name`, or just the name for types in the root or local to a workflow.
+async fn type_names(state: &AppState) -> Result<HashMap<Uuid, String>, ApiError> {
+    let mut conn = state.db.acquire().await.map_err(StorageError::from)?;
+    let folders = type_folders::list_in(&mut conn).await?;
+    let types = custom_types::list(&mut conn).await?;
+    Ok(types
+        .into_iter()
+        .map(|ty| {
+            let name = match ty.folder_id {
+                Some(id) => format!("{}/{}", type_folders::folder_path(&folders, id), ty.name),
+                None => ty.name,
+            };
+            (ty.id, name)
+        })
+        .collect())
+}
+
+fn summary(record: &WorkflowRecord, type_names: &HashMap<Uuid, String>) -> WorkflowSummaryDto {
     WorkflowSummaryDto {
         id: record.id,
         name: record.name.clone(),
@@ -70,7 +92,9 @@ fn summary(record: &WorkflowRecord) -> WorkflowSummaryDto {
         cron: record.cron.clone(),
         subscribed_events: record.subscribed_events.clone(),
         input_type_id: record.input_type_id,
-        input_type_name: None,
+        input_type_name: record
+            .input_type_id
+            .and_then(|id| type_names.get(&id).cloned()),
         folder_id: record.folder_id,
         node_count: record.definition.nodes.len() as u32,
         created_at: record.created_at,
@@ -203,10 +227,12 @@ async fn list_workflows(
     State(state): State<AppState>,
     _: RequireRead,
 ) -> Result<Json<Vec<WorkflowSummaryDto>>, ApiError> {
+    let type_names = type_names(&state).await?;
     let mut out = Vec::new();
     for row in repo(&state).list().await? {
         out.push(summary(
             &WorkflowRecord::from_row(row).map_err(ApiError::internal)?,
+            &type_names,
         ));
     }
     Ok(Json(out))
@@ -275,7 +301,7 @@ async fn update_workflow(
     Ok(Json(workflow_dto(&record)?))
 }
 
-/// Deletes a workflow. Jobs already started keep running on their snapshot.
+/// Deletes a workflow and its local types. Jobs already started keep running on their snapshot.
 #[utoipa::path(delete, path = "/workflows/{id}", tag = TAG,
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 404, body = ApiErrorResponse)))]
@@ -286,11 +312,76 @@ async fn delete_workflow(
 ) -> Result<StatusCode, ApiError> {
     let id = parse_id(&id)?;
     if repo(&state).delete(id).await? {
+        state.types.notify_changed();
         tracing::info!(workflow_id = %id, "workflow deleted");
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("Workflow not found"))
     }
+}
+
+/// Copies a workflow and its local types, atomically. The copy is inactive, sits in the same
+/// folder and refers to its own copies of the local types; global types stay shared.
+#[utoipa::path(post, path = "/workflows/{id}/duplicate", tag = TAG,
+    request_body = DuplicateWorkflowRequest, params(("id" = Uuid, Path)),
+    responses(
+        (status = 201, body = WorkflowDto),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, description = "`duplicate_workflow_name`", body = ApiErrorResponse),
+    ))]
+async fn duplicate_workflow(
+    State(state): State<AppState>,
+    _: RequireFull,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<DuplicateWorkflowRequest>,
+) -> Result<(StatusCode, Json<WorkflowDto>), ApiError> {
+    let source_id = parse_id(&id)?;
+    let mut tx = begin_write(&state.db).await.map_err(StorageError::from)?;
+    let row = workflows::get_in(&mut tx, source_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Workflow not found"))?;
+    let mut copy = WorkflowRecord::from_row(row).map_err(ApiError::internal)?;
+
+    let wanted = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    copy.name = match wanted {
+        Some(name) => {
+            if workflows::name_exists_in(&mut tx, name, None).await? {
+                return Err(map_workflow_write_err(WorkflowWriteError::DuplicateName(
+                    name.to_owned(),
+                )));
+            }
+            name.to_owned()
+        }
+        None => {
+            let base = format!("Copy of {}", copy.name);
+            let mut name = base.clone();
+            let mut n = 2;
+            while workflows::name_exists_in(&mut tx, &name, None).await? {
+                name = format!("{base} ({n})");
+                n += 1;
+            }
+            name
+        }
+    };
+    copy.id = Uuid::now_v7();
+    copy.status = WorkflowStatus::Inactive;
+    copy.validation_errors = issues_of(&state, &copy);
+    copy.created_at = caviar_storage::time::now();
+    copy.updated_at = copy.created_at;
+
+    // The types need their workflow to exist, and the workflow then refers to them.
+    let row = copy.to_row().map_err(ApiError::internal)?;
+    workflows::create_in(&mut tx, &row).await?;
+    let ids = copy_local_types(&mut tx, source_id, copy.id, copy.created_at).await?;
+    copy.remap_types(&ids);
+    let row = copy.to_row().map_err(ApiError::internal)?;
+    workflows::update_in(&mut tx, &row).await?;
+    tx.commit().await.map_err(StorageError::from)?;
+    if !ids.is_empty() {
+        state.types.notify_changed();
+    }
+    tracing::info!(workflow_id = %copy.id, %source_id, "workflow duplicated");
+    Ok((StatusCode::CREATED, Json(workflow_dto(&copy)?)))
 }
 
 /// Moves a workflow to a folder without touching its graph.
@@ -313,7 +404,7 @@ async fn move_workflow_folder(
         .await
         .map_err(map_workflow_write_err)?;
     let record = WorkflowRecord::from_row(updated).map_err(ApiError::internal)?;
-    Ok(Json(summary(&record)))
+    Ok(Json(summary(&record, &type_names(&state).await?)))
 }
 
 // ----------------------------------------------------------------- folders

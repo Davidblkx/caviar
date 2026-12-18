@@ -16,7 +16,7 @@ use caviar_protocol::types::{
     TypeFieldKind, TypeFieldSpec, TypeListQuery,
 };
 use caviar_storage::custom_types as db;
-use caviar_storage::{SqlitePool, begin_write, time, type_folders, workflows};
+use caviar_storage::{SqlitePool, StorageError, begin_write, time, type_folders, workflows};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -362,6 +362,35 @@ fn remap_kind(kind: &mut TypeFieldKind, ids: &HashMap<Uuid, Uuid>) {
         TypeFieldKind::Array { items } => remap_kind(items, ids),
         _ => {}
     }
+}
+
+/// Copies the local types of workflow `from` to workflow `to`, usable inside a caller's
+/// transaction. References between them point to the copies; global types stay shared.
+/// Returns old id → new id. The caller calls [`CustomTypeService::notify_changed`].
+pub async fn copy_local_types(
+    conn: &mut sqlx::SqliteConnection,
+    from: Uuid,
+    to: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<HashMap<Uuid, Uuid>, StorageError> {
+    let types = db::list_for_workflow(conn, from, true).await?;
+    let ids: HashMap<Uuid, Uuid> = types.iter().map(|t| (t.id, Uuid::now_v7())).collect();
+    for ty in types {
+        let mut input = CustomTypeInput {
+            name: ty.name,
+            description: ty.description,
+            kind: ty.kind,
+            fields: ty.fields,
+            enum_values: ty.enum_values,
+            folder_id: None,
+            workflow_id: Some(to),
+        };
+        for field in &mut input.fields {
+            remap_kind(&mut field.field_type, &ids);
+        }
+        db::create(conn, ids[&ty.id], &input, now).await?;
+    }
+    Ok(ids)
 }
 
 /// Names along a reference cycle reachable from `start` (e.g. `A → B → A`), if any.

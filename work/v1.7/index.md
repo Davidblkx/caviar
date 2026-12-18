@@ -54,7 +54,7 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
 | 01 | [01-workflow-types-backend-core.md](./01-workflow-types-backend-core.md) | — | Migration `0011`, `custom_types.workflow_id` storage/core scoping, `promote_to_global`, `input_type_name`, runtime scope checks (#15) | ☑ |
-| 02 | [02-workflow-types-api-and-duplicate.md](./02-workflow-types-api-and-duplicate.md) | 01 | `GET /types?workflow_id=`, `POST /types/{id}/promote`, atomic `POST /workflows/{id}/duplicate`, cascade SSE, OpenAPI & tests (#15) | ☐ |
+| 02 | [02-workflow-types-api-and-duplicate.md](./02-workflow-types-api-and-duplicate.md) | 01 | `GET /types?workflow_id=`, `POST /types/{id}/promote`, atomic `POST /workflows/{id}/duplicate`, cascade SSE, OpenAPI & tests (#15) | ☑ |
 | 03 | [03-workflow-types-studio-drawer-and-forms.md](./03-workflow-types-studio-drawer-and-forms.md) | 02 | Scoped `typesApi`, `WorkflowList` duplicate API, `StudioTypesDrawer` local+global+promote/delete, `TypeFormDrawer` & `JsonImportDrawer` scope (#15) | ☐ |
 | 04 | [04-workflow-types-pickers-and-studio-wiring.md](./04-workflow-types-pickers-and-studio-wiring.md) | 03 | Grouped `TypePicker` & `AwaitInputFieldsEditor`, thread `workflowId` across Studio, `DecisionQuestionsEditor`, `SubWorkflowPicker`, `RunInputEditor` (#15) | ☐ |
 | 05 | [05-tickets-events-backend.md](./05-tickets-events-backend.md) | 01 (migration order) | Migration `0012`, `tickets` protocol/storage/core service, `tickets.*` pub/sub events, `/api/v1/tickets/events/*` REST API & tests (#16) | ☐ |
@@ -70,6 +70,9 @@ This folder contains the self-contained implementation tasks for **v1.7: Workflo
   - `compile_struct_schema` was replaced by `compile_struct_schema_for_workflow`; only workflow nodes used it.
   - `InputTypeWrongWorkflow` carries the type name instead of its id, like `InputTypeNotStruct`.
   - `web/openapi.json` and the TS schema were already regenerated here: a test fails when they are stale.
+- **Task 02**:
+  - `gemini_decision.questions` is a map of question ids, not an array. Instead of naming node inputs one by one, `WorkflowRecord::remap_types` replaces the copied ids in every string of a node input, so nested, templated or future type settings follow too.
+  - The duplicate body is required (`{}` is enough), like the other POST endpoints.
 
 ## Standard Verification Checklist (Every Task)
 

@@ -4021,8 +4021,29 @@
         "tags": [
           "types"
         ],
-        "summary": "Every Complex Type, by name.",
+        "summary": "Complex Types, by name: the global ones, and with `workflow_id` also (or with\n`local_only` just) that workflow's local types.",
         "operationId": "list_types",
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "query",
+            "description": "Also list this workflow's local types. Without it, only global types are listed.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "local_only",
+            "in": "query",
+            "description": "With `workflow_id`: leave the global types out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -4042,7 +4063,7 @@
         "tags": [
           "types"
         ],
-        "summary": "Creates a type. Nested `struct` fields must refer to existing types, without cycles.",
+        "summary": "Creates a type, global or (with `workflow_id`) local to a workflow. Nested `struct` fields\nmust refer to existing types, without cycles; a global type only to global ones.",
         "operationId": "create_type",
         "requestBody": {
           "content": {
@@ -4065,7 +4086,7 @@
             }
           },
           "409": {
-            "description": "Name already used in the folder",
+            "description": "Name already used in the folder or workflow",
             "content": {
               "application/json": {
                 "schema": {
@@ -4182,7 +4203,7 @@
         "tags": [
           "types"
         ],
-        "summary": "Replaces a type (name, description, folder and fields). Leaving `folder_id` out moves it\nto the root.",
+        "summary": "Replaces a type (name, description, folder and fields). Leaving `folder_id` out moves it\nto the root. A local type must be sent with its `workflow_id`, which cannot change.",
         "operationId": "update_type",
         "parameters": [
           {
@@ -4343,7 +4364,80 @@
             }
           },
           "422": {
-            "description": "Unknown folder",
+            "description": "Unknown folder, or a workflow-local type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/types/{id}/promote": {
+      "post": {
+        "tags": [
+          "types"
+        ],
+        "summary": "Makes a workflow-local type global, along with the local types it refers to. Returns the\npromoted types, the requested one first.",
+        "operationId": "promote_type",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteTypeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomTypeDto"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A name is already used in the target folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Already global, or unknown folder",
             "content": {
               "application/json": {
                 "schema": {
@@ -4781,7 +4875,7 @@
         "tags": [
           "workflows"
         ],
-        "summary": "Deletes a workflow. Jobs already started keep running on their snapshot.",
+        "summary": "Deletes a workflow and its local types. Jobs already started keep running on their snapshot.",
         "operationId": "delete_workflow",
         "parameters": [
           {
@@ -4862,6 +4956,66 @@
           },
           "422": {
             "description": "Invalid input, or the workflow does not validate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workflows/{id}/duplicate": {
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Copies a workflow and its local types, atomically. The copy is inactive, sits in the same\nfolder and refers to its own copies of the local types; global types stay shared.",
+        "operationId": "duplicate_workflow",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateWorkflowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate_workflow_name`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6515,6 +6669,19 @@
           }
         }
       },
+      "DuplicateWorkflowRequest": {
+        "type": "object",
+        "description": "Body of `POST /workflows/{id}/duplicate`.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the copy; by default a free `Copy of <name>`."
+          }
+        }
+      },
       "EmitEventRequest": {
         "type": "object",
         "description": "Body of `POST /events/emit`.",
@@ -7873,6 +8040,20 @@
           },
           "ledger_row": {
             "$ref": "#/components/schemas/LedgerRowDto"
+          }
+        }
+      },
+      "PromoteTypeRequest": {
+        "type": "object",
+        "description": "Body of `POST /types/{id}/promote`.",
+        "properties": {
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Target global folder (`None` = root)."
           }
         }
       },
