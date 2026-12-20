@@ -11,6 +11,7 @@ import FileDropZone from "../../components/FileDropZone.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { Button, ErrorBanner, Field, inputClass, Modal, Spinner, textareaClass } from "../../components/ui.tsx";
 import { formatBytes } from "../../lib/format.ts";
+import { canLeave } from "../../lib/navigationGuard.ts";
 import { ACCEPTED_EXTENSIONS, canCaptureScreen, captureScreen, fileStamp, readAttachments, type Attachment } from "./reportFiles.ts";
 
 const KINDS: { value: GitHubIssueKind; label: string }[] = [
@@ -86,6 +87,7 @@ export default function ReportIssueModal({ onClose }: { onClose: () => void }) {
               icon={Settings}
               className="self-start"
               onClick={() => {
+                if (!canLeave("/settings")) return;
                 onClose();
                 navigate("/settings?tab=github");
               }}

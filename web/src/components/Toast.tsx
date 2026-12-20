@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { CheckCircle2, Info, X, XCircle } from "lucide-react";
+import { guardLinkClick } from "../lib/navigationGuard.ts";
 
 type ToastKind = "info" | "success" | "error";
 
@@ -57,7 +58,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 {t.link && (
                   <Link
                     to={t.link.to}
-                    onClick={() => dismiss(t.id)}
+                    onClick={(e) => {
+                      if (guardLinkClick(e, t.link?.to ?? "")) dismiss(t.id);
+                    }}
                     className="mt-1 inline-block text-accent-blue hover:underline"
                   >
                     {t.link.label}

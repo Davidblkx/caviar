@@ -51,7 +51,7 @@ Then use `{{extract.output.amount}}`, with `extract` the id of this step.
 
 ## In the Studio and Jobs pages
 
-- **Studio**: `workflow_id` is a dropdown of your workflows (the one being edited is left out), with an *Open sub-workflow ↗* link and the input type the workflow expects, if it has one. Switch to *raw JSON* to use a template.
+- **Studio**: `workflow_id` is a dropdown of your workflows (the one being edited is left out), with an *Open sub-workflow* link (a new Studio tab) and the input type the workflow expects, if it has one. Switch to *raw JSON* to use a template.
 - **Jobs**: a waiting parent shows **Waiting for sub-jobs**; its page has a **Sub-jobs** tab linking to the child.
 
 ## Tips & Gotchas

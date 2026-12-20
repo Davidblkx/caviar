@@ -406,10 +406,9 @@ function SubWorkflowPicker({
         {workflows.isSuccess && value && !templated && !missing && (
           <Link
             to={`/workflows/${value}`}
-            target="_blank"
             className="shrink-0 text-[11px] whitespace-nowrap text-accent-blue hover:underline"
           >
-            Open sub-workflow ↗
+            Open sub-workflow
           </Link>
         )}
       </div>

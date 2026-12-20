@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type DragEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type DragEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Background,
@@ -17,7 +16,6 @@ import {
 } from "@xyflow/react";
 import {
   AlertTriangle,
-  ArrowLeft,
   Braces,
   Bug,
   CheckCircle2,
@@ -97,6 +95,7 @@ const FOCUSABLE = "input:not(:disabled), select:not(:disabled), textarea:not(:di
 const isEditable = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest("input, textarea, select, [contenteditable='true'], .cm-editor");
 
+const DELETE_KEYS = ["Backspace", "Delete"];
 const NODE_TYPES: NodeTypes = { caviar: CaviarNodeCard };
 /** Toolbar labels: icons only on narrow screens. */
 const LABEL = "max-[1279px]:sr-only";
@@ -104,43 +103,91 @@ const WIDE = "(min-width: 1280px)";
 /** Room for the palette, the docked type pane and the inspector around the canvas. */
 const ROOMY = "(min-width: 1600px)";
 
-export default function WorkflowStudioPage() {
-  const { id } = useParams();
-  const workflow = useWorkflow(id);
+export interface WorkflowStudioPageProps {
+  workflowId: string;
+  /** Whether this tab is the one shown: only it reacts to the keyboard. */
+  isActive: boolean;
+  /** Unsaved changes in the workflow, or in a type open beside it. */
+  onDirtyChange: (id: string, dirty: boolean) => void;
+  onTitleChange: (id: string, name: string) => void;
+  onClose: (id: string) => void;
+}
+
+const isNewer = (a: Workflow, b: Workflow) => Date.parse(a.updated_at) > Date.parse(b.updated_at);
+
+/** What the editor cannot take over while it is open, unlike the folder and the status. */
+const contentsOf = (w: Workflow) =>
+  JSON.stringify([w.name, w.description, w.cron, w.subscribed_events, w.input_type_id, w.definition]);
+
+/** One workflow open in Studio, as a tab of the workflows page. */
+export default memo(function WorkflowStudioPage({ workflowId, isActive, onDirtyChange, onTitleChange, onClose }: WorkflowStudioPageProps) {
+  const query = useWorkflow(workflowId);
   const catalog = useNodeCatalog();
   const events = useEventCatalog();
-  const error = workflow.error ?? catalog.error ?? events.error;
 
-  if (error) {
+  // The version being edited. It is kept here because the tab outlives its query: a failed or
+  // dropped refetch must not take the unsaved changes with it.
+  const [workflow, setWorkflow] = useState<Workflow | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const fetched = query.data;
+  if (fetched && (!workflow || isNewer(fetched, workflow))) {
+    setWorkflow(fetched);
+    // Changed elsewhere: start over from that version, unless it would drop unsaved changes.
+    if (workflow && !dirty && contentsOf(fetched) !== contentsOf(workflow)) setRevision(revision + 1);
+  }
+
+  useEffect(() => {
+    onDirtyChange(workflowId, dirty);
+    return () => onDirtyChange(workflowId, false);
+  }, [workflowId, dirty, onDirtyChange]);
+  const setTitle = useCallback((name: string) => onTitleChange(workflowId, name), [workflowId, onTitleChange]);
+
+  if (workflow && catalog.data && events.data) {
     return (
-      <div className="p-6">
-        <ErrorBanner error={error} />
-        <Link to="/workflows" className="mt-3 inline-block text-accent-blue hover:underline">
-          Back to workflows
-        </Link>
-      </div>
+      <ReactFlowProvider>
+        <StudioEditor
+          key={revision}
+          workflow={workflow}
+          catalog={catalog.data}
+          events={events.data}
+          isActive={isActive}
+          onSaved={setWorkflow}
+          onDirtyChange={setDirty}
+          onTitleChange={setTitle}
+        />
+      </ReactFlowProvider>
     );
   }
-  if (!workflow.data || !catalog.data || !events.data) return <Spinner label="Loading studio…" />;
+  const error = (workflow ? null : query.error) ?? catalog.error ?? events.error;
+  if (!error) return <Spinner label="Loading studio…" />;
   return (
-    <ReactFlowProvider>
-      <StudioEditor key={workflow.data.id} workflow={workflow.data} catalog={catalog.data} events={events.data} />
-    </ReactFlowProvider>
+    <div className="flex flex-col items-start gap-3 p-6">
+      <ErrorBanner error={error} />
+      <Button onClick={() => onClose(workflowId)}>Close tab</Button>
+    </div>
   );
-}
+});
 
 function StudioEditor({
   workflow,
   catalog,
   events,
+  isActive,
+  onSaved,
+  onDirtyChange,
+  onTitleChange,
 }: {
   workflow: Workflow;
   catalog: NodeCatalogEntry[];
   events: EventCatalogEntry[];
+  isActive: boolean;
+  onSaved: (workflow: Workflow) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onTitleChange: (name: string) => void;
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const flow = useReactFlow<StudioNode, StudioEdge>();
   const wide = useMediaQuery(WIDE);
   const roomy = useMediaQuery(ROOMY);
@@ -170,6 +217,7 @@ function StudioEditor({
   const [typeStack, setTypeStack] = useState<DockedTypeEntry[]>([]);
   const [typeDirty, setTypeDirty] = useState(false);
   const [narrowTab, setNarrowTab] = useState<"node" | "type">("node");
+  const canvas = useRef<HTMLDivElement>(null);
   const typePane = useRef<HTMLElement>(null);
   const nodePane = useRef<HTMLElement>(null);
   const showNode = useCallback(() => {
@@ -230,6 +278,21 @@ function StudioEditor({
   const draftJson = useMemo(() => JSON.stringify(draft), [draft]);
   const [savedJson, setSavedJson] = useState(draftJson);
   const dirty = draftJson !== savedJson;
+
+  // The workflow list can move or (de)activate a workflow that is open here: follow it, so that
+  // the next save does not undo that. A change not saved yet wins.
+  const [synced, setSynced] = useState(workflow);
+  if (workflow !== synced) {
+    setSynced(workflow);
+    const saved = JSON.parse(savedJson) as WorkflowInput;
+    const folderId = workflow.folder_id ?? null;
+    const savedStatus = workflow.status === "invalid" ? "inactive" : workflow.status;
+    if (draft.folder_id === saved.folder_id) setMeta((m) => ({ ...m, folder_id: folderId }));
+    if (draft.status === saved.status) setStatus(workflow.status);
+    setSavedJson(JSON.stringify({ ...saved, folder_id: folderId, status: savedStatus }));
+  }
+
+  useEffect(() => onTitleChange(meta.name), [meta.name, onTitleChange]);
 
   // Live diagnostics: validate the unsaved draft once edits pause.
   const debouncedJson = useDebounced(draftJson, 500);
@@ -379,7 +442,7 @@ function StudioEditor({
       const id = uniqueNodeId(key, takenIds);
       let pos = position;
       if (!pos) {
-        const pane = document.querySelector(".react-flow")?.getBoundingClientRect();
+        const pane = canvas.current?.getBoundingClientRect();
         const center = pane ? { x: pane.left + pane.width / 2, y: pane.top + pane.height / 2 } : { x: 400, y: 300 };
         pos = flow.screenToFlowPosition(center);
         pos = { x: pos.x - 115 + (takenIds.size % 5) * 16, y: pos.y - 40 + (takenIds.size % 5) * 16 };
@@ -470,6 +533,7 @@ function StudioEditor({
         api.PUT("/api/v1/workflows/{id}", { params: { path: { id: workflow.id } }, body: draft }),
       );
       setSavedJson(draftJson);
+      onSaved(saved);
       queryClient.setQueryData(["workflows", workflow.id], saved);
       void queryClient.invalidateQueries({ queryKey: ["workflows"], exact: true });
       toast({ kind: "success", message: "Workflow saved" });
@@ -485,6 +549,7 @@ function StudioEditor({
   };
 
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    if (!isActive) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       void save();
@@ -509,12 +574,8 @@ function StudioEditor({
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  useEffect(() => {
-    if (!dirty && !typeDirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty, typeDirty]);
+  const unsaved = dirty || typeDirty;
+  useEffect(() => onDirtyChange(unsaved), [unsaved, onDirtyChange]);
 
   const validateNow = async () => {
     try {
@@ -527,14 +588,6 @@ function StudioEditor({
       );
     } catch (e) {
       toast({ kind: "error", message: errorMessage(e) });
-    }
-  };
-
-  const leave = () => {
-    if ((!dirty && !typeDirty) || window.confirm("Discard unsaved changes?")) {
-      // Back to the folder the workflow is stored in.
-      const folderId = workflow.folder_id;
-      navigate(folderId ? `/workflows?folder=${folderId}` : "/workflows");
     }
   };
 
@@ -553,7 +606,6 @@ function StudioEditor({
       <div className="flex min-h-0 flex-1 flex-col">
         {/* Toolbar */}
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-subtle bg-surface px-3">
-          <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={leave} aria-label="Back to workflows" />
           <input
             className={inputCls("h-8 w-64 min-w-24 shrink border-transparent bg-transparent font-semibold hover:border-strong focus:bg-canvas")}
             value={meta.name}
@@ -627,8 +679,9 @@ function StudioEditor({
             </aside>
           )}
 
-          <div className="relative min-w-0 flex-1" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+          <div ref={canvas} className="relative min-w-0 flex-1" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
             <ReactFlow<StudioNode, StudioEdge>
+              id={workflow.id}
               nodes={nodes}
               edges={edges}
               nodeTypes={NODE_TYPES}
@@ -638,7 +691,8 @@ function StudioEditor({
               onConnectEnd={onConnectEnd}
               isValidConnection={isValidConnection}
               onNodeClick={showNode}
-              deleteKeyCode={["Backspace", "Delete"]}
+              // Listened to on the whole document: a hidden tab must not delete its selection.
+              deleteKeyCode={isActive ? DELETE_KEYS : null}
               fitView
               fitViewOptions={{ maxZoom: 1.1, padding: 0.2 }}
               minZoom={0.2}
@@ -756,37 +810,42 @@ function StudioEditor({
         )}
       </div>
 
-      {picker && (
-        <NodePickerPopover
-          catalog={catalog}
-          anchor={picker.anchor}
-          excludeStart={!!picker.connection}
-          contextLabel={picker.connection ? `Connect from ${picker.connection.source} · ${picker.connection.handle}` : "Add node to canvas"}
-          onSelect={(key) => {
-            addNode(key, picker.position, picker.connection);
-            setPicker(null);
-          }}
-          onClose={() => setPicker(null)}
-        />
-      )}
-      {typesDrawerOpen && <StudioTypesDrawer workflowId={workflow.id} usedTypeIds={usedTypeIds} onOpenTypeEditor={openTypeEditor} onClose={() => setTypesDrawerOpen(false)} />}
-      {settingsOpen && (
-        <WorkflowSettingsModal workflowId={workflow.id} meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
-      )}
-      {runOpen && <ManualRunModal workflowId={workflow.id} workflowName={meta.name} inputTypeId={meta.input_type_id} onClose={() => setRunOpen(false)} />}
-      {debugOpen && (
-        <DebugRunModal
-          workflowId={workflow.id}
-          workflowName={meta.name}
-          inputTypeId={meta.input_type_id}
-          definition={currentDefinition}
-          breakpoints={breakpoints}
-          onStarted={(job) => {
-            queryClient.setQueryData(["debug", "job", job.id], job);
-            setDebugJobId(job.id);
-          }}
-          onClose={() => setDebugOpen(false)}
-        />
+      {/* Going back in the browser can leave a tab with one of these open: they must not cover another. */}
+      {isActive && (
+        <>
+          {picker && (
+            <NodePickerPopover
+              catalog={catalog}
+              anchor={picker.anchor}
+              excludeStart={!!picker.connection}
+              contextLabel={picker.connection ? `Connect from ${picker.connection.source} · ${picker.connection.handle}` : "Add node to canvas"}
+              onSelect={(key) => {
+                addNode(key, picker.position, picker.connection);
+                setPicker(null);
+              }}
+              onClose={() => setPicker(null)}
+            />
+          )}
+          {typesDrawerOpen && <StudioTypesDrawer workflowId={workflow.id} usedTypeIds={usedTypeIds} onOpenTypeEditor={openTypeEditor} onClose={() => setTypesDrawerOpen(false)} />}
+          {settingsOpen && (
+            <WorkflowSettingsModal workflowId={workflow.id} meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
+          )}
+          {runOpen && <ManualRunModal workflowId={workflow.id} workflowName={meta.name} inputTypeId={meta.input_type_id} onClose={() => setRunOpen(false)} />}
+          {debugOpen && (
+            <DebugRunModal
+              workflowId={workflow.id}
+              workflowName={meta.name}
+              inputTypeId={meta.input_type_id}
+              definition={currentDefinition}
+              breakpoints={breakpoints}
+              onStarted={(job) => {
+                queryClient.setQueryData(["debug", "job", job.id], job);
+                setDebugJobId(job.id);
+              }}
+              onClose={() => setDebugOpen(false)}
+            />
+          )}
+        </>
       )}
     </StudioContext.Provider>
   );

@@ -86,8 +86,8 @@ export default function WorkflowList() {
       return false;
     } finally {
       // Drop cached workflow detail snapshots so opening Studio fetches the updated folder/status
-      // instead of mounting with stale cached data.
-      queryClient.removeQueries({ queryKey: ["workflows"], predicate: (q) => q.queryKey.length > 1 });
+      // instead of mounting with stale cached data. Those open in a Studio tab are refetched.
+      queryClient.removeQueries({ queryKey: ["workflows"], type: "inactive", predicate: (q) => q.queryKey.length > 1 });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["workflows"] }),
         queryClient.invalidateQueries({ queryKey: ["workflow-folders"] }),

@@ -81,7 +81,7 @@ In the parent, map the elements to that shape first (with `transform` and `map`)
 
 ## In the Studio and Jobs pages
 
-- **Studio**: `workflow_id` is a dropdown of your workflows (the one being edited is left out), with an *Open sub-workflow ↗* link; `on_item_error` is a dropdown too. Both have a *raw JSON* switch, e.g. to use a template.
+- **Studio**: `workflow_id` is a dropdown of your workflows (the one being edited is left out), with an *Open sub-workflow* link (a new Studio tab); `on_item_error` is a dropdown too. Both have a *raw JSON* switch, e.g. to use a template.
 - **Jobs**: a waiting parent shows **Waiting for sub-jobs**; its page has a **Sub-jobs** tab with progress (`3 / 5 completed · 0 failed`) and a row per element linking to each child. Child jobs carry a **Sub-job #n** badge in the lists and link back to their parent.
 
 ## Tips & Gotchas

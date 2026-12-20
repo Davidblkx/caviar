@@ -50,14 +50,42 @@ This folder contains the self-contained implementation tasks for **v1.8**. Each 
 
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
-| 01 | [01-studio-docked-type-pane.md](./01-studio-docked-type-pane.md) | — | Extract `TypeFormBody`, build non-modal `DockedTypePane` with nested-type breadcrumbs, side-by-side / tabbed Studio layout & `StudioTypesDrawer`/`TypePicker` routing (#1) | ☐ |
-| 02 | [02-inline-type-description-editor.md](./02-inline-type-description-editor.md) | 01 | `InlineTypeFieldsEditor` (auto-save on blur, global shared badge) embedded in `NodeInspector` `OutputTypeField` and `DecisionQuestionsEditor` `ChoiceSettings` (#1) | ☐ |
-| 03 | [03-proton-reader-dedup-backend.md](./03-proton-reader-dedup-backend.md) | — | `DedupRepo` scope summary/prune/clear, `proton_mail_reader` `skip_seen` + auto-TTL + `skipped_count` + `bypass_dedup`, workflow delete cleanup, `/api/v1/dedup/scopes` & `DELETE /api/v1/dedup/{scope}`, docs & tests (#2) | ☐ |
-| 04 | [04-proton-cache-settings-ui.md](./04-proton-cache-settings-ui.md) | 03 | Settings → Proton Bridge per-workflow "Seen emails cache" card (Inspect + Clear cache) and Deduplication tab `?scope=` deep-link + Clear scope button (#2) | ☐ |
-| 05 | [05-proton-folder-picker-ui.md](./05-proton-folder-picker-ui.md) | — | Proton Bridge folder preset dropdown (`INBOX` default, `All Mail`, `Archive`, …, + custom/expression input) in `NodeInspector` for `proton_mail_reader` and `proton_mail_download` (#3) | ☐ |
-| 06 | [06-studio-multi-tab-architecture.md](./06-studio-multi-tab-architecture.md) | 01 | Multi-instance `WorkflowStudioPage` (active-tab shortcut gating, dirty/title callbacks), `WorkflowTabBar` (pinned Workflows tab + dirty dots + `+`), and `WorkflowsPage` tab host with `sessionStorage` & 10-tab soft cap (#4) | ☐ |
-| 07 | [07-studio-tabs-navigation-and-shortcuts.md](./07-studio-tabs-navigation-and-shortcuts.md) | 06 | Sub-workflow in-app tab opening (`SubWorkflowPicker`), `AppShell` `NavigationGuardContext` dirty-leave prompt, and `Alt+]`/`Alt+[`/`Alt+W` tab shortcuts (#4) | ☐ |
+| 01 | [01-studio-docked-type-pane.md](./01-studio-docked-type-pane.md) | — | Extract `TypeFormBody`, build non-modal `DockedTypePane` with nested-type breadcrumbs, side-by-side / tabbed Studio layout & `StudioTypesDrawer`/`TypePicker` routing (#1) | ☑ |
+| 02 | [02-inline-type-description-editor.md](./02-inline-type-description-editor.md) | 01 | `InlineTypeFieldsEditor` (auto-save on blur, global shared badge) embedded in `NodeInspector` `OutputTypeField` and `DecisionQuestionsEditor` `ChoiceSettings` (#1) | ☑ |
+| 03 | [03-proton-reader-dedup-backend.md](./03-proton-reader-dedup-backend.md) | — | `DedupRepo` scope summary/prune/clear, `proton_mail_reader` `skip_seen` + auto-TTL + `skipped_count` + `bypass_dedup`, workflow delete cleanup, `/api/v1/dedup/scopes` & `DELETE /api/v1/dedup/{scope}`, docs & tests (#2) | ☑ |
+| 04 | [04-proton-cache-settings-ui.md](./04-proton-cache-settings-ui.md) | 03 | Settings → Proton Bridge per-workflow "Seen emails cache" card (Inspect + Clear cache) and Deduplication tab `?scope=` deep-link + Clear scope button (#2) | ☑ |
+| 05 | [05-proton-folder-picker-ui.md](./05-proton-folder-picker-ui.md) | — | Proton Bridge folder preset dropdown (`INBOX` default, `All Mail`, `Archive`, …, + custom/expression input) in `NodeInspector` for `proton_mail_reader` and `proton_mail_download` (#3) | ☑ |
+| 06 | [06-studio-multi-tab-architecture.md](./06-studio-multi-tab-architecture.md) | 01 | Multi-instance `WorkflowStudioPage` (active-tab shortcut gating, dirty/title callbacks), `WorkflowTabBar` (pinned Workflows tab + dirty dots + `+`), and `WorkflowsPage` tab host with `sessionStorage` & 10-tab soft cap (#4) | ☑ |
+| 07 | [07-studio-tabs-navigation-and-shortcuts.md](./07-studio-tabs-navigation-and-shortcuts.md) | 06 | Sub-workflow in-app tab opening (`SubWorkflowPicker`), `AppShell` `NavigationGuardContext` dirty-leave prompt, and `Alt+]`/`Alt+[`/`Alt+W` tab shortcuts (#4) | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.8 is complete.*
+
+**Task 01**
+- The form is a `useTypeForm` hook shared by `TypeFormDrawer` and `TypeFormBody`, since a `<form>` cannot nest in `Drawer`'s. No `formId`/`showFooter` props.
+- The pane takes `onStack` and a lifted `dirty` instead of `onPush`/`onPopTo`/`onReplaceTop`, so Studio can also ask before another type replaces one with unsaved edits.
+- Saving does not remount the form (focus and scroll stay). A type changed elsewhere, e.g. by the inline editor, refreshes a clean pane; a pane with edits keeps them and shows a warning with a reload link.
+- `onCreated` selects the new type through the picker's latest `onChange`, so it does not undo prompt edits made while the pane was open. If the node was deselected meanwhile, the type is created but not selected.
+- Between 1280 and 1600 px, opening a type closes the node palette to leave room for the canvas (the toolbar button reopens it).
+- Saved types go straight into the query cache, so pickers do not flash "Deleted type".
+
+**Task 02**
+- Saves run one at a time, each from the latest saved version. Text being typed is only sent on blur. Selecting another node or collapsing the list also saves. A failed save keeps the text and offers Retry.
+
+**Task 03**
+- All emails of a run are recorded in one transaction (`DedupRepo::insert_new`) instead of `check_and_insert` per message: an error half-way cannot leave unprocessed emails marked as seen.
+- If clearing the cache fails after a workflow was deleted, it is logged and the delete still succeeds.
+- A scope named exactly `scopes` cannot be cleared through the API (`/dedup/scopes` is the list route).
+
+**Tasks 04–05**
+- The cache card is its own component, `SeenEmailsCard.tsx`.
+
+**Tasks 06–07**
+- `WorkflowStudioPage` only runs inside the tab host, so its props are required; there is no `inTabHost` and no URL fallback.
+- `invisible pointer-events-none` is not enough to hide a tab: React Flow sets both inline on its nodes. Hidden tabs also get `inert` and `opacity-0`, and their Delete key is turned off (React Flow listens on the document).
+- Tabs restored from the session mount when first shown, not all at once.
+- Each tab keeps its own copy of the workflow, so a failed refetch or an action in the list cannot drop its draft. Moving or (de)activating an open workflow from the list is followed by its tab, and the next save keeps it. Other changes made elsewhere reload a clean tab.
+- Unsaved edits in the docked type pane count as unsaved changes of the tab.
+- The guard is a module (`lib/navigationGuard.ts`) rather than a context, because toast links, which are outside `AppShell`, use it too. The browser's Back button cannot be guarded with `BrowserRouter`.
+- The Workflows tab returns to the folder the list was showing.

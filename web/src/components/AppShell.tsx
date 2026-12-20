@@ -22,6 +22,7 @@ import {
 import { useTheme } from "../themes/ThemeContext.tsx";
 import { useAuth } from "../features/auth/AuthContext.tsx";
 import { useEventStream, type StreamStatus } from "../api/sse.ts";
+import { canLeave, guardLinkClick } from "../lib/navigationGuard.ts";
 import { useWaitingJobs } from "../api/queries.ts";
 import ReportIssueModal from "../features/github/ReportIssueModal.tsx";
 
@@ -101,6 +102,7 @@ export default function AppShell() {
               key={to}
               to={to}
               end={to === "/"}
+              onClick={(e) => guardLinkClick(e, to)}
               title={collapsed ? label : undefined}
               aria-label={collapsed ? label : undefined}
               className={({ isActive }) =>
@@ -135,6 +137,7 @@ export default function AppShell() {
             label="Log out"
             collapsed={collapsed}
             onClick={() => {
+              if (!canLeave("/login")) return;
               void logout().finally(() => navigate("/login", { replace: true }));
             }}
           />
