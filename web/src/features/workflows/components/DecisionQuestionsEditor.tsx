@@ -4,10 +4,11 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { inputClass, inputCls } from "../../../components/ui.tsx";
+import InlineTypeFieldsEditor from "../../types/InlineTypeFieldsEditor.tsx";
 import TypePicker from "../../types/TypePicker.tsx";
-import { TypeContents, typeSize } from "../../types/TypeSummary.tsx";
 import { useTypesById } from "../../types/typesApi.ts";
 import { isObject } from "../graphUtils.ts";
+import { useStudio } from "../studioContext.ts";
 import { ExpressionInput } from "./FieldEditors.tsx";
 import { IconButton } from "./SwitchCaseEditor.tsx";
 import type { PickerScope } from "./VariablePickerPopover.tsx";
@@ -269,6 +270,7 @@ function ChoiceSettings({
   onSpec: (spec: Spec) => void;
   scope: PickerScope;
 }) {
+  const { onOpenTypeEditor } = useStudio();
   const typesById = useTypesById(workflowId);
   const source = sourceOf(spec);
   const enumId = text(spec.enum_type_id);
@@ -305,10 +307,12 @@ function ChoiceSettings({
             ariaLabel="Enum type"
           />
           {enumType && (
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-muted">{typeSize(enumType)}</span>
-              <TypeContents type={enumType} typesById={typesById} />
-            </div>
+            <InlineTypeFieldsEditor
+              key={enumType.id}
+              type={enumType}
+              typesById={typesById}
+              onOpenFullEditor={onOpenTypeEditor && (() => onOpenTypeEditor({ mode: "edit", typeId: enumType.id }))}
+            />
           )}
           {enumType && enumType.enum_values.length < 2 && <Problem>Add at least 2 options to this type.</Problem>}
         </>

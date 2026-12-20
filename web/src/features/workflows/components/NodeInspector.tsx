@@ -5,10 +5,11 @@ import DurationInput from "../../../components/DurationInput.tsx";
 import { Button, inputClass, inputCls } from "../../../components/ui.tsx";
 import { Link } from "react-router-dom";
 import { useWorkflows } from "../../../api/queries.ts";
+import InlineTypeFieldsEditor, { isShortType } from "../../types/InlineTypeFieldsEditor.tsx";
 import TypePicker from "../../types/TypePicker.tsx";
 import { typeQualifiedName, type TypesById } from "../../types/typeModel.ts";
 import { useCustomTypes, useTypeFoldersById, useTypesById } from "../../types/typesApi.ts";
-import { CATEGORY_META } from "../studioContext.ts";
+import { CATEGORY_META, useStudio } from "../studioContext.ts";
 import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
 import AwaitInputFieldsEditor from "./AwaitInputFieldsEditor.tsx";
 import DecisionQuestionsEditor from "./DecisionQuestionsEditor.tsx";
@@ -111,7 +112,7 @@ export default function NodeInspector({
         <OutputTypeField
           workflowId={workflowId}
           value={node.data.output_type_id ?? null}
-          types={types.data ?? []}
+          typesById={typesById}
           llm={LLM_NODE_KEYS.has(node.data.node_key)}
           onChange={(output_type_id) => onChange({ output_type_id })}
         />
@@ -194,7 +195,7 @@ export default function NodeInspector({
                 <OutputTypeField
                   workflowId={workflowId}
                   value={typeof node.data.input.output_type_id === "string" ? node.data.input.output_type_id || null : null}
-                  types={types.data ?? []}
+                  typesById={typesById}
                   llm
                   hideLabel
                   onChange={(id) => {
@@ -370,20 +371,22 @@ function SubWorkflowPicker({
 function OutputTypeField({
   workflowId,
   value,
-  types,
+  typesById,
   llm,
   hideLabel = false,
   onChange,
 }: {
   workflowId: string;
   value: string | null;
-  types: { id: string; name: string }[];
+  typesById: TypesById;
   llm: boolean;
   hideLabel?: boolean;
   onChange: (id: string | null) => void;
 }) {
+  const { onOpenTypeEditor } = useStudio();
   const templated = !!value && value.includes("{{");
-  const missing = !!value && !templated && types.length > 0 && !types.some((t) => t.id === value);
+  const selectedType = value && !templated ? typesById.get(value) : undefined;
+  const missing = !!value && !templated && typesById.size > 0 && !selectedType;
   return (
     <div className="flex flex-col gap-1 text-[12px]">
       {!hideLabel && <span className="text-muted">Output type</span>}
@@ -394,6 +397,16 @@ function OutputTypeField({
         emptyLabel={templated ? `Template: ${value}` : "None"}
         ariaLabel="Output type"
       />
+      {selectedType && (
+        <InlineTypeFieldsEditor
+          key={selectedType.id}
+          type={selectedType}
+          typesById={typesById}
+          defaultOpen={llm && isShortType(selectedType)}
+          onOpenFullEditor={onOpenTypeEditor && (() => onOpenTypeEditor({ mode: "edit", typeId: selectedType.id }))}
+          onOpenNestedType={onOpenTypeEditor && ((typeId) => onOpenTypeEditor({ mode: "edit", typeId }))}
+        />
+      )}
       <span className="text-[11px] leading-snug text-muted">
         {missing
           ? "This type was deleted: choose another or None."
