@@ -6,7 +6,7 @@ Downloads attachments of a single Proton Mail message (by IMAP `uid`) into the c
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `folder` | `string` | No | `"INBOX"` | IMAP folder where the `uid` lives. **Must match** the `folder` used in `proton_mail_reader`. |
+| `folder` | `string` | No | `"INBOX"` | IMAP folder where the `uid` lives. **Must match** the `folder` used in `proton_mail_reader`, which outputs it: `{{reader.folder}}`. |
 | `uid` | `int` | Yes | — | IMAP UID of the message (e.g. `{{$input.item.uid}}` or `{{fetch.messages.0.uid}}`). |
 | `attachments` | `array` | Recommended | — | The message's `attachments` array from `proton_mail_reader` (e.g. `{{$input.item.attachments}}`). |
 | `all` | `bool` | No | `true` | Download every attachment listed in `attachments` (filtered by `extensions` if set). |
@@ -42,7 +42,7 @@ Wire `ok` → `pdf_reader` (which automatically reads every `.pdf` saved in the 
 
 ```json
 {
-  "folder": "INBOX",
+  "folder": "{{fetch_mail.folder}}",
   "uid": "{{fetch_mail.messages.0.uid}}",
   "attachments": "{{fetch_mail.messages.0.attachments}}"
 }
@@ -60,7 +60,7 @@ Wire `ok` → `pdf_reader` (which automatically reads every `.pdf` saved in the 
 
 ## Tips & Gotchas
 
-- **Folder mismatch**: If `proton_mail_reader` fetched from `"All Mail"` and you leave `folder` as `"INBOX"`, the sidecar will download the wrong email or return 404. Always pass the same folder.
+- **Folder mismatch**: If `proton_mail_reader` fetched from `"All Mail"` and you leave `folder` as `"INBOX"`, the sidecar will download the wrong email or return 404. Always pass the same folder: in the same workflow, `"folder": "{{reader.folder}}"` (with the id of your reader node) always matches.
 - **Filename collisions**: Duplicate filenames in the same message are automatically deduplicated in the workspace as `invoice.pdf`, `invoice-2.pdf`, etc.
 - **Permanent storage**: Downloaded files live only in the job's temporary workspace until you run a [`backup`](backup.md) node.
 - **Auth & retries**: `401` emits `system.proton.auth_error` without retrying; network/5xx errors retry with `default_network` backoff.

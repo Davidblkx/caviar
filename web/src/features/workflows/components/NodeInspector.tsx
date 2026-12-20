@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
 import type { NodeCatalogEntry, NodeField, RetryPolicy, ValidationIssue, WorkflowSummary } from "../../../api/types.ts";
 import DurationInput from "../../../components/DurationInput.tsx";
@@ -13,12 +13,15 @@ import { CATEGORY_META, useStudio } from "../studioContext.ts";
 import { LLM_NODE_KEYS, isValidNodeId, type StudioNode, type StudioNodeData } from "../graphUtils.ts";
 import AwaitInputFieldsEditor from "./AwaitInputFieldsEditor.tsx";
 import DecisionQuestionsEditor from "./DecisionQuestionsEditor.tsx";
-import { FieldEditor } from "./FieldEditors.tsx";
+import { ExpressionInput, FieldEditor } from "./FieldEditors.tsx";
 import TransformFieldsEditor from "./TransformFieldsEditor.tsx";
 import SwitchCaseEditor, { readCases } from "./SwitchCaseEditor.tsx";
 import type { PickerScope } from "./VariablePickerPopover.tsx";
 
 const NODE_DOCS_BASE = "https://github.com/Davidblkx/caviar/blob/main/docs/nodes";
+
+/** IMAP folders every Proton Mail Bridge account has. */
+const PROTON_FOLDERS = ["INBOX", "All Mail", "Archive", "Sent", "Starred", "Drafts", "Spam", "Trash"];
 
 /** Right-hand panel: everything about the selected node. */
 export default function NodeInspector({
@@ -145,6 +148,17 @@ export default function NodeInspector({
                   typeNames={typesById}
                   onChange={(id) => setInput("workflow_id", id || undefined)}
                 />
+              </StructuredOrRaw>
+            ) : (entry.key === "proton_mail_reader" || entry.key === "proton_mail_download") && field.name === "folder" ? (
+              <StructuredOrRaw
+                key={`${node.id}:folder`}
+                field={field}
+                value={node.data.input.folder}
+                onChange={(v) => setInput("folder", v)}
+                scope={scope}
+                hint="Proton Bridge IMAP folder"
+              >
+                <ProtonFolderPicker value={node.data.input.folder} onChange={(v) => setInput("folder", v)} scope={scope} />
               </StructuredOrRaw>
             ) : entry.key === "for_each" && field.name === "on_item_error" ? (
               <StructuredOrRaw
@@ -291,6 +305,54 @@ export default function NodeInspector({
       <Button variant="ghost" icon={Trash2} onClick={onDelete} className="self-start text-accent-red">
         Delete node
       </Button>
+    </div>
+  );
+}
+
+/** A standard mailbox folder, or any other one (or a template) as text. */
+function ProtonFolderPicker({
+  value,
+  onChange,
+  scope,
+}: {
+  value: unknown;
+  onChange: (folder: string | undefined) => void;
+  scope: PickerScope;
+}) {
+  const raw = typeof value === "string" ? value : "";
+  // Stays on once chosen, so that typing a standard name does not close the input.
+  const [chosen, setChosen] = useState(false);
+  const custom = chosen || (raw !== "" && !PROTON_FOLDERS.includes(raw));
+  const box = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={box} className="flex flex-col gap-1.5">
+      <select
+        className={inputClass}
+        value={custom ? "__custom__" : raw || "INBOX"}
+        onChange={(e) => {
+          const next = e.target.value;
+          setChosen(next === "__custom__");
+          onChange(next === "__custom__" || next === "INBOX" ? undefined : next);
+          if (next === "__custom__") requestAnimationFrame(() => box.current?.querySelector("textarea")?.focus());
+        }}
+        aria-label="folder"
+      >
+        {PROTON_FOLDERS.map((f) => (
+          <option key={f} value={f}>
+            {f === "INBOX" ? "INBOX (default)" : f}
+          </option>
+        ))}
+        <option value="__custom__">Custom folder / label…</option>
+      </select>
+      {custom && (
+        <ExpressionInput
+          value={raw}
+          onChange={(v) => onChange(v || undefined)}
+          scope={scope}
+          placeholder="Folders/Work, Labels/Receipts or {{reader.folder}}"
+          ariaLabel="Custom folder"
+        />
+      )}
     </div>
   );
 }

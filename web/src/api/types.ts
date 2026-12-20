@@ -15,6 +15,7 @@ export type HistoryDetail = S["HistoryDetailDto"];
 export type RetryMode = S["RetryMode"];
 export type WorkspaceFile = S["WorkspaceFileDto"];
 export type DedupEntry = S["DedupEntryDto"];
+export type DedupScopeSummary = S["DedupScopeSummaryDto"];
 
 export type Workflow = S["WorkflowDto"];
 export type WorkflowSummary = S["WorkflowSummaryDto"];

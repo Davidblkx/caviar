@@ -10,6 +10,7 @@ import type { ConfigResponse } from "../api/types.ts";
 import ConfigSectionTab from "../features/settings/ConfigSectionTab.tsx";
 import ProtonBridgeTab from "../features/settings/ProtonBridgeTab.tsx";
 import ApiTokensTab from "../features/settings/ApiTokensTab.tsx";
+import SeenEmailsCard from "../features/settings/SeenEmailsCard.tsx";
 import DedupKeysTab from "../features/settings/DedupKeysTab.tsx";
 import {
   buildUpdate,
@@ -45,10 +46,21 @@ export default function SettingsPage() {
     );
   }
   if (!config.data) return <Spinner />;
-  return <Settings config={config.data} tab={params.get("tab")} onTab={(t) => setParams({ tab: t }, { replace: true })} />;
+  return <Settings config={config.data} tab={params.get("tab")} scope={params.get("scope") ?? ""} onTab={(t) => setParams({ tab: t }, { replace: true })} />;
 }
 
-function Settings({ config, tab, onTab }: { config: ConfigResponse; tab: string | null; onTab: (tab: string) => void }) {
+function Settings({
+  config,
+  tab,
+  scope,
+  onTab,
+}: {
+  config: ConfigResponse;
+  tab: string | null;
+  /** Deduplication scope to start with. */
+  scope: string;
+  onTab: (tab: string) => void;
+}) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const sections = useMemo(() => groupSections(config.schema), [config.schema]);
@@ -125,12 +137,17 @@ function Settings({ config, tab, onTab }: { config: ConfigResponse; tab: string 
                 onChange={change}
                 onRevert={revert}
               />
-              {section.name === PROTON_SECTION && <ProtonBridgeTab />}
+              {section.name === PROTON_SECTION && (
+                <>
+                  <ProtonBridgeTab />
+                  <SeenEmailsCard />
+                </>
+              )}
             </div>
           ) : active === TOKENS ? (
             <ApiTokensTab />
           ) : (
-            <DedupKeysTab />
+            <DedupKeysTab key={scope} initialScope={scope} />
           )}
         </div>
         {dirty && (

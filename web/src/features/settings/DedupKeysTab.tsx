@@ -10,13 +10,14 @@ import { formatDateTime } from "../../lib/format.ts";
 
 const PAGE = 100;
 
-/** Keys remembered by `deduplicate` nodes; deleting one lets that item be processed again. */
-export default function DedupKeysTab() {
-  const [scope, setScope] = useState("");
+/** Keys remembered by `deduplicate` and `proton_mail_reader` nodes; deleting one lets that item be processed again. */
+export default function DedupKeysTab({ initialScope = "" }: { initialScope?: string }) {
+  const [scope, setScope] = useState(initialScope);
   const debounced = useDebounced(scope.trim(), 300);
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
   const queryClient = useQueryClient();
   const toast = useToast();
   const keys = useQuery({
@@ -40,20 +41,44 @@ export default function DedupKeysTab() {
     }
   };
 
+  const clearScope = async () => {
+    if (!window.confirm(`Clear all deduplication keys in scope "${debounced}"? Matching items will be processed again.`)) return;
+    setClearing(true);
+    try {
+      const res = await call(api.DELETE("/api/v1/dedup/{scope}", { params: { path: { scope: debounced } } }));
+      toast({ kind: "success", message: `Cleared ${res.deleted} key${res.deleted === 1 ? "" : "s"}` });
+      setPage(0);
+    } catch (err) {
+      toast({ kind: "error", message: errorMessage(err) });
+    } finally {
+      setClearing(false);
+      void queryClient.invalidateQueries({ queryKey: ["dedup"] });
+    }
+  };
+  // Only for the scope whose keys are listed, not one still being typed.
+  const canClear = debounced !== "" && debounced === scope.trim() && !!keys.data && keys.data.length > 0;
+
   return (
     <Card
       title="Deduplication keys"
       actions={
-        <input
-          className={inputCls("h-7 w-56")}
-          placeholder="Filter by scope"
-          aria-label="Filter by scope"
-          value={scope}
-          onChange={(e) => {
-            setScope(e.target.value);
-            setPage(0);
-          }}
-        />
+        <>
+          {canClear && (
+            <Button size="sm" variant="ghost" icon={Trash2} busy={clearing} onClick={() => void clearScope()} className="hover:text-accent-red">
+              Clear scope
+            </Button>
+          )}
+          <input
+            className={inputCls("h-7 w-56")}
+            placeholder="Filter by scope"
+            aria-label="Filter by scope"
+            value={scope}
+            onChange={(e) => {
+              setScope(e.target.value);
+              setPage(0);
+            }}
+          />
+        </>
       }
       bodyClassName=""
       className="max-w-5xl"
