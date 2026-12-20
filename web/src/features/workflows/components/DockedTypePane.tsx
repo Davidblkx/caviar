@@ -86,7 +86,10 @@ export default function DockedTypePane({ workflowId, stack, dirty, onDirtyChange
             entry={current}
             dirty={dirty}
             onDirtyChange={onDirtyChange}
-            onCreated={(t) => onStack([...stack.slice(0, -1), { mode: "edit", typeId: t.id }])}
+            onCreated={(t) => {
+              onDirtyChange(false);
+              onStack([...stack.slice(0, -1), { mode: "edit", typeId: t.id }]);
+            }}
             onOpenNestedType={(typeId) => goTo([...stack, { mode: "edit", typeId }])}
             onBack={stack.length > 1 ? () => goTo(stack.slice(0, -1)) : undefined}
             onClose={close}

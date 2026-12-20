@@ -28,8 +28,8 @@ export interface StudioContextValue {
   debugResults?: NodeResults;
   /** Global Complex Types by id, for typed outputs and `$input` hints. */
   typesById?: Map<string, CustomType>;
-  /** Opens a type in Studio's non-modal docked pane. */
-  onOpenTypeEditor?: (entry: DockedTypeEntry) => void;
+  /** Opens a type in Studio's non-modal docked pane. Returns false if the user cancelled. */
+  onOpenTypeEditor?: (entry: DockedTypeEntry) => boolean | void;
 }
 
 export interface NodeOverlay {

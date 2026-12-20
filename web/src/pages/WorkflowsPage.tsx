@@ -35,8 +35,8 @@ export default function WorkflowsPage() {
   if (activeId !== shownId) {
     setShownId(activeId);
     if (activeId) {
-      setTabs(withTab(tabs, activeId, (id) => !!dirtyById[id]));
-      if (!(activeId in openedAt)) setOpenedAt({ ...openedAt, [activeId]: workflows.dataUpdatedAt });
+      setTabs((all) => withTab(all, activeId, (id) => !!dirtyById[id]));
+      setOpenedAt((all) => (activeId in all ? all : { ...all, [activeId]: workflows.dataUpdatedAt }));
     }
   }
 
@@ -57,7 +57,7 @@ export default function WorkflowsPage() {
 
   const discard = (ids: string[]) => {
     const without = <T,>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id)));
-    setTabs(tabs.filter((id) => !ids.includes(id)));
+    setTabs((all) => all.filter((id) => !ids.includes(id)));
     setOpenedAt(without);
     setDirtyById(without);
     setTitles(without);

@@ -336,16 +336,17 @@ function StudioEditor({
 
   const openType = typeStack[typeStack.length - 1];
   const openTypeEditor = useCallback(
-    (entry: DockedTypeEntry) => {
+    (entry: DockedTypeEntry): boolean => {
       const alreadyOpen = entry.mode === "edit" && openType?.mode === "edit" && openType.typeId === entry.typeId;
       if (!alreadyOpen) {
-        if (!confirmDiscardType(typeDirty)) return;
+        if (!confirmDiscardType(typeDirty)) return false;
         setTypeDirty(false);
         setTypeStack([entry]);
         if (wide && !roomy) setPaletteWide(false);
       }
       setInspectorOpen(true);
       setNarrowTab("type");
+      return true;
     },
     [openType, typeDirty, wide, roomy],
   );
@@ -374,8 +375,14 @@ function StudioEditor({
       setNarrowTab((tab) => (inspectorOpen && tab === "type" ? "node" : "type"));
       setInspectorOpen(true);
     } else {
-      const target = typePane.current?.contains(document.activeElement) ? nodePane.current : typePane.current;
-      target?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+      const leavingType = !!typePane.current?.contains(document.activeElement);
+      if (leavingType && !inspectorOpen) {
+        setInspectorOpen(true);
+        requestAnimationFrame(() => nodePane.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus());
+      } else {
+        const target = leavingType ? nodePane.current : typePane.current;
+        target?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+      }
     }
   };
 

@@ -29,7 +29,7 @@ export interface StudioTypesDrawerProps {
   /** Type IDs referenced by this workflow (its input type and nodes' output types). */
   usedTypeIds: Set<string>;
   /** Edits types in Studio's docked pane instead of a drawer on top of this one. */
-  onOpenTypeEditor?: (entry: DockedTypeEntry) => void;
+  onOpenTypeEditor?: (entry: DockedTypeEntry) => boolean | void;
   onClose: () => void;
 }
 
@@ -64,8 +64,9 @@ export default function StudioTypesDrawer({ workflowId, usedTypeIds, onOpenTypeE
 
   const open = (target: CustomType | "new") => {
     if (onOpenTypeEditor) {
-      onOpenTypeEditor(target === "new" ? { mode: "new" } : { mode: "edit", typeId: target.id });
-      onClose();
+      if (onOpenTypeEditor(target === "new" ? { mode: "new" } : { mode: "edit", typeId: target.id }) !== false) {
+        onClose();
+      }
       return;
     }
     create.reset();
