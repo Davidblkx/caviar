@@ -133,11 +133,45 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Keys remembered by `deduplicate` nodes. */
+        /** Keys remembered by `deduplicate` and `proton_mail_reader` nodes. */
         get: operations["list_dedup"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dedup/scopes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Scopes with active (non-expired) keys, latest first. */
+        get: operations["list_dedup_scopes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dedup/{scope}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forgets every key of a scope, so its items are processed again next time. */
+        delete: operations["clear_dedup_scope"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1422,7 +1456,7 @@ export interface paths {
         /** Replaces a workflow. Cron and event subscriptions apply from the next tick. */
         put: operations["update_workflow"];
         post?: never;
-        /** Deletes a workflow and its local types. Jobs already started keep running on their snapshot. */
+        /** Deletes a workflow, its local types and its seen-emails cache. Jobs already started keep running on their snapshot. */
         delete: operations["delete_workflow"];
         options?: never;
         head?: never;
@@ -2035,6 +2069,21 @@ export interface components {
             expires_at?: string | null;
             key: string;
             metadata?: unknown;
+            scope: string;
+        };
+        DedupScopeClearResponse: {
+            /**
+             * Format: int64
+             * @description Number of keys forgotten.
+             */
+            deleted: number;
+        };
+        /** @description The active (non-expired) keys of one deduplication scope. */
+        DedupScopeSummaryDto: {
+            /** Format: int64 */
+            count: number;
+            /** Format: date-time */
+            last_created_at: string;
             scope: string;
         };
         /** @description Body of `POST /workflows/{id}/duplicate`. */
@@ -3426,6 +3475,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DedupEntryDto"][];
+                };
+            };
+        };
+    };
+    list_dedup_scopes: {
+        parameters: {
+            query?: {
+                /** @description Only scopes starting with this, e.g. `proton_reader:`. */
+                prefix?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DedupScopeSummaryDto"][];
+                };
+            };
+        };
+    };
+    clear_dedup_scope: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DedupScopeClearResponse"];
                 };
             };
         };

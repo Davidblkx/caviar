@@ -4,13 +4,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use caviar_core::debug::DebugState;
 use caviar_core::node::{
     Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType, NodeOutcome,
     NodeRegistry,
 };
 use caviar_nodes::files::{PdfReader, PdfTextExtractor, Pdftotext};
 use caviar_protocol::jobs::JobStatus;
-use common::{Harness, hold, http, node};
+use caviar_storage::dedup::DedupRepo;
+use common::{Harness, hold, http, node, rr};
 use rr_value::RRValue;
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
@@ -213,6 +215,115 @@ async fn proton_mail_reader_results_auth_errors_and_retries() {
         .await;
     let job = h.run(wf, json!({ "folder": "INBOX" })).await;
     assert!(live_error(&h, job).await.1.contains("not configured"));
+}
+
+#[tokio::test]
+async fn proton_mail_reader_skips_seen_emails() {
+    let sidecar = MockServer::start().await;
+    let h = with_io(|_| {}).await;
+    h.set_config(json!({ "nodes": { "proton": { "sidecar_url": sidecar.uri() } } }))
+        .await;
+    let serve = async |messages: Value| {
+        sidecar.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/messages/search"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "uid_validity": 7, "messages": messages })),
+            )
+            .mount(&sidecar)
+            .await;
+    };
+    let m1 = json!({ "uid": 1, "message_id": " <m1@example.test> ", "from": "a@example.test",
+                     "subject": "é".repeat(300), "date": "2026-01-01T10:00:00Z" });
+    let m2 = json!({ "uid": 2, "message_id": "", "subject": "No id" });
+    let m3 = json!({ "uid": 3, "message_id": "<m3@example.test>" });
+    let anonymous = json!({ "subject": "neither id nor uid" });
+    let input =
+        json!({ "folder": "All Mail", "skip_seen": "{{$input.skip}}", "lookback_hours": 24 });
+    let wf = single(&h, "proton_mail_reader", input.clone(), &["ok", "empty"]).await;
+    let repo = DedupRepo::new(h.db.clone());
+    let scope = format!("proton_reader:{wf}");
+    let run = async |wf, skip: bool| {
+        let job = h.run(wf, json!({ "skip": skip })).await;
+        let out = h.output(job).await;
+        assert_eq!(out["folder"], "All Mail");
+        (
+            h.branch(job, "step").await,
+            out["count"].as_i64().unwrap(),
+            out["skipped_count"].as_i64().unwrap(),
+        )
+    };
+    let outcome = |branch: &str, count, skipped| (branch.to_owned(), count, skipped);
+
+    // Off: nothing is remembered.
+    serve(json!([m1, m2])).await;
+    for _ in 0..2 {
+        assert_eq!(run(wf, false).await, outcome("ok", 2, 0));
+    }
+    assert!(repo.list(None, 50, 0).await.unwrap().is_empty());
+
+    // An expired key of this scope is dropped by the run.
+    let before = caviar_storage::time::now();
+    let past = before - chrono::Duration::hours(1);
+    repo.check_and_insert(&scope, "expired", None, Some(past), past)
+        .await
+        .unwrap();
+
+    assert_eq!(run(wf, true).await, outcome("ok", 2, 0));
+    let keys = repo.list(Some(&scope), 50, 0).await.unwrap();
+    let mut names: Vec<&str> = keys.iter().map(|k| k.key.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["7:2", "<m1@example.test>"]);
+    let first = keys.iter().find(|k| k.key.starts_with('<')).unwrap();
+    let metadata: Value = serde_json::from_str(first.metadata_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        metadata,
+        json!({ "folder": "All Mail", "from": "a@example.test", "subject": "é".repeat(200),
+                "date": "2026-01-01T10:00:00Z" })
+    );
+    let ttl = first.expires_at.unwrap() - first.created_at;
+    assert_eq!(ttl, chrono::Duration::days(30), "at least 30 days");
+
+    assert_eq!(run(wf, true).await, outcome("empty", 0, 2));
+    serve(json!([m1, m2, m3, anonymous])).await;
+    assert_eq!(run(wf, true).await, outcome("ok", 2, 2));
+    assert_eq!(run(wf, true).await, outcome("ok", 1, 3), "no identity");
+
+    // Each workflow has its own cache; a long lookback is remembered for twice as long.
+    let mut long = input;
+    long["lookback_hours"] = json!(1000);
+    let definition = vec![node("step", "proton_mail_reader", long, &[])];
+    let other = h.workflow("other reader", &[], definition).await;
+    assert_eq!(run(other, true).await, outcome("ok", 4, 0));
+    let key = &repo
+        .list(Some(&format!("proton_reader:{other}")), 50, 0)
+        .await
+        .unwrap()[0];
+    assert_eq!(
+        key.expires_at.unwrap() - key.created_at,
+        chrono::Duration::hours(2000)
+    );
+
+    // Debug runs that bypass deduplication neither read nor write the cache.
+    repo.delete(&scope, "7:2").await.unwrap();
+    let debug = DebugState {
+        bypass_dedup: true,
+        ..DebugState::default()
+    };
+    let job = h
+        .engine
+        .start_debug(wf, None, &rr(json!({ "skip": true })), &debug)
+        .await
+        .unwrap()
+        .id;
+    h.engine.run_until_idle().await.unwrap();
+    let out = h.live_result(job, "step").await;
+    assert_eq!(
+        (out["count"].as_i64(), out["skipped_count"].as_i64()),
+        (Some(4), Some(0))
+    );
+    assert_eq!(repo.list(Some(&scope), 50, 0).await.unwrap().len(), 2);
 }
 
 // 2

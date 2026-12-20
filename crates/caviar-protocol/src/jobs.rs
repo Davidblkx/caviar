@@ -305,6 +305,29 @@ pub struct DedupEntryDto {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+/// The active (non-expired) keys of one deduplication scope.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DedupScopeSummaryDto {
+    pub scope: String,
+    pub count: u64,
+    pub last_created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DedupScopeClearResponse {
+    /// Number of keys forgotten.
+    pub deleted: u64,
+}
+
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
+)]
+#[into_params(parameter_in = Query)]
+pub struct DedupScopesQuery {
+    /// Only scopes starting with this, e.g. `proton_reader:`.
+    pub prefix: Option<String>,
+}
+
 #[derive(
     Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams,
 )]

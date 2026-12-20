@@ -11,10 +11,12 @@ use caviar_core::node::{
     EmittedEvent, Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T,
     NodeOutcome, RetryPolicy,
 };
+use caviar_storage::dedup::{DedupRepo, PROTON_READER_DEDUP_PREFIX};
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use reqwest::{Method, StatusCode};
 use rr_value::RRValue;
 use serde::Deserialize;
+use serde_json::Value as Json;
 
 use crate::util::{
     decode, from_json, map, opt, opt_bool, opt_i64, opt_nonempty, status_outcome, transport_error,
@@ -24,6 +26,8 @@ use crate::util::{
 const SIDECAR_TOKEN_HEADER: &str = "x-sidecar-token";
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Seen emails are remembered for twice the lookback, and at least this long.
+const MIN_SEEN_HOURS: i64 = 30 * 24;
 
 struct Sidecar {
     base_url: String,
@@ -119,6 +123,77 @@ impl ProtonMailReader {
     }
 }
 
+/// What identifies a message across runs: its `Message-ID`, or its UID within the folder's
+/// current UIDVALIDITY.
+fn message_dedup_key(message: &Json, uid_validity: Option<i64>) -> Option<String> {
+    let id = message.get("message_id").and_then(Json::as_str);
+    if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) {
+        return Some(id.to_owned());
+    }
+    let uid = message.get("uid").and_then(Json::as_u64)?;
+    Some(format!("{}:{uid}", uid_validity.unwrap_or(0)))
+}
+
+/// What the seen-emails cache shows about a message.
+fn message_dedup_metadata(message: &Json, folder: &str) -> String {
+    let text = |field: &str| {
+        let value = message.get(field).and_then(Json::as_str)?;
+        Some(value.chars().take(200).collect::<String>())
+    };
+    serde_json::json!({
+        "folder": folder,
+        "subject": text("subject"),
+        "from": text("from"),
+        "date": text("date"),
+    })
+    .to_string()
+}
+
+/// Marks `messages` as seen by this workflow and returns those that were not yet, with the
+/// number skipped. A message without any identity is always returned.
+async fn keep_unseen(
+    ctx: &NodeContext,
+    messages: Vec<Json>,
+    folder: &str,
+    uid_validity: Option<i64>,
+    lookback_hours: i64,
+) -> Result<(Vec<Json>, i64), String> {
+    let repo = DedupRepo::new(ctx.services.db.clone());
+    let scope = format!("{PROTON_READER_DEDUP_PREFIX}{}", ctx.workflow_id);
+    let now = caviar_storage::time::now();
+    let expires_at =
+        chrono::Duration::try_hours(lookback_hours.saturating_mul(2).max(MIN_SEEN_HOURS))
+            .and_then(|ttl| now.checked_add_signed(ttl))
+            .ok_or("`lookback_hours` is too large")?;
+    let keys: Vec<Option<String>> = messages
+        .iter()
+        .map(|m| message_dedup_key(m, uid_validity))
+        .collect();
+    let entries: Vec<(String, String)> = messages
+        .iter()
+        .zip(&keys)
+        .filter_map(|(m, key)| Some((key.clone()?, message_dedup_metadata(m, folder))))
+        .collect();
+
+    let storage_error = |e| format!("seen emails cache: {e}");
+    repo.prune_expired_in_scope(&scope, now)
+        .await
+        .map_err(storage_error)?;
+    let mut is_new = repo
+        .insert_new(&scope, &entries, Some(expires_at), now)
+        .await
+        .map_err(storage_error)?
+        .into_iter();
+    let total = messages.len();
+    let unseen: Vec<Json> = messages
+        .into_iter()
+        .zip(keys)
+        .filter_map(|(m, key)| (key.is_none() || is_new.next() == Some(true)).then_some(m))
+        .collect();
+    let skipped = (total - unseen.len()) as i64;
+    Ok((unseen, skipped))
+}
+
 #[async_trait]
 impl Node for ProtonMailReader {
     fn key(&self) -> &'static str {
@@ -133,7 +208,7 @@ impl Node for ProtonMailReader {
     fn description(&self) -> &'static str {
         "Searches recent messages in a Proton Mail folder (via the Bridge sidecar). Each \
          message has uid, message_id, from, subject, date, body_text and attachments. \
-         Combine with `deduplicate` on message_id to process each email once."
+         Turn on `skip_seen` to process each email once per workflow."
     }
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -148,19 +223,37 @@ impl Node for ProtonMailReader {
                 "Only messages with a PDF attachment",
             )
             .with_default(false),
+            NodeField::optional(
+                "skip_seen",
+                T::Bool,
+                "Skip emails already seen by this workflow (remembered for twice the lookback, \
+                 at least 30 days)",
+            )
+            .with_default(false),
         ]
     }
     fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
         let output = || {
             vec![
+                NodeField::required("folder", T::String, "Mailbox folder searched"),
                 NodeField::optional("uid_validity", T::Int, "IMAP UIDVALIDITY of the folder"),
                 NodeField::required("messages", T::Array, "Matching messages"),
                 NodeField::required("count", T::Int, "Number of messages"),
+                NodeField::required(
+                    "skipped_count",
+                    T::Int,
+                    "Number of already-seen messages skipped",
+                ),
             ]
         };
         vec![
             NodeBranch::new("ok", "Found", "At least one message matched").with_output(output()),
-            NodeBranch::new("empty", "None", "No message matched").with_output(output()),
+            NodeBranch::new(
+                "empty",
+                "None",
+                "No message matched (or all were already seen)",
+            )
+            .with_output(output()),
         ]
     }
     fn default_retry_policy(&self) -> RetryPolicy {
@@ -172,8 +265,10 @@ impl Node for ProtonMailReader {
         if lookback <= 0 {
             return NodeOutcome::fail("`lookback_hours` must be positive");
         }
+        let folder = opt_nonempty(&input, "folder").unwrap_or_else(|| "INBOX".into());
+        let skip_seen = try_node!(opt_bool(&input, "skip_seen", false));
         let body = serde_json::json!({
-            "folder": opt_nonempty(&input, "folder").unwrap_or_else(|| "INBOX".into()),
+            "folder": folder,
             "lookback_hours": lookback,
             "sender_filter": opt_nonempty(&input, "sender_filter").unwrap_or_default(),
             "subject_contains": opt_nonempty(&input, "subject_contains").unwrap_or_default(),
@@ -205,17 +300,25 @@ impl Node for ProtonMailReader {
             Some(serde_json::Value::Array(m)) => m.clone(),
             _ => return NodeOutcome::fail("sidecar response has no `messages` array"),
         };
+        let (messages, skipped) = if skip_seen && !ctx.bypass_dedup() {
+            let uid_validity = result.get("uid_validity").and_then(Json::as_i64);
+            try_node!(keep_unseen(ctx, messages, &folder, uid_validity, lookback).await)
+        } else {
+            (messages, 0)
+        };
         let count = messages.len() as i64;
         let branch = if messages.is_empty() { "empty" } else { "ok" };
         NodeOutcome::next(
             branch,
             map([
+                ("folder", RRValue::from(folder)),
                 (
                     "uid_validity",
                     from_json(result.get("uid_validity").cloned().unwrap_or_default()),
                 ),
                 ("messages", from_json(serde_json::Value::Array(messages))),
                 ("count", RRValue::from(count)),
+                ("skipped_count", RRValue::from(skipped)),
             ]),
         )
     }

@@ -868,6 +868,59 @@ async fn events_and_dedup_routes() {
     )
     .await;
     assert_eq!(keys.as_array().unwrap().len(), 1);
+
+    // Scopes: listed by prefix (active keys only), cleared at once, and dropped with their workflow.
+    let reader = format!("proton_reader:{listener}");
+    let expired = Some(now - chrono::Duration::hours(1));
+    for (scope, key, expires_at) in [
+        (reader.as_str(), "m1", None),
+        (reader.as_str(), "m2", None),
+        (reader.as_str(), "m3", expired),
+        ("proton_reader:other", "m1", None),
+    ] {
+        dedup
+            .check_and_insert(scope, key, None, expires_at, now)
+            .await
+            .unwrap();
+    }
+    let scopes = async |query: &str| {
+        let path = format!("/api/v1/dedup/scopes{query}");
+        call(&app, &auth, Method::GET, &path, None, StatusCode::OK).await
+    };
+    let listed = scopes("?prefix=proton_reader:").await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    let mine = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["scope"] == reader.as_str())
+        .unwrap();
+    assert_eq!(mine["count"], 2);
+    assert!(mine["last_created_at"].is_string());
+    assert_eq!(scopes("").await.as_array().unwrap().len(), 3);
+
+    let other = "/api/v1/dedup/proton_reader:other";
+    let read_only = app.api_token("read_only").await;
+    let res = app.send(Method::DELETE, other, Some(read_only), None).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    for deleted in [1, 0] {
+        let res = call(&app, &auth, Method::DELETE, other, None, StatusCode::OK).await;
+        assert_eq!(res, json!({ "deleted": deleted }));
+    }
+
+    let path = format!("/api/v1/workflows/{listener}");
+    call(
+        &app,
+        &auth,
+        Method::DELETE,
+        &path,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let left = scopes("").await;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["scope"], "bank");
 }
 
 // 5

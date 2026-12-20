@@ -38,6 +38,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_history))
         .routes(routes!(get_history))
         .routes(routes!(list_dedup))
+        .routes(routes!(list_dedup_scopes))
+        .routes(routes!(clear_dedup_scope))
         .routes(routes!(delete_dedup))
         // Resumes may carry file uploads.
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
@@ -390,7 +392,7 @@ async fn get_history(
     }))
 }
 
-/// Keys remembered by `deduplicate` nodes.
+/// Keys remembered by `deduplicate` and `proton_mail_reader` nodes.
 #[utoipa::path(get, path = "/dedup", tag = TAG, params(DedupQuery),
     responses((status = 200, body = Vec<DedupEntryDto>)))]
 async fn list_dedup(
@@ -415,6 +417,46 @@ async fn list_dedup(
             })
             .collect(),
     ))
+}
+
+/// Scopes with active (non-expired) keys, latest first.
+#[utoipa::path(get, path = "/dedup/scopes", tag = TAG, params(DedupScopesQuery),
+    responses((status = 200, body = Vec<DedupScopeSummaryDto>)))]
+async fn list_dedup_scopes(
+    State(state): State<AppState>,
+    _: RequireRead,
+    ApiQuery(q): ApiQuery<DedupScopesQuery>,
+) -> Result<Json<Vec<DedupScopeSummaryDto>>, ApiError> {
+    let prefix = q.prefix.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let scopes = DedupRepo::new(state.db.clone())
+        .list_scopes(prefix, caviar_storage::time::now())
+        .await?;
+    Ok(Json(
+        scopes
+            .into_iter()
+            .map(|s| DedupScopeSummaryDto {
+                scope: s.scope,
+                count: s.count.unsigned_abs(),
+                last_created_at: s.last_created_at,
+            })
+            .collect(),
+    ))
+}
+
+/// Forgets every key of a scope, so its items are processed again next time.
+#[utoipa::path(delete, path = "/dedup/{scope}", tag = TAG,
+    params(("scope" = String, Path)),
+    responses((status = 200, body = DedupScopeClearResponse)))]
+async fn clear_dedup_scope(
+    State(state): State<AppState>,
+    _: RequireFull,
+    Path(scope): Path<String>,
+) -> Result<Json<DedupScopeClearResponse>, ApiError> {
+    let deleted = DedupRepo::new(state.db.clone())
+        .delete_scope(&scope)
+        .await?;
+    tracing::info!(%scope, deleted, "deduplication scope cleared");
+    Ok(Json(DedupScopeClearResponse { deleted }))
 }
 
 /// Forgets a key, so the item is processed again next time.

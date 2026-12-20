@@ -360,7 +360,7 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Keys remembered by `deduplicate` nodes.",
+        "summary": "Keys remembered by `deduplicate` and `proton_mail_reader` nodes.",
         "operationId": "list_dedup",
         "parameters": [
           {
@@ -401,6 +401,70 @@
                   "items": {
                     "$ref": "#/components/schemas/DedupEntryDto"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dedup/scopes": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Scopes with active (non-expired) keys, latest first.",
+        "operationId": "list_dedup_scopes",
+        "parameters": [
+          {
+            "name": "prefix",
+            "in": "query",
+            "description": "Only scopes starting with this, e.g. `proton_reader:`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DedupScopeSummaryDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dedup/{scope}": {
+      "delete": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Forgets every key of a scope, so its items are processed again next time.",
+        "operationId": "clear_dedup_scope",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DedupScopeClearResponse"
                 }
               }
             }
@@ -5374,7 +5438,7 @@
         "tags": [
           "workflows"
         ],
-        "summary": "Deletes a workflow and its local types. Jobs already started keep running on their snapshot.",
+        "summary": "Deletes a workflow, its local types and its seen-emails cache. Jobs already started keep running on their snapshot.",
         "operationId": "delete_workflow",
         "parameters": [
           {
@@ -7245,6 +7309,43 @@
             "type": "string"
           },
           "metadata": {},
+          "scope": {
+            "type": "string"
+          }
+        }
+      },
+      "DedupScopeClearResponse": {
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of keys forgotten.",
+            "minimum": 0
+          }
+        }
+      },
+      "DedupScopeSummaryDto": {
+        "type": "object",
+        "description": "The active (non-expired) keys of one deduplication scope.",
+        "required": [
+          "scope",
+          "count",
+          "last_created_at"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "scope": {
             "type": "string"
           }

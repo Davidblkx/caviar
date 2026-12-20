@@ -12,6 +12,7 @@ use caviar_core::workflow::{WorkflowDefinition, WorkflowRecord, validate_workflo
 use caviar_protocol::ApiErrorResponse;
 use caviar_protocol::jobs::JobSummaryDto;
 use caviar_protocol::workflows::*;
+use caviar_storage::dedup::{DedupRepo, PROTON_READER_DEDUP_PREFIX};
 use caviar_storage::workflow_folders::{FolderWriteError, WorkflowFolderRepo, WorkflowFolderRow};
 use caviar_storage::workflows::{self, WorkflowRepo, WorkflowWriteError};
 use caviar_storage::{StorageError, begin_write, custom_types, type_folders};
@@ -301,7 +302,7 @@ async fn update_workflow(
     Ok(Json(workflow_dto(&record)?))
 }
 
-/// Deletes a workflow and its local types. Jobs already started keep running on their snapshot.
+/// Deletes a workflow, its local types and its seen-emails cache. Jobs already started keep running on their snapshot.
 #[utoipa::path(delete, path = "/workflows/{id}", tag = TAG,
     params(("id" = Uuid, Path)),
     responses((status = 204), (status = 404, body = ApiErrorResponse)))]
@@ -314,6 +315,11 @@ async fn delete_workflow(
     if repo(&state).delete(id).await? {
         state.types.notify_changed();
         tracing::info!(workflow_id = %id, "workflow deleted");
+        // The workflow is gone either way: a leftover cache only takes space until it is cleared.
+        let scope = format!("{PROTON_READER_DEDUP_PREFIX}{id}");
+        if let Err(e) = DedupRepo::new(state.db.clone()).delete_scope(&scope).await {
+            tracing::warn!(workflow_id = %id, error = %e, "could not clear the seen-emails cache");
+        }
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("Workflow not found"))
