@@ -1,7 +1,7 @@
 // Pure helpers for Complex Types: labels, local JSON Schema preview (mirrors the server's
 // compiler), variable-picker paths, `await_input` fields and typed-form values.
 
-import type { CustomType, NodeField, NodeFieldType, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
+import type { CustomType, CustomTypeInput, NodeField, NodeFieldType, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
 import { folderBreadcrumbs, type FolderMap } from "../../lib/folderUtils.ts";
 
 export type Kind = TypeFieldKind["kind"];
@@ -38,6 +38,43 @@ export function blankKind(kind: Kind, typeId = ""): TypeFieldKind {
     default:
       return { kind };
   }
+}
+
+function canonicalKind(kind: TypeFieldKind): TypeFieldKind {
+  switch (kind.kind) {
+    case "enum":
+      return { kind: kind.kind, values: kind.values };
+    case "array":
+      return { kind: kind.kind, items: canonicalKind(kind.items) };
+    case "struct":
+    case "enum_ref":
+      return { kind: kind.kind, type_id: kind.type_id };
+    default:
+      return { kind: kind.kind };
+  }
+}
+
+/** A field trimmed, with every property set and in a fixed order: equal fields give equal JSON. */
+export function canonicalField(f: TypeFieldSpec): TypeFieldSpec {
+  return {
+    name: f.name.trim(),
+    description: (f.description ?? "").trim(),
+    required: f.required === true,
+    field_type: canonicalKind(f.field_type),
+  };
+}
+
+/** The request body that saves `t` unchanged. */
+export function typeToInput(t: CustomType): CustomTypeInput {
+  return {
+    name: t.name,
+    description: (t.description ?? "").trim(),
+    kind: t.kind,
+    workflow_id: t.workflow_id ?? null,
+    folder_id: t.workflow_id ? null : (t.folder_id ?? null),
+    fields: t.kind === "struct" ? t.fields.map(canonicalField) : [],
+    enum_values: t.kind === "enum" ? t.enum_values.map((o) => ({ value: o.value, description: (o.description ?? "").trim() })) : [],
+  };
 }
 
 /** Option values of an enum type (none if it was deleted). */

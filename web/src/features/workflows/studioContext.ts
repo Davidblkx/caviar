@@ -1,6 +1,17 @@
 import { createContext, useContext } from "react";
-import type { CustomType, NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
+import type { CustomType, CustomTypeKind, NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
 import { GitBranch, Package, Plug, Ticket, UserCheck, Wallet, type LucideIcon } from "lucide-react";
+
+/** A type open in Studio's docked pane: an existing one, or a new one being written. */
+export type DockedTypeEntry =
+  | { mode: "edit"; typeId: string }
+  | {
+      mode: "new";
+      defaultKind?: CustomTypeKind;
+      lockKind?: boolean;
+      /** Runs once the type exists (e.g. to select it in the picker that asked for it). */
+      onCreated?: (type: CustomType) => void;
+    };
 
 export interface StudioContextValue {
   catalog: Map<string, NodeCatalogEntry>;
@@ -17,6 +28,8 @@ export interface StudioContextValue {
   debugResults?: NodeResults;
   /** Global Complex Types by id, for typed outputs and `$input` hints. */
   typesById?: Map<string, CustomType>;
+  /** Opens a type in Studio's non-modal docked pane. */
+  onOpenTypeEditor?: (entry: DockedTypeEntry) => void;
 }
 
 export interface NodeOverlay {

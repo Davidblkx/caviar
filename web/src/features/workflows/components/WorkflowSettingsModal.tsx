@@ -102,6 +102,7 @@ export default function WorkflowSettingsModal({
             onChange={(input_type_id) => setDraft((d) => ({ ...d, input_type_id }))}
             emptyLabel="None (free-form JSON)"
             ariaLabel="Input type"
+            preferModal
           />
         </Field>
         <Field

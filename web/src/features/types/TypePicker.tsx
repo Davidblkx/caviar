@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Braces, Pencil, Plus, type LucideIcon } from "lucide-react";
 import type { CustomType, CustomTypeInput, CustomTypeKind } from "../../api/types.ts";
 import { useToast } from "../../components/Toast.tsx";
 import { inputCls } from "../../components/ui.tsx";
+import { useStudio } from "../workflows/studioContext.ts";
 import JsonImportDrawer from "./JsonImportDrawer.tsx";
 import TypeFormDrawer from "./TypeFormDrawer.tsx";
 import TypeOptions from "./TypeOptions.tsx";
@@ -23,6 +24,8 @@ export interface TypePickerProps {
   ariaLabel?: string;
   /** Optional className for the wrapper. */
   className?: string;
+  /** In Studio, edit types in a modal drawer instead of the docked pane (inside other modals). */
+  preferModal?: boolean;
 }
 
 /**
@@ -37,7 +40,19 @@ export default function TypePicker({
   emptyLabel = "None",
   ariaLabel,
   className = "",
+  preferModal = false,
 }: TypePickerProps) {
+  const { onOpenTypeEditor } = useStudio();
+  const openDocked = preferModal ? undefined : onOpenTypeEditor;
+  // The docked pane outlives the render that opened it: select a new type through the current
+  // `onChange`, which knows the edits made meanwhile, or not at all once the picker is gone.
+  const latestOnChange = useRef<typeof onChange | null>(null);
+  useEffect(() => {
+    latestOnChange.current = onChange;
+    return () => {
+      latestOnChange.current = null;
+    };
+  });
   const types = useCustomTypes(workflowId);
   const typesById = useTypesById(workflowId);
   const foldersById = useTypeFoldersById();
@@ -55,6 +70,14 @@ export default function TypePicker({
   const missing = !!value && !!types.data && !selected;
 
   const openForm = (which: "edit" | "new") => {
+    if (openDocked) {
+      if (which === "new") {
+        openDocked({ mode: "new", defaultKind: filterKind, lockKind: true, onCreated: (t) => latestOnChange.current?.(t.id) });
+      } else if (selected) {
+        openDocked({ mode: "edit", typeId: selected.id });
+      }
+      return;
+    }
     create.reset();
     update.reset();
     setOpen(which);

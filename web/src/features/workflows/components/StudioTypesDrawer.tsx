@@ -11,6 +11,7 @@ import JsonImportDrawer from "../../types/JsonImportDrawer.tsx";
 import TypeFormDrawer from "../../types/TypeFormDrawer.tsx";
 import { TypeContents, TypeKindBadge, typeSize } from "../../types/TypeSummary.tsx";
 import { localDependencies, sortTypesByPath, typeFolderPath, typeQualifiedName, type TypesById } from "../../types/typeModel.ts";
+import type { DockedTypeEntry } from "../studioContext.ts";
 import {
   useCreateCustomType,
   useCustomTypes,
@@ -27,6 +28,8 @@ export interface StudioTypesDrawerProps {
   workflowId: string;
   /** Type IDs referenced by this workflow (its input type and nodes' output types). */
   usedTypeIds: Set<string>;
+  /** Edits types in Studio's docked pane instead of a drawer on top of this one. */
+  onOpenTypeEditor?: (entry: DockedTypeEntry) => void;
   onClose: () => void;
 }
 
@@ -34,7 +37,7 @@ export interface StudioTypesDrawerProps {
  * Create, import, edit, promote and delete the types local to a workflow from Studio, and edit
  * the global ones (those this workflow uses first). Unsaved canvas edits are untouched.
  */
-export default function StudioTypesDrawer({ workflowId, usedTypeIds, onClose }: StudioTypesDrawerProps) {
+export default function StudioTypesDrawer({ workflowId, usedTypeIds, onOpenTypeEditor, onClose }: StudioTypesDrawerProps) {
   const types = useCustomTypes(workflowId);
   const typesById = useTypesById(workflowId);
   const foldersById = useTypeFoldersById();
@@ -60,6 +63,11 @@ export default function StudioTypesDrawer({ workflowId, usedTypeIds, onClose }: 
   }, [types.data, query, usedTypeIds, foldersById]);
 
   const open = (target: CustomType | "new") => {
+    if (onOpenTypeEditor) {
+      onOpenTypeEditor(target === "new" ? { mode: "new" } : { mode: "edit", typeId: target.id });
+      onClose();
+      return;
+    }
     create.reset();
     update.reset();
     setEditing(target);

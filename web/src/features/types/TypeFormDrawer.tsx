@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import type { CustomType, CustomTypeInput, CustomTypeKind, TypeFieldKind, TypeFieldSpec } from "../../api/types.ts";
 import Drawer from "../../components/Drawer.tsx";
 import { FolderSelect } from "../../components/FolderModals.tsx";
@@ -14,9 +14,11 @@ import {
   TYPE_NAME_RE,
   blankField,
   blankKind,
+  canonicalField,
   compileSchema,
   sortTypesByPath,
   typeQualifiedName,
+  typeToInput,
   typesContaining,
   type Kind,
   type TypesById,
@@ -60,22 +62,7 @@ function kindError(kind: TypeFieldKind, choices: RefChoices): string | null {
   return null;
 }
 
-/**
- * Create or edit a Complex Type: a struct (fields) or an enum (options). With `workflowId`, a
- * new type is local to that workflow unless switched to global.
- */
-export default function TypeFormDrawer({
-  type,
-  defaultKind = "struct",
-  lockKind = false,
-  defaultFolderId = null,
-  workflowId,
-  typesById,
-  busy,
-  error,
-  onSave,
-  onClose,
-}: {
+export interface TypeFormProps {
   type: CustomType | null;
   /** Kind a new type starts as. */
   defaultKind?: CustomTypeKind;
@@ -90,8 +77,22 @@ export default function TypeFormDrawer({
   busy: boolean;
   error: unknown;
   onSave: (body: CustomTypeInput) => void;
-  onClose: () => void;
-}) {
+  /** Jumps to the struct or enum type a field refers to. */
+  onOpenNestedType?: (typeId: string) => void;
+}
+
+/** Form state shared by the modal drawer and Studio's docked pane. */
+function useTypeForm({
+  type,
+  defaultKind = "struct",
+  lockKind = false,
+  defaultFolderId = null,
+  workflowId,
+  typesById,
+  error,
+  onSave,
+  onOpenNestedType,
+}: TypeFormProps): { fields: ReactNode; dirty: boolean; submit: () => void } {
   const [name, setName] = useState(type?.name ?? "");
   const [description, setDescription] = useState(type?.description ?? "");
   const [kind, setKind] = useState<CustomTypeKind>(type?.kind ?? defaultKind);
@@ -145,7 +146,7 @@ export default function TypeFormDrawer({
   const contents = {
     fields:
       kind === "struct"
-        ? rows.map((r) => ({ ...r.spec, name: r.spec.name.trim(), description: (r.spec.description ?? "").trim() }))
+        ? rows.map((r) => canonicalField(r.spec))
         : [],
     enum_values: kind === "enum" ? options.map((o) => ({ value: o.value.trim(), description: o.description.trim() })) : [],
   };
@@ -157,6 +158,11 @@ export default function TypeFormDrawer({
     folder_id: ownerId ? null : folderId,
     ...contents,
   } satisfies CustomTypeInput;
+  // Compared with the saved type (not the one first shown), so a save makes the form clean
+  // without remounting it.
+  const bodyJson = JSON.stringify(body);
+  const [blankJson] = useState(bodyJson);
+  const dirty = bodyJson !== (type ? JSON.stringify(typeToInput(type)) : blankJson);
   // Cheap to compute: rebuilt on every render while the preview is open.
   let schema: unknown = null;
   if (preview) {
@@ -166,16 +172,136 @@ export default function TypeFormDrawer({
     schema = compileSchema(id, new Map(typesById).set(id, draft));
   }
 
-  const save = () => {
+  const submit = () => {
     setTouched(true);
     if (valid) onSave(body);
   };
 
+  const fields = (
+    <div className="@container flex flex-col gap-4">
+      {error !== null && error !== undefined && <ErrorBanner error={error} />}
+      {type || lockKind ? (
+        <div className="flex gap-2">
+          <TypeKindBadge kind={kind} />
+          {type?.workflow_id && <LocalBadge />}
+        </div>
+      ) : (
+        <SegmentedControl label="Kind of type" options={KIND_CHOICES} value={kind} onChange={setKind} />
+      )}
+      {!type && workflowId && <ScopeToggle value={newScope} onChange={setNewScope} />}
+      <div className="grid gap-3 @md:grid-cols-[minmax(0,14rem)_1fr]">
+        <Field label="Name" required error={touched ? nameError : undefined} hint="Letters, digits, _ or -">
+          <input className={inputCls("font-mono")} value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "enum" ? "PackageStatus" : "InvoiceData"} />
+        </Field>
+        <Field label="Description">
+          <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it describes" />
+        </Field>
+      </div>
+      {!ownerId && (
+        <Field label="Folder">
+          <FolderSelect folders={folders.data ?? []} value={folderId} onChange={setFolderId} />
+        </Field>
+      )}
+
+      {kind === "enum" && <OptionsEditor options={options} errors={touched ? optionErrors : []} onChange={setOptions} />}
+
+      {kind === "struct" && (
+        <section className="flex flex-col gap-2">
+          <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Fields</h3>
+          {rows.length === 0 && <p className="text-[12px] text-accent-red">A type needs at least one field.</p>}
+          {rows.map((row, i) => (
+            <div key={row.key} className="flex flex-col gap-2 rounded border border-subtle bg-canvas/40 p-2.5">
+              <div className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-start gap-2">
+                <input
+                  className={inputCls(`font-mono ${touched && fieldErrors[i] && !FIELD_NAME_RE.test(names[i] ?? "") ? "border-accent-red" : ""}`)}
+                  value={row.spec.name}
+                  onChange={(e) => update(row.key, { name: e.target.value })}
+                  placeholder="field_name"
+                  aria-label={`Field ${i + 1} name`}
+                />
+                <select
+                  className={inputClass}
+                  value={row.spec.field_type.kind}
+                  onChange={(e) => update(row.key, { field_type: blankKind(e.target.value as Kind, firstChoice(e.target.value as Kind, choices)) })}
+                  aria-label={`Field ${i + 1} type`}
+                >
+                  {KINDS.map((k) => (
+                    <option key={k.kind} value={k.kind}>
+                      {k.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center">
+                  <IconButton label="Move up" disabled={i === 0} onClick={() => move(i, -1)} icon={ArrowUp} />
+                  <IconButton label="Move down" disabled={i === rows.length - 1} onClick={() => move(i, 1)} icon={ArrowDown} />
+                  <IconButton label="Remove field" onClick={() => setRows((all) => all.filter((r) => r.key !== row.key))} icon={Trash2} danger />
+                </div>
+              </div>
+              <KindOptions
+                kind={row.spec.field_type}
+                choices={choices}
+                foldersById={foldersById}
+                onChange={(field_type) => update(row.key, { field_type })}
+                onOpenNestedType={onOpenNestedType}
+              />
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                <input
+                  className={inputClass}
+                  value={row.spec.description ?? ""}
+                  onChange={(e) => update(row.key, { description: e.target.value })}
+                  placeholder="Description (shown in forms and sent to LLMs)"
+                  aria-label={`Field ${i + 1} description`}
+                />
+                <label className="flex items-center gap-1.5 text-[12px]">
+                  <input
+                    type="checkbox"
+                    checked={row.spec.required === true}
+                    onChange={(e) => update(row.key, { required: e.target.checked })}
+                    className="size-4 accent-[var(--accent-blue)]"
+                  />
+                  Required
+                </label>
+              </div>
+              {touched && fieldErrors[i] && <p className="text-[11px] text-accent-red">{fieldErrors[i]}</p>}
+            </div>
+          ))}
+          <Button icon={Plus} size="sm" onClick={add} className="self-start">
+            Add field
+          </Button>
+        </section>
+      )}
+
+      <section className="rounded border border-subtle">
+        <button
+          type="button"
+          onClick={() => setPreview((p) => !p)}
+          className="flex h-8 w-full items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wide text-muted uppercase hover:text-bright"
+          aria-expanded={preview}
+        >
+          {preview ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          JSON Schema preview
+        </button>
+        {preview && <JsonView value={schema} className="max-h-80 rounded-none border-0 border-t" />}
+      </section>
+    </div>
+  );
+
+  return { fields, dirty, submit };
+}
+
+/**
+ * Create or edit a Complex Type: a struct (fields) or an enum (options). With `workflowId`, a
+ * new type is local to that workflow unless switched to global.
+ */
+export default function TypeFormDrawer({ onClose, ...props }: TypeFormProps & { onClose: () => void }) {
+  const { type, busy } = props;
+  const foldersById = useTypeFoldersById();
+  const { fields, submit } = useTypeForm(props);
   return (
     <Drawer
       title={type ? `Edit type · ${typeQualifiedName(type, foldersById)}` : "New type"}
       onClose={onClose}
-      onSubmit={save}
+      onSubmit={submit}
       width="max-w-2xl"
       footer={
         <>
@@ -186,112 +312,53 @@ export default function TypeFormDrawer({
         </>
       }
     >
-      <div className="flex flex-col gap-4">
-        {error !== null && error !== undefined && <ErrorBanner error={error} />}
-        {type || lockKind ? (
-          <div className="flex gap-2">
-            <TypeKindBadge kind={kind} />
-            {type?.workflow_id && <LocalBadge />}
-          </div>
-        ) : (
-          <SegmentedControl label="Kind of type" options={KIND_CHOICES} value={kind} onChange={setKind} />
-        )}
-        {!type && workflowId && <ScopeToggle value={newScope} onChange={setNewScope} />}
-        <div className="grid grid-cols-[minmax(0,14rem)_1fr] gap-3">
-          <Field label="Name" required error={touched ? nameError : undefined} hint="Letters, digits, _ or -">
-            <input className={inputCls("font-mono")} value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "enum" ? "PackageStatus" : "InvoiceData"} />
-          </Field>
-          <Field label="Description">
-            <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it describes" />
-          </Field>
-        </div>
-        {!ownerId && (
-          <Field label="Folder">
-            <FolderSelect folders={folders.data ?? []} value={folderId} onChange={setFolderId} />
-          </Field>
-        )}
-
-        {kind === "enum" && <OptionsEditor options={options} errors={touched ? optionErrors : []} onChange={setOptions} />}
-
-        {kind === "struct" && (
-          <section className="flex flex-col gap-2">
-            <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Fields</h3>
-            {rows.length === 0 && <p className="text-[12px] text-accent-red">A type needs at least one field.</p>}
-            {rows.map((row, i) => (
-              <div key={row.key} className="flex flex-col gap-2 rounded border border-subtle bg-canvas/40 p-2.5">
-                <div className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-start gap-2">
-                  <input
-                    className={inputCls(`font-mono ${touched && fieldErrors[i] && !FIELD_NAME_RE.test(names[i] ?? "") ? "border-accent-red" : ""}`)}
-                    value={row.spec.name}
-                    onChange={(e) => update(row.key, { name: e.target.value })}
-                    placeholder="field_name"
-                    aria-label={`Field ${i + 1} name`}
-                  />
-                  <select
-                    className={inputClass}
-                    value={row.spec.field_type.kind}
-                    onChange={(e) => update(row.key, { field_type: blankKind(e.target.value as Kind, firstChoice(e.target.value as Kind, choices)) })}
-                    aria-label={`Field ${i + 1} type`}
-                  >
-                    {KINDS.map((k) => (
-                      <option key={k.kind} value={k.kind}>
-                        {k.label}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex items-center">
-                    <IconButton label="Move up" disabled={i === 0} onClick={() => move(i, -1)} icon={ArrowUp} />
-                    <IconButton label="Move down" disabled={i === rows.length - 1} onClick={() => move(i, 1)} icon={ArrowDown} />
-                    <IconButton label="Remove field" onClick={() => setRows((all) => all.filter((r) => r.key !== row.key))} icon={Trash2} danger />
-                  </div>
-                </div>
-                <KindOptions
-                  kind={row.spec.field_type}
-                  choices={choices}
-                  foldersById={foldersById}
-                  onChange={(field_type) => update(row.key, { field_type })}
-                />
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                  <input
-                    className={inputClass}
-                    value={row.spec.description ?? ""}
-                    onChange={(e) => update(row.key, { description: e.target.value })}
-                    placeholder="Description (shown in forms and sent to LLMs)"
-                    aria-label={`Field ${i + 1} description`}
-                  />
-                  <label className="flex items-center gap-1.5 text-[12px]">
-                    <input
-                      type="checkbox"
-                      checked={row.spec.required === true}
-                      onChange={(e) => update(row.key, { required: e.target.checked })}
-                      className="size-4 accent-[var(--accent-blue)]"
-                    />
-                    Required
-                  </label>
-                </div>
-                {touched && fieldErrors[i] && <p className="text-[11px] text-accent-red">{fieldErrors[i]}</p>}
-              </div>
-            ))}
-            <Button icon={Plus} size="sm" onClick={add} className="self-start">
-              Add field
-            </Button>
-          </section>
-        )}
-
-        <section className="rounded border border-subtle">
-          <button
-            type="button"
-            onClick={() => setPreview((p) => !p)}
-            className="flex h-8 w-full items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wide text-muted uppercase hover:text-bright"
-            aria-expanded={preview}
-          >
-            {preview ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-            JSON Schema preview
-          </button>
-          {preview && <JsonView value={schema} className="max-h-80 rounded-none border-0 border-t" />}
-        </section>
-      </div>
+      {fields}
     </Drawer>
+  );
+}
+
+/** The same form without a modal, filling its container: a scrolling body and a sticky footer. */
+export function TypeFormBody({
+  onCancel,
+  cancelLabel = "Close",
+  onDirtyChange,
+  notice,
+  ...props
+}: TypeFormProps & {
+  onCancel: () => void;
+  cancelLabel?: string;
+  onDirtyChange?: (dirty: boolean) => void;
+  /** Shown above the fields. */
+  notice?: ReactNode;
+}) {
+  const { type, busy } = props;
+  const { fields, dirty, submit } = useTypeForm(props);
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!busy && (dirty || !type)) submit();
+  };
+  return (
+    <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
+        {notice}
+        {fields}
+      </div>
+      <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-subtle px-4 py-2.5">
+        <span className="flex items-center gap-1.5 text-[11px] text-muted" role="status">
+          {dirty && <span className="size-1.5 rounded-full bg-accent-amber" aria-hidden />}
+          {dirty ? "Unsaved changes" : type ? "Saved" : ""}
+        </span>
+        <div className="flex gap-2">
+          <Button size="sm" onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+          <Button size="sm" type="submit" variant="primary" busy={busy} disabled={!!type && !dirty}>
+            {type ? "Save" : "Create"}
+          </Button>
+        </div>
+      </footer>
+    </form>
   );
 }
 
@@ -328,12 +395,14 @@ function KindOptions({
   choices,
   foldersById,
   onChange,
+  onOpenNestedType,
   nested = false,
 }: {
   kind: TypeFieldKind;
   choices: RefChoices;
   foldersById: FolderMap;
   onChange: (kind: TypeFieldKind) => void;
+  onOpenNestedType?: (typeId: string) => void;
   nested?: boolean;
 }) {
   if (kind.kind === "enum") {
@@ -341,16 +410,20 @@ function KindOptions({
   }
   if (kind.kind === "struct" || kind.kind === "enum_ref") {
     const isEnum = kind.kind === "enum_ref";
+    const canOpen = choices[kind.kind].some((t) => t.id === kind.type_id);
     return (
-      <select
-        className={inputClass}
-        value={kind.type_id}
-        onChange={(e) => onChange({ kind: kind.kind, type_id: e.target.value })}
-        aria-label={isEnum ? "Enum type" : "Nested type"}
-      >
-        <option value="">{choices[kind.kind].length > 0 ? "Choose a type…" : `No ${isEnum ? "enum" : "struct"} types yet`}</option>
-        <TypeOptions types={choices[kind.kind]} folders={foldersById} />
-      </select>
+      <div className="flex items-center gap-1">
+        <select
+          className={inputCls("min-w-0 flex-1")}
+          value={kind.type_id}
+          onChange={(e) => onChange({ kind: kind.kind, type_id: e.target.value })}
+          aria-label={isEnum ? "Enum type" : "Nested type"}
+        >
+          <option value="">{choices[kind.kind].length > 0 ? "Choose a type…" : `No ${isEnum ? "enum" : "struct"} types yet`}</option>
+          <TypeOptions types={choices[kind.kind]} folders={foldersById} />
+        </select>
+        {onOpenNestedType && canOpen && <IconButton label="Open referenced type" icon={Pencil} onClick={() => onOpenNestedType(kind.type_id)} />}
+      </div>
     );
   }
   if (kind.kind === "array" && !nested) {
@@ -372,7 +445,7 @@ function KindOptions({
             ))}
           </select>
         </label>
-        <KindOptions kind={items} choices={choices} foldersById={foldersById} onChange={(next) => onChange({ kind: "array", items: next })} nested />
+        <KindOptions kind={items} choices={choices} foldersById={foldersById} onChange={(next) => onChange({ kind: "array", items: next })} onOpenNestedType={onOpenNestedType} nested />
       </div>
     );
   }
@@ -402,7 +475,7 @@ function OptionsEditor({
       {options.length === 0 && <p className="text-[12px] text-accent-red">An enum needs at least one option.</p>}
       {options.map((o, i) => (
         <div key={o.key} className="flex flex-col gap-1">
-          <div className="grid grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto] items-center gap-2">
+          <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-2 @md:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto]">
             <input
               className={inputCls(`font-mono ${errors[i] ? "border-accent-red" : ""}`)}
               value={o.value}

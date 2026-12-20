@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -54,8 +54,10 @@ import DebugRunModal from "./components/DebugRunModal.tsx";
 import DebugPanel from "./components/DebugPanel.tsx";
 import WorkflowSettingsModal, { type WorkflowMeta } from "./components/WorkflowSettingsModal.tsx";
 import StudioTypesDrawer from "./components/StudioTypesDrawer.tsx";
-import { StudioContext } from "./studioContext.ts";
-import { useTypesById } from "../types/typesApi.ts";
+import DockedTypePane, { confirmDiscardType } from "./components/DockedTypePane.tsx";
+import { StudioContext, type DockedTypeEntry } from "./studioContext.ts";
+import { typeQualifiedName } from "../types/typeModel.ts";
+import { useTypeFoldersById, useTypesById } from "../types/typesApi.ts";
 import { buildDebugOverlay, loadBreakpoints, saveBreakpoints } from "./debugUtils.ts";
 import {
   isObject,
@@ -90,6 +92,8 @@ interface PendingNodePicker {
   connection?: PendingConnection;
 }
 
+const FOCUSABLE = "input:not(:disabled), select:not(:disabled), textarea:not(:disabled)";
+
 const isEditable = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest("input, textarea, select, [contenteditable='true'], .cm-editor");
 
@@ -97,6 +101,8 @@ const NODE_TYPES: NodeTypes = { caviar: CaviarNodeCard };
 /** Toolbar labels: icons only on narrow screens. */
 const LABEL = "max-[1279px]:sr-only";
 const WIDE = "(min-width: 1280px)";
+/** Room for the palette, the docked type pane and the inspector around the canvas. */
+const ROOMY = "(min-width: 1600px)";
 
 export default function WorkflowStudioPage() {
   const { id } = useParams();
@@ -137,6 +143,7 @@ function StudioEditor({
   const navigate = useNavigate();
   const flow = useReactFlow<StudioNode, StudioEdge>();
   const wide = useMediaQuery(WIDE);
+  const roomy = useMediaQuery(ROOMY);
 
   const initial = useMemo(() => fromDefinition(workflow.definition), [workflow.definition]);
   const [nodes, setNodes, onNodesChange] = useNodesState<StudioNode>(initial.nodes);
@@ -158,6 +165,17 @@ function StudioEditor({
   const paletteOpen = wide ? paletteWide : paletteNarrow;
   const togglePalette = () => (wide ? setPaletteWide((o) => !o) : setPaletteNarrow((o) => !o));
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  // Types open in the docked pane (breadcrumbs). It shares the right side with the inspector:
+  // side by side on wide screens, as tabs on narrow ones.
+  const [typeStack, setTypeStack] = useState<DockedTypeEntry[]>([]);
+  const [typeDirty, setTypeDirty] = useState(false);
+  const [narrowTab, setNarrowTab] = useState<"node" | "type">("node");
+  const typePane = useRef<HTMLElement>(null);
+  const nodePane = useRef<HTMLElement>(null);
+  const showNode = useCallback(() => {
+    setInspectorOpen(true);
+    setNarrowTab("node");
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [typesDrawerOpen, setTypesDrawerOpen] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
@@ -251,6 +269,53 @@ function StudioEditor({
   const debugOverlay = useMemo(() => buildDebugOverlay(debugJob, nodes), [debugJob, nodes]);
   const debugResults = useMemo(() => (debugJob ? asResults(debugJob.results) : undefined), [debugJob]);
   const typesById = useTypesById(workflow.id);
+  const typeFoldersById = useTypeFoldersById();
+
+  const openType = typeStack[typeStack.length - 1];
+  const openTypeEditor = useCallback(
+    (entry: DockedTypeEntry) => {
+      const alreadyOpen = entry.mode === "edit" && openType?.mode === "edit" && openType.typeId === entry.typeId;
+      if (!alreadyOpen) {
+        if (!confirmDiscardType(typeDirty)) return;
+        setTypeDirty(false);
+        setTypeStack([entry]);
+        if (wide && !roomy) setPaletteWide(false);
+      }
+      setInspectorOpen(true);
+      setNarrowTab("type");
+    },
+    [openType, typeDirty, wide, roomy],
+  );
+  const openTypeLabel = () => {
+    if (openType?.mode !== "edit") return "New type";
+    const t = typesById.get(openType.typeId);
+    return t ? typeQualifiedName(t, typeFoldersById) : "Deleted type";
+  };
+
+  /** The type the selected node is bound to: its output, or a decision's first enum. */
+  const selectedTypeId = (): string | undefined => {
+    if (!selected) return undefined;
+    const { output_type_id, input } = selected.data;
+    const questions = selected.data.node_key === "gemini_decision" && isObject(input.questions) ? Object.values(input.questions) : [];
+    return [output_type_id, input.output_type_id, ...questions.map((q) => (isObject(q) ? q.enum_type_id : null))].find(
+      (id): id is string => typeof id === "string" && typesById.has(id),
+    );
+  };
+
+  /** Alt+T: opens the selected node's type, or goes back and forth between it and the node. */
+  const toggleTypePane = () => {
+    if (typeStack.length === 0) {
+      const typeId = selectedTypeId();
+      if (typeId) openTypeEditor({ mode: "edit", typeId });
+    } else if (!wide) {
+      setNarrowTab((tab) => (inspectorOpen && tab === "type" ? "node" : "type"));
+      setInspectorOpen(true);
+    } else {
+      const target = typePane.current?.contains(document.activeElement) ? nodePane.current : typePane.current;
+      target?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    }
+  };
+
   const studio = useMemo(
     () => ({
       catalog: catalogMap,
@@ -260,8 +325,9 @@ function StudioEditor({
       onToggleBreakpoint: toggleBreakpoint,
       debugResults,
       typesById,
+      onOpenTypeEditor: openTypeEditor,
     }),
-    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults, typesById],
+    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults, typesById, openTypeEditor],
   );
 
   // ---------------------------------------------------------------- graph edits
@@ -323,9 +389,9 @@ function StudioEditor({
         { id, type: "caviar", position: pos, selected: true, data: { node_key: key, input: {} } },
       ]);
       if (from) connectBranch(from.source, from.handle, id);
-      setInspectorOpen(true);
+      showNode();
     },
-    [flow, setNodes, connectBranch, takenIds],
+    [flow, setNodes, connectBranch, takenIds, showNode],
   );
 
   const onDrop = (e: DragEvent) => {
@@ -390,7 +456,7 @@ function StudioEditor({
     const node = nodes.find((n) => n.id === id);
     if (!node) return;
     setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })));
-    setInspectorOpen(true);
+    showNode();
     void flow.setCenter(node.position.x + 115, node.position.y + 50, { zoom: 1.1, duration: 300 });
   };
 
@@ -424,9 +490,15 @@ function StudioEditor({
       void save();
     }
     const key = e.key.toLowerCase();
+    const modalOpen = !!document.querySelector("[aria-modal='true']");
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (key === "t" || e.code === "KeyT") && !modalOpen) {
+      e.preventDefault();
+      toggleTypePane();
+      return;
+    }
     const command = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === "k";
     const quickAdd = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && key === "a";
-    if ((command || quickAdd) && !isEditable(e.target) && !document.querySelector("[aria-modal='true']")) {
+    if ((command || quickAdd) && !isEditable(e.target) && !modalOpen) {
       e.preventDefault();
       setPicker({ anchor: null });
     }
@@ -438,11 +510,11 @@ function StudioEditor({
   }, []);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !typeDirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [dirty, typeDirty]);
 
   const validateNow = async () => {
     try {
@@ -459,7 +531,7 @@ function StudioEditor({
   };
 
   const leave = () => {
-    if (!dirty || window.confirm("Discard unsaved changes?")) {
+    if ((!dirty && !typeDirty) || window.confirm("Discard unsaved changes?")) {
       // Back to the folder the workflow is stored in.
       const folderId = workflow.folder_id;
       navigate(folderId ? `/workflows?folder=${folderId}` : "/workflows");
@@ -470,6 +542,9 @@ function StudioEditor({
   const canActivate = issues.length === 0;
   const runBlocked = dirty ? "Save your changes first" : !active ? "Activate the workflow to run it" : null;
   const debugBlocked = issues.length > 0 ? "Fix validation issues to debug" : null;
+
+  const typeOpen = typeStack.length > 0;
+  const nodeShown = inspectorOpen && (!!selected || wide || typeOpen);
 
   const overlayPane = "max-[1279px]:absolute max-[1279px]:inset-y-0 max-[1279px]:z-20 max-[1279px]:shadow-2xl";
 
@@ -562,7 +637,7 @@ function StudioEditor({
               onConnect={onConnect}
               onConnectEnd={onConnectEnd}
               isValidConnection={isValidConnection}
-              onNodeClick={() => setInspectorOpen(true)}
+              onNodeClick={showNode}
               deleteKeyCode={["Backspace", "Delete"]}
               fitView
               fitViewOptions={{ maxZoom: 1.1, padding: 0.2 }}
@@ -576,62 +651,96 @@ function StudioEditor({
             <Diagnostics issues={issues} onFocusNode={focusNode} onOpenSettings={() => setSettingsOpen(true)} checking={validation.isFetching} />
           </div>
 
-          {inspectorOpen && (selected || wide) && (
-            <aside className={`w-[400px] shrink-0 overflow-auto border-l border-subtle bg-surface ${overlayPane} max-[1279px]:right-0`}>
-              {selected ? (
-                <NodeInspector
-                  key={selected.id}
-                  workflowId={workflow.id}
-                  node={selected}
-                  entry={catalogMap.get(selected.data.node_key)}
-                  issues={issuesByNode.get(selected.id) ?? []}
-                  takenIds={takenIds}
-                  scope={{
-                    nodeId: selected.id,
-                    nodes,
-                    edges,
-                    subscribedEvents: meta.subscribed_events,
-                    events,
-                    inputTypeId: meta.input_type_id,
-                  }}
-                  onChange={(patch) => updateNode(selected.id, patch)}
-                  onRename={(to) => renameNode(selected.id, to)}
-                  onRenameBranch={(from, to) => renameBranch(selected.id, from, to)}
-                  onDelete={() => deleteNode(selected.id)}
-                />
-              ) : (
-                <div className="flex flex-col gap-2 p-4 text-[13px] text-muted">
-                  <p className="text-bright">Select a node to edit it.</p>
-                  <p>Drag nodes from the palette, then connect a branch (right) to the next node's input (left). Each branch leads to one node.</p>
-                  <p>
-                    Drop a branch on the empty canvas to add and connect a node, or press <kbd className="font-mono">Shift+A</kbd> /{" "}
-                    <kbd className="font-mono">Ctrl+K</kbd> to add one.
-                  </p>
-                  <p>
-                    Inputs accept templates such as <code className="font-mono">{"{{$input.amount}}"}</code> or{" "}
-                    <code className="font-mono">{"{{node_id.field}}"}</code>.
-                  </p>
-                  <div className="mt-1 flex flex-wrap gap-3 text-[12px]">
-                    <a
-                      href="https://github.com/Davidblkx/caviar/blob/main/docs/nodes/README.md"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-accent-blue hover:underline"
-                    >
-                      Node reference ↗
-                    </a>
-                    <a
-                      href="https://github.com/Davidblkx/caviar/blob/main/docs/templates-and-expressions.md"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-accent-blue hover:underline"
-                    >
-                      Templates & expressions ↗
-                    </a>
-                  </div>
+          {/* One tree for both layouts, so resizing or switching tabs keeps unsaved type edits. */}
+          {(typeOpen || nodeShown) && (
+            <div
+              className={
+                wide
+                  ? "flex shrink-0"
+                  : `absolute inset-y-0 right-0 z-20 flex w-[400px] flex-col border-l border-subtle bg-surface shadow-2xl ${inspectorOpen ? "" : "hidden"}`
+              }
+            >
+              {!wide && typeOpen && (
+                <div role="tablist" aria-label="Right panel" className="flex h-9 shrink-0 border-b border-subtle bg-chrome">
+                  <PaneTab active={narrowTab === "node"} onClick={() => setNarrowTab("node")} kind="Node" label={selected?.data.label || selected?.id} />
+                  <PaneTab active={narrowTab === "type"} onClick={() => setNarrowTab("type")} kind="Type" label={openTypeLabel()} dirty={typeDirty} />
                 </div>
               )}
-            </aside>
+              {typeOpen && (
+                <DockedTypePane
+                  ref={typePane}
+                  workflowId={workflow.id}
+                  stack={typeStack}
+                  dirty={typeDirty}
+                  onDirtyChange={setTypeDirty}
+                  onStack={setTypeStack}
+                  className={wide ? "w-[420px] shrink-0 border-l border-subtle" : narrowTab === "type" ? "flex-1" : "hidden"}
+                />
+              )}
+              {nodeShown && (
+                <aside
+                  ref={nodePane}
+                  aria-label="Node inspector"
+                  className={`overflow-auto bg-surface ${
+                    wide ? "w-[400px] shrink-0 border-l border-subtle" : typeOpen && narrowTab === "type" ? "hidden" : "min-h-0 flex-1"
+                  }`}
+                >
+                    {selected ? (
+                      <NodeInspector
+                        key={selected.id}
+                        workflowId={workflow.id}
+                        node={selected}
+                        entry={catalogMap.get(selected.data.node_key)}
+                        issues={issuesByNode.get(selected.id) ?? []}
+                        takenIds={takenIds}
+                        scope={{
+                          nodeId: selected.id,
+                          nodes,
+                          edges,
+                          subscribedEvents: meta.subscribed_events,
+                          events,
+                          inputTypeId: meta.input_type_id,
+                        }}
+                        onChange={(patch) => updateNode(selected.id, patch)}
+                        onRename={(to) => renameNode(selected.id, to)}
+                        onRenameBranch={(from, to) => renameBranch(selected.id, from, to)}
+                        onDelete={() => deleteNode(selected.id)}
+                      />
+                    ) : (
+                      <div className="flex flex-col gap-2 p-4 text-[13px] text-muted">
+                        <p className="text-bright">Select a node to edit it.</p>
+                        <p>Drag nodes from the palette, then connect a branch (right) to the next node's input (left). Each branch leads to one node.</p>
+                        <p>
+                          Drop a branch on the empty canvas to add and connect a node, or press <kbd className="font-mono">Shift+A</kbd> /{" "}
+                          <kbd className="font-mono">Ctrl+K</kbd> to add one.
+                        </p>
+                        <p>
+                          Inputs accept templates such as <code className="font-mono">{"{{$input.amount}}"}</code> or{" "}
+                          <code className="font-mono">{"{{node_id.field}}"}</code>.
+                        </p>
+                        <div className="mt-1 flex flex-wrap gap-3 text-[12px]">
+                          <a
+                            href="https://github.com/Davidblkx/caviar/blob/main/docs/nodes/README.md"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-accent-blue hover:underline"
+                          >
+                            Node reference ↗
+                          </a>
+                          <a
+                            href="https://github.com/Davidblkx/caviar/blob/main/docs/templates-and-expressions.md"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-accent-blue hover:underline"
+                          >
+                            Templates & expressions ↗
+                          </a>
+                        </div>
+                      </div>
+                    )}
+                </aside>
+              )}
+            </div>
           )}
         </div>
 
@@ -660,7 +769,7 @@ function StudioEditor({
           onClose={() => setPicker(null)}
         />
       )}
-      {typesDrawerOpen && <StudioTypesDrawer workflowId={workflow.id} usedTypeIds={usedTypeIds} onClose={() => setTypesDrawerOpen(false)} />}
+      {typesDrawerOpen && <StudioTypesDrawer workflowId={workflow.id} usedTypeIds={usedTypeIds} onOpenTypeEditor={openTypeEditor} onClose={() => setTypesDrawerOpen(false)} />}
       {settingsOpen && (
         <WorkflowSettingsModal workflowId={workflow.id} meta={meta} events={events} onApply={setMeta} onClose={() => setSettingsOpen(false)} />
       )}
@@ -680,6 +789,38 @@ function StudioEditor({
         />
       )}
     </StudioContext.Provider>
+  );
+}
+
+/** `Node` or `Type`, above the right panel on narrow screens. */
+function PaneTab({
+  active,
+  onClick,
+  kind,
+  label,
+  dirty,
+}: {
+  active: boolean;
+  onClick: () => void;
+  kind: string;
+  label?: string;
+  dirty?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      title="Switch (Alt+T)"
+      className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-3 text-[12px] ${
+        active ? "border-accent-blue text-bright" : "border-transparent text-muted hover:text-bright"
+      }`}
+    >
+      <span className="font-medium">{kind}</span>
+      {label && <span className="truncate font-mono text-[11px] text-muted">{label}</span>}
+      {dirty && <span className="size-1.5 shrink-0 rounded-full bg-accent-amber" aria-label="unsaved changes" />}
+    </button>
   );
 }
 

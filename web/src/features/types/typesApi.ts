@@ -2,7 +2,7 @@
 // "types", which is invalidated by the SSE `domain.changed` event the server sends after every change.
 
 import { useMemo } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api, call } from "../../api/client.ts";
 import type { BatchCreateTypesRequest, CustomType, CustomTypeInput, TypeFolder, TypeFolderInput } from "../../api/types.ts";
 
@@ -38,9 +38,24 @@ function useInvalidateTypes() {
   return () => void queryClient.invalidateQueries({ queryKey: ["types"] });
 }
 
+/** Puts a saved type in the cached lists that show it, until they are refetched. */
+function cacheType(queryClient: QueryClient, saved: CustomType) {
+  const lists = queryClient.getQueryCache().findAll({ queryKey: ["types"] });
+  for (const { queryKey } of lists) {
+    const [, scope, workflowId] = queryKey;
+    if (scope !== "global" && scope !== "workflow") continue;
+    if (saved.workflow_id && saved.workflow_id !== workflowId) continue;
+    queryClient.setQueryData<CustomType[]>(queryKey, (list) =>
+      list && (list.some((t) => t.id === saved.id) ? list.map((t) => (t.id === saved.id ? saved : t)) : [...list, saved]),
+    );
+  }
+}
+
 export function useCreateCustomType() {
+  const queryClient = useQueryClient();
   const onSettled = useInvalidateTypes();
   return useMutation({
+    onSuccess: (saved) => cacheType(queryClient, saved),
     mutationFn: (body: CustomTypeInput) => call(api.POST("/api/v1/types", { body })),
     onSettled,
   });
@@ -66,8 +81,10 @@ export function useBatchCreateCustomTypes() {
 }
 
 export function useUpdateCustomType() {
+  const queryClient = useQueryClient();
   const onSettled = useInvalidateTypes();
   return useMutation({
+    onSuccess: (saved) => cacheType(queryClient, saved),
     mutationFn: ({ id, body }: { id: string; body: CustomTypeInput }) =>
       call(api.PUT("/api/v1/types/{id}", { params: { path: { id } }, body })),
     onSettled,
