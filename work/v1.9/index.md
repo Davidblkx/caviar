@@ -40,7 +40,7 @@ All three tasks are independent and can be executed in any order (running them s
 |---|---|---|---|---|
 | 01 | [01-proton-lookback-duration-input.md](./01-proton-lookback-duration-input.md) | — | Add `NodeFieldUnit::Hours`, attach to `proton_mail_reader.lookback_hours`, extend `DurationInput` & `FieldEditors` for hour-based durations, regen OpenAPI & update docs (#21) | ☑ |
 | 02 | [02-time-builtin-functions.md](./02-time-builtin-functions.md) | — | Add `now` (`DateTime<Tz>`) to `InterpolationScope`, implement `now()`, `today()`, `is_after_today(date)`, `is_before_today(date)` in `expr.rs`, expose `"time"` category in `ExpressionEditorModal`, add tests & docs (#22) | ☑ |
-| 03 | [03-invoice-status-on-create.md](./03-invoice-status-on-create.md) | — | Add optional `status` (`undefined`/`unpaid`/`cancelled`) to `finance_create_invoice`, add Studio `NodeInspector` dropdown for create & update invoice nodes, add tests & docs (#23) | ☐ |
+| 03 | [03-invoice-status-on-create.md](./03-invoice-status-on-create.md) | — | Add optional `status` (`undefined`/`unpaid`/`cancelled`) to `finance_create_invoice`, add Studio `NodeInspector` dropdown for create & update invoice nodes, add tests & docs (#23) | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -50,3 +50,5 @@ All three tasks are independent and can be executed in any order (running them s
 - **01**: `second_based_inputs_declare_their_unit` was renamed `duration_inputs_declare_their_unit` and extended, rather than adding a second test.
 - **02**: `is_after_today(null)` / `is_before_today(null)` return `ExprError::NullType` (not `Type`), like the other functions, so a `switch` case on a missing date is `false` instead of failing the step.
 - **02**: Added an engine-level test (`debug_mode.rs`) that `general.timezone` reaches `now()` in both real steps and debug previews.
+- **03**: `StructuredOrRaw` got an optional `rawLabel` prop (default `raw JSON`) so the `status` toggle reads `{{ }}` as specified; other fields keep their label.
+- **03**: The docs example uses `is_after_today(extract.parsed.due_date ?? today())`, so an invoice without a due date stays `undefined` instead of failing the step.

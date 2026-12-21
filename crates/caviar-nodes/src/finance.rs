@@ -138,6 +138,19 @@ fn ledger_row_output() -> Vec<NodeField> {
 
 // ======================================================================= invoices
 
+/// `status` as people may set it; the other statuses follow from payments and dates.
+fn opt_manual_invoice_status(input: &RRValue) -> Result<Option<InvoiceStatus>, String> {
+    match opt_enum::<InvoiceStatus>(input, "status")? {
+        Some(
+            other @ (InvoiceStatus::Paid | InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue),
+        ) => Err(format!(
+            "status `{}` cannot be set directly: use `undefined`, `unpaid` or `cancelled`",
+            other.as_str()
+        )),
+        status => Ok(status),
+    }
+}
+
 /// Records an invoice.
 pub struct CreateInvoice;
 
@@ -147,7 +160,9 @@ impl Node for CreateInvoice {
         "finance_create_invoice",
         "Create invoice",
         "Records an invoice. Without `category_id`, the category is looked up from the \
-         provider mappings. Dates default to today; attach stored files via `file_ids`."
+         provider mappings. Dates default to today; attach stored files via `file_ids`. \
+         `status` defaults to `undefined` and may be `undefined`, `unpaid` (Not Paid) or \
+         `cancelled`."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -159,6 +174,11 @@ impl Node for CreateInvoice {
             ),
             field("invoice_date", T::String, "YYYY-MM-DD (default today)"),
             field("due_date", T::String, "YYYY-MM-DD (default invoice_date)"),
+            field(
+                "status",
+                T::String,
+                "`undefined` (default), `unpaid` or `cancelled`",
+            ),
             field("currency", T::String, "ISO code (default from settings)"),
             field("reference", T::String, "Invoice number"),
             field("description", T::String, "Description"),
@@ -199,7 +219,7 @@ impl Node for CreateInvoice {
             category_id: try_node!(opt_uuid(&input, "category_id")),
             user_id: try_node!(opt_uuid(&input, "user_id")),
             file_ids: try_node!(opt_uuids(&input, "file_ids")).unwrap_or_default(),
-            status: None,
+            status: try_node!(opt_manual_invoice_status(&input)),
         };
         let dto = try_domain!(ctx.domain.finance.create_invoice(invoice, &mutation).await);
         NodeOutcome::next("ok", to_rr(&dto))
@@ -250,18 +270,7 @@ impl Node for UpdateInvoice {
             Err(DomainError::NotFound(_)) => return not_found(id),
             Err(e) => return crate::util::domain_failure(e),
         };
-        let status = match try_node!(opt_enum::<InvoiceStatus>(&input, "status")) {
-            None => None,
-            Some(
-                s @ (InvoiceStatus::Undefined | InvoiceStatus::Unpaid | InvoiceStatus::Cancelled),
-            ) => Some(s),
-            Some(other) => {
-                return NodeOutcome::fail(format!(
-                    "status `{}` cannot be set directly: use `undefined`, `unpaid` or `cancelled`",
-                    other.as_str()
-                ));
-            }
-        };
+        let status = try_node!(opt_manual_invoice_status(&input));
         let uuid_or = |key: &str, current: Option<Uuid>| -> Result<Option<Uuid>, String> {
             match opt(&input, key) {
                 None => Ok(current),

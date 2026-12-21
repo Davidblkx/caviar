@@ -216,6 +216,43 @@ async fn invoice_nodes_find_update_and_consolidate() {
 }
 
 #[tokio::test]
+async fn finance_create_invoice_accepts_manual_status() {
+    let h = harness().await;
+    let invoice = |status: Value, due_date: &str| {
+        json!({ "provider": "Synthetic Gas", "amount_cents": 1000, "invoice_date": "2020-01-01",
+                "due_date": due_date, "status": status })
+    };
+    for (status, due_date, expected) in [
+        (json!(null), "2099-01-31", "undefined"),
+        (json!("undefined"), "2020-01-31", "undefined"),
+        (json!("unpaid"), "2099-01-31", "unpaid"),
+        // Not Paid past its due date reads as overdue.
+        (json!("unpaid"), "2020-01-31", "overdue"),
+        (json!("cancelled"), "2099-01-31", "cancelled"),
+        (
+            json!("{{if(is_after_today(\"2099-01-31\"), \"unpaid\", \"undefined\")}}"),
+            "2099-01-31",
+            "unpaid",
+        ),
+    ] {
+        let input = invoice(status.clone(), due_date);
+        let (branch, created) = step(&h, "finance_create_invoice", input).await;
+        assert_eq!(branch, "ok");
+        assert_eq!(created["status"], expected, "{status} due {due_date}");
+    }
+
+    let finance = &h.engine.domain().finance;
+    let before = finance.list_invoices(&Default::default()).await.unwrap();
+    for status in ["paid", "partially_paid", "overdue"] {
+        let input = invoice(json!(status), "2099-01-31");
+        let error = step_error(&h, "finance_create_invoice", input).await;
+        assert!(error.contains("cannot be set directly"), "{error}");
+    }
+    let after = finance.list_invoices(&Default::default()).await.unwrap();
+    assert_eq!(after.len(), before.len(), "rejected invoices are not saved");
+}
+
+#[tokio::test]
 async fn node_events_respect_emit_flag_and_loop_guard() {
     let h = harness().await;
     // Reacts to every new invoice by creating another one: without lineage on node

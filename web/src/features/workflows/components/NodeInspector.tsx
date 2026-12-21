@@ -190,6 +190,41 @@ export default function NodeInspector({
                   );
                 })()}
               </StructuredOrRaw>
+            ) : (entry.key === "finance_create_invoice" || entry.key === "finance_update_invoice") && field.name === "status" ? (
+              <StructuredOrRaw
+                key={`${node.id}:status`}
+                field={field}
+                value={node.data.input.status}
+                onChange={(v) => setInput("status", v)}
+                scope={scope}
+                hint="manual invoice status"
+                rawLabel="{{ }}"
+              >
+                {(() => {
+                  const raw = typeof node.data.input.status === "string" ? node.data.input.status : "";
+                  const known = raw === "" || raw === "undefined" || raw === "unpaid" || raw === "cancelled";
+                  return (
+                    <select
+                      className={inputClass}
+                      value={known ? raw : "__custom__"}
+                      onChange={(e) => setInput("status", e.target.value || undefined)}
+                      aria-label="status"
+                    >
+                      {!known && (
+                        <option value="__custom__" disabled>
+                          {raw.includes("{{") ? `Template: ${raw}` : `Custom: ${raw}`}
+                        </option>
+                      )}
+                      <option value="">
+                        {entry.key === "finance_create_invoice" ? "Default (undefined)" : "Keep existing"}
+                      </option>
+                      <option value="undefined">Undefined</option>
+                      <option value="unpaid">Not Paid (unpaid)</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                  );
+                })()}
+              </StructuredOrRaw>
             ) : entry.key === "gemini" && field.name === "output_type_id" ? (
               <StructuredOrRaw
                 key={`${node.id}:output_type_id`}
@@ -486,6 +521,7 @@ function StructuredOrRaw({
   onChange,
   scope,
   hint,
+  rawLabel = "raw JSON",
   children,
 }: {
   field: NodeField;
@@ -493,6 +529,8 @@ function StructuredOrRaw({
   onChange: (v: unknown) => void;
   scope: PickerScope;
   hint: string;
+  /** Text of the button that switches to the plain editor. */
+  rawLabel?: string;
   children: React.ReactNode;
 }) {
   const [raw, setRaw] = useState(false);
@@ -509,7 +547,7 @@ function StructuredOrRaw({
           onClick={() => setRaw((r) => !r)}
           className="rounded px-1 font-mono text-[10px] text-muted hover:bg-hover hover:text-bright"
         >
-          {raw ? "fields" : "raw JSON"}
+          {raw ? "fields" : rawLabel}
         </button>
       </div>
       {raw ? (
