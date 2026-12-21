@@ -60,6 +60,9 @@ pub struct InterpolationScope<'a> {
     pub node_results: &'a HashMap<String, StoredNodeResult>,
     /// `$item` / `$index` inside `map`, `filter` and `find` expressions.
     pub item: Option<&'a ItemBinding<'a>>,
+    /// Current time in the configured `general.timezone`, for `now()`, `today()` and the
+    /// functions that compare with today.
+    pub now: chrono::DateTime<chrono_tz::Tz>,
 }
 
 /// The current element of an array helper (`map`, `filter`, `find`). Inside their
@@ -358,6 +361,7 @@ mod tests {
                 },
                 node_results: &self.results,
                 item: None,
+                now: chrono::DateTime::UNIX_EPOCH.with_timezone(&chrono_tz::UTC),
             }
         }
 

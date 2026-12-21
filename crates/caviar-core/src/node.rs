@@ -420,6 +420,8 @@ pub struct NodeContext {
     pub node_results: HashMap<String, StoredNodeResult>,
     /// Present only for interactive Studio debug runs (`None` for operational jobs).
     pub debug: Option<DebugContext>,
+    /// Configured `general.timezone`, resolved when the step starts.
+    pub timezone: chrono_tz::Tz,
 }
 
 impl NodeContext {
@@ -446,6 +448,7 @@ impl NodeContext {
             },
             node_results: &self.node_results,
             item: None,
+            now: caviar_storage::time::now().with_timezone(&self.timezone),
         }
     }
 }

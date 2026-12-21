@@ -62,6 +62,21 @@ Ordered from highest to lowest precedence:
 
 `if(...)` evaluates only the branch it returns, so `if(exists($vendor), lower($vendor), "unknown")` is safe when `$vendor` is `null`. The condition must be `true` or `false`: anything else, including `null`, is a type error, so use a comparison, `exists(...)` or `is_empty(...)` for values that may be missing. Chain conditions by nesting: `if($amount > 100, "high", if($amount > 50, "mid", "low"))`.
 
+### Time & dates
+
+All four use the timezone in `general.timezone` (UTC when it is not set), so "today" changes at local midnight.
+
+| Function | Arity | Description | Example |
+|---|---|---|---|
+| `now()` | 0 | Current date and time as an RFC 3339 string with whole seconds and offset | `now()` → `"2026-06-16T00:30:00+01:00"` |
+| `today()` | 0 | Current date as `YYYY-MM-DD` | `$due_date <= today()` |
+| `is_after_today(date)` | 1 | True if `date` is strictly after today | `if(is_after_today($due_date), "unpaid", "undefined")` |
+| `is_before_today(date)` | 1 | True if `date` is strictly before today | `filter($invoices, "is_before_today($item.due_date)")` |
+
+`date` is a `YYYY-MM-DD` date or an RFC 3339 datetime (`"2026-06-15T23:30:00Z"`), which is converted to the configured timezone first. Today itself is neither before nor after. Any other value is a type error, so guard dates that may be missing: `exists($due_date) && is_before_today($due_date)`.
+
+Comparing with `today()` directly (`$due_date < today()`) compares text, so use it only for `YYYY-MM-DD` values.
+
 ### Array helpers
 
 Pure functions over arrays, for simple list work inside `transform` fields and `switch` cases without a sub-workflow. Each one fails with a type error when its first argument is not an array.

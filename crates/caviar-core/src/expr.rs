@@ -22,11 +22,16 @@
 //! filter($items, "$item.amount > 100 && $item.currency == $input.currency")
 //! sum(map($lines, "$item.cents"))
 //! ```
+//!
+//! Time: `now`, `today`, `is_after_today(date)` and `is_before_today(date)` read the scope's
+//! clock, which is in the configured `general.timezone`.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use chrono::{DateTime, NaiveDate, SecondsFormat};
+use chrono_tz::Tz;
 use rr_value::RRValue;
 
 use crate::interpolate::{InterpolationScope, ItemBinding, render, render_path};
@@ -150,6 +155,10 @@ pub enum Func {
     Flatten,
     Unique,
     Sum,
+    Now,
+    Today,
+    IsAfterToday,
+    IsBeforeToday,
 }
 
 /// Documentation of one built-in function, shown by the expression editor.
@@ -157,7 +166,7 @@ pub enum Func {
 pub struct ExprFunctionMeta {
     pub func: Func,
     pub name: &'static str,
-    /// `string`, `collection`, `check` or `number`.
+    /// `string`, `collection`, `check`, `number` or `time`.
     pub category: &'static str,
     /// E.g. `contains(haystack, needle)`.
     pub signature: &'static str,
@@ -352,6 +361,38 @@ const CATALOG: &[ExprFunctionMeta] = &[
         description: "Removes duplicate elements and keeps the original order.",
         example: "unique(pluck($items, \"vendor\"))",
     },
+    ExprFunctionMeta {
+        func: Func::Now,
+        name: "now",
+        category: "time",
+        signature: "now()",
+        description: "Returns the current date and time in the configured timezone as an RFC 3339 string.",
+        example: "now()",
+    },
+    ExprFunctionMeta {
+        func: Func::Today,
+        name: "today",
+        category: "time",
+        signature: "today()",
+        description: "Returns today's date in the configured timezone as `YYYY-MM-DD`.",
+        example: "today()",
+    },
+    ExprFunctionMeta {
+        func: Func::IsAfterToday,
+        name: "is_after_today",
+        category: "time",
+        signature: "is_after_today(date)",
+        description: "Returns `true` if `date` (`YYYY-MM-DD` or RFC 3339) is after today in the configured timezone.",
+        example: "is_after_today($due_date)",
+    },
+    ExprFunctionMeta {
+        func: Func::IsBeforeToday,
+        name: "is_before_today",
+        category: "time",
+        signature: "is_before_today(date)",
+        description: "Returns `true` if `date` (`YYYY-MM-DD` or RFC 3339) is before today in the configured timezone.",
+        example: "is_before_today($due_date)",
+    },
 ];
 
 impl Func {
@@ -366,6 +407,7 @@ impl Func {
 
     fn arity(self) -> (usize, usize) {
         match self {
+            Self::Now | Self::Today => (0, 0),
             Self::If => (3, 3),
             Self::Contains
             | Self::StartsWith
@@ -1137,6 +1179,16 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
             RRValue::Array(out)
         }
         Func::Sum => sum(as_array(arg(0), "sum")?)?,
+        Func::Now => RRValue::from(scope.now.to_rfc3339_opts(SecondsFormat::Secs, false)),
+        Func::Today => RRValue::from(scope.now.date_naive().format("%Y-%m-%d").to_string()),
+        Func::IsAfterToday => {
+            let date = parse_date_in_tz(arg(0), scope.now.timezone(), "is_after_today")?;
+            RRValue::Bool(date > scope.now.date_naive())
+        }
+        Func::IsBeforeToday => {
+            let date = parse_date_in_tz(arg(0), scope.now.timezone(), "is_before_today")?;
+            RRValue::Bool(date < scope.now.date_naive())
+        }
     })
 }
 
@@ -1149,6 +1201,21 @@ impl Func {
             _ => "function",
         }
     }
+}
+
+/// The calendar date of a `YYYY-MM-DD` string, or of an RFC 3339 datetime as seen in `tz`.
+fn parse_date_in_tz(v: &RRValue, tz: Tz, func: &str) -> Result<NaiveDate, ExprError> {
+    let raw = as_str(v, func)?.trim();
+    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        return Ok(date);
+    }
+    DateTime::parse_from_rfc3339(raw)
+        .map(|ts| ts.with_timezone(&tz).date_naive())
+        .map_err(|_| {
+            type_err(format!(
+                "{func} expects a YYYY-MM-DD date or RFC 3339 datetime, found {raw:?}"
+            ))
+        })
 }
 
 fn as_array<'v>(v: &'v RRValue, func: &str) -> Result<&'v [RRValue], ExprError> {
@@ -1401,6 +1468,17 @@ mod tests {
         prev: RRValue,
         input: RRValue,
         results: HashMap<String, StoredNodeResult>,
+        now: DateTime<Tz>,
+    }
+
+    /// A fixture whose clock shows `utc` in `tz`.
+    fn at(utc: &str, tz: Tz) -> Fixture {
+        Fixture {
+            now: DateTime::parse_from_rfc3339(utc)
+                .unwrap()
+                .with_timezone(&tz),
+            ..Fixture::new()
+        }
     }
 
     impl Fixture {
@@ -1417,6 +1495,7 @@ mod tests {
                 prev: rr_value!({ a: 1, b: 2, c: 3, amount: 12.5, name: "Ana", none: RRValue::None, flag: true }),
                 input: rr_value!({ amount: "19.99", tags: ["x", "y"] }),
                 results,
+                now: DateTime::UNIX_EPOCH.with_timezone(&chrono_tz::UTC),
             }
         }
 
@@ -1431,6 +1510,7 @@ mod tests {
                 },
                 node_results: &self.results,
                 item: None,
+                now: self.now,
             }
         }
 
@@ -1692,13 +1772,13 @@ mod tests {
     #[test]
     fn catalog_documents_every_function() {
         let catalog = Func::catalog();
-        assert_eq!(catalog.len(), 23);
+        assert_eq!(catalog.len(), 27);
         let names: std::collections::HashSet<_> = catalog.iter().map(|m| m.name).collect();
         assert_eq!(names.len(), catalog.len(), "duplicate names");
         for meta in catalog {
             assert_eq!(Func::parse(meta.name), Some(meta.func));
             assert!(
-                ["string", "collection", "check", "number"].contains(&meta.category),
+                ["string", "collection", "check", "number", "time"].contains(&meta.category),
                 "{}",
                 meta.name
             );
@@ -1865,6 +1945,89 @@ mod tests {
         assert_eq!(f.eval("{ if: 42 }"), Ok(rr_value!({ "if": 42 })));
         assert_eq!(f.eval("if.status"), Ok(RRValue::from("done")));
         assert_eq!(f.eval("if"), Ok(rr_value!({ status: "done" })));
+    }
+
+    #[test]
+    fn now_and_today_use_the_configured_timezone() {
+        let utc = at("2026-12-21T12:34:56.789Z", chrono_tz::UTC);
+        assert_eq!(
+            utc.eval("now()"),
+            Ok(RRValue::from("2026-12-21T12:34:56+00:00"))
+        );
+        assert_eq!(utc.eval("today()"), Ok(RRValue::from("2026-12-21")));
+        // Already the next day in Lisbon (summer time, UTC+1).
+        let lisbon = at("2026-06-15T23:30:00Z", chrono_tz::Europe::Lisbon);
+        assert_eq!(
+            lisbon.eval("now()"),
+            Ok(RRValue::from("2026-06-16T00:30:00+01:00"))
+        );
+        assert_eq!(lisbon.eval("today()"), Ok(RRValue::from("2026-06-16")));
+    }
+
+    #[test]
+    fn dates_compare_with_today() {
+        let mut f = at("2026-06-15T23:30:00Z", chrono_tz::Europe::Lisbon);
+        // (date, before today, after today); today is 2026-06-16.
+        for (date, before, after) in [
+            ("2026-06-15", true, false),
+            ("2026-06-16", false, false),
+            ("2026-06-17", false, true),
+            (" 2026-06-17 ", false, true),
+            // Datetimes count as the date they fall on in Lisbon.
+            ("2026-06-15T22:59:59Z", true, false),
+            ("2026-06-15T23:00:00Z", false, false),
+            ("2026-06-16T22:59:59Z", false, false),
+            ("2026-06-16T23:00:00Z", false, true),
+            ("2026-06-17T00:30:00+05:00", false, false),
+        ] {
+            f.prev = rr_value!({ due: date });
+            assert_eq!(f.is("is_before_today($due)"), before, "{date}");
+            assert_eq!(f.is("is_after_today($due)"), after, "{date}");
+        }
+
+        f.prev = rr_value!({
+            due_date: "2026-06-20",
+            dates: ["2026-06-01", "2026-06-16", "2026-07-01"],
+        });
+        assert!(!f.is("$due_date < today()"));
+        assert_eq!(
+            f.eval(r#"if(is_after_today($due_date), "unpaid", "undefined")"#),
+            Ok(RRValue::from("unpaid"))
+        );
+        assert_eq!(
+            f.eval(r#"filter($dates, "is_after_today($item)")"#),
+            Ok(rr_value!(["2026-07-01"]))
+        );
+    }
+
+    #[test]
+    fn invalid_dates_are_type_errors() {
+        let f = Fixture::new();
+        for func in ["is_after_today", "is_before_today"] {
+            for bad in ["\"not-a-date\"", "\"2026-02-30\"", "\"\"", "123"] {
+                let src = format!("{func}({bad})");
+                match f.eval(&src) {
+                    Err(ExprError::Type(message)) => assert!(message.contains(func), "{message}"),
+                    other => panic!("{src}: {other:?}"),
+                }
+            }
+            // Like the other functions, so a `switch` case on a missing date is false.
+            assert!(matches!(
+                f.eval(&format!("{func}(null)")),
+                Err(ExprError::NullType(_))
+            ));
+        }
+        for src in [
+            "now(1)",
+            "today(1)",
+            "is_after_today()",
+            "is_before_today($a, $b)",
+        ] {
+            assert!(
+                matches!(parse_expr(src), Err(ExprError::Syntax { .. })),
+                "{src}"
+            );
+        }
     }
 
     #[test]

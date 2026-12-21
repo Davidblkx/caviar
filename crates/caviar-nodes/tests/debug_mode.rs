@@ -476,3 +476,40 @@ async fn debug_waiting_user_is_isolated_from_action_needed_and_resumes_inline() 
     assert_eq!(paused.status, JobStatus::DebugPaused);
     assert_eq!(paused.current_node_id, "done");
 }
+
+#[tokio::test]
+async fn time_functions_use_the_configured_timezone_in_runs_and_previews() {
+    let h = Harness::new(register_all).await;
+    h.set_config(json!({ "general": { "timezone": "Asia/Kolkata" } }))
+        .await;
+    let fields = json!({ "fields": { "clock": "{{now()}}" } });
+    let wf = h
+        .workflow("clock", &[], vec![node("t1", "transform", fields, &[])])
+        .await;
+    let debug = DebugState {
+        breakpoints: HashSet::from(["t1".into()]),
+        step_mode: false,
+        bypass_dedup: true,
+        suppress_events: true,
+        paused_node_id: None,
+        suppressed_events: Vec::new(),
+    };
+    let job = h
+        .engine
+        .start_debug(wf, None, &rr(json!({})), &debug)
+        .await
+        .unwrap();
+    h.engine.run_until_idle().await.unwrap();
+
+    let ran = h.live_result(job.id, "t1").await;
+    let preview = h
+        .engine
+        .debug_preview(job.id, None, Some("t1".into()))
+        .await
+        .unwrap();
+    let previewed = preview.resolved_input.unwrap()["fields"].clone();
+    for output in [ran, previewed] {
+        let clock = output["clock"].as_str().unwrap();
+        assert!(clock.ends_with("+05:30"), "{clock}");
+    }
+}

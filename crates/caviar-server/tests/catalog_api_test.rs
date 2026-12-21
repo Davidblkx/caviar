@@ -151,13 +151,19 @@ async fn expression_functions_are_listed() {
     assert_eq!(res.status, StatusCode::OK);
     let body = res.json();
     let functions = body.as_array().unwrap();
-    assert_eq!(functions.len(), 23);
+    assert_eq!(functions.len(), 27);
     for f in functions {
         for key in ["name", "category", "signature", "description", "example"] {
             assert!(!f[key].as_str().unwrap().is_empty(), "{f}: {key}");
         }
     }
     assert!(functions.iter().any(|f| f["name"] == "to_cents"));
+    let time: Vec<_> = functions
+        .iter()
+        .filter(|f| f["category"] == "time")
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(time, ["now", "today", "is_after_today", "is_before_today"]);
     assert!(
         functions
             .iter()

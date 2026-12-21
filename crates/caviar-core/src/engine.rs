@@ -615,6 +615,7 @@ impl Engine {
             },
             node_results: &results,
             item: None,
+            now: time::now().with_timezone(&self.config.timezone().await),
         };
 
         let preview =
@@ -931,7 +932,10 @@ impl Engine {
         } else {
             match &node {
                 None => NodeOutcome::fail(format!("unknown node type `{}`", step.node_key)),
-                Some(node) => match self.node_context(&job, step, &trace, &results, debug_ctx) {
+                Some(node) => match self
+                    .node_context(&job, step, &trace, &results, debug_ctx)
+                    .await
+                {
                     Err(e) => NodeOutcome::fail(format!("job data cannot be read: {e}")),
                     Ok(ctx) => {
                         let input = if node.skips_auto_interpolation() {
@@ -1534,7 +1538,7 @@ impl Engine {
         }
     }
 
-    fn node_context(
+    async fn node_context(
         &self,
         job: &JobRecord,
         step: &WorkflowNode,
@@ -1570,6 +1574,7 @@ impl Engine {
             prev_output,
             node_results: results.clone(),
             debug,
+            timezone: self.config.timezone().await,
         })
     }
 

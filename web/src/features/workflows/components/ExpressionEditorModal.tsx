@@ -38,6 +38,7 @@ const CATEGORIES = [
   { id: "string", label: "Text" },
   { id: "number", label: "Numbers" },
   { id: "collection", label: "Lists" },
+  { id: "time", label: "Time & dates" },
 ];
 
 /** Why `text` cannot be saved as JSON, or `null`. Empty text unsets the field. */
