@@ -193,15 +193,23 @@ const STREAM_LABELS: Record<StreamStatus, string> = {
 
 function ConnectionDot({ status, collapsed }: { status: StreamStatus; collapsed: boolean }) {
   const color = status === "connected" ? "bg-accent-green" : "bg-accent-amber";
+  const version = `v${__APP_VERSION__}`;
   return (
     <div
       className="flex h-7 items-center gap-3 px-2.5 text-[11px] text-muted"
-      title={STREAM_LABELS[status]}
+      title={`${STREAM_LABELS[status]} · ${version}`}
       role="status"
       aria-label={STREAM_LABELS[status]}
     >
       <span className={`ml-[5px] size-1.5 shrink-0 rounded-full ${color} ${status === "connected" ? "" : "animate-pulse"}`} />
-      {!collapsed && <span className="truncate">{status === "connected" ? "Live" : "Reconnecting…"}</span>}
+      {!collapsed && (
+        <>
+          <span className="truncate">{status === "connected" ? "Live" : "Reconnecting…"}</span>
+          <span className="ml-auto shrink-0 font-mono text-[10px] text-muted/80" title={`Caviar ${version}`}>
+            {version}
+          </span>
+        </>
+      )}
     </div>
   );
 }
