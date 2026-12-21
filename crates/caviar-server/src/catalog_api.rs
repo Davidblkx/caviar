@@ -50,6 +50,7 @@ pub fn field_dto(field: NodeField) -> NodeFieldDto {
         default: field.default.and_then(|v| serde_json::to_value(v).ok()),
         unit: field.unit.map(|u| match u {
             NodeFieldUnit::Seconds => NodeFieldUnitDto::Seconds,
+            NodeFieldUnit::Hours => NodeFieldUnitDto::Hours,
         }),
     }
 }

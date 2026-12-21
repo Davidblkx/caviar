@@ -8692,7 +8692,8 @@
         "type": "string",
         "description": "How Studio should display and edit a field's value.",
         "enum": [
-          "seconds"
+          "seconds",
+          "hours"
         ]
       },
       "NodeUiPositionDto": {

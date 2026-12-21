@@ -9,7 +9,7 @@ use caviar_core::events::EVENT_PROTON_AUTH_ERROR;
 use caviar_core::files::sanitize_filename;
 use caviar_core::node::{
     EmittedEvent, Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T,
-    NodeOutcome, RetryPolicy,
+    NodeFieldUnit, NodeOutcome, RetryPolicy,
 };
 use caviar_storage::dedup::{DedupRepo, PROTON_READER_DEDUP_PREFIX};
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
@@ -214,7 +214,8 @@ impl Node for ProtonMailReader {
         vec![
             NodeField::optional("folder", T::String, "Mailbox folder").with_default("INBOX"),
             NodeField::optional("lookback_hours", T::Int, "How far back to search")
-                .with_default(24),
+                .with_default(24)
+                .with_unit(NodeFieldUnit::Hours),
             NodeField::optional("sender_filter", T::String, "Sender contains").with_default(""),
             NodeField::optional("subject_contains", T::String, "Subject contains").with_default(""),
             NodeField::optional(

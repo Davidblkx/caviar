@@ -2552,7 +2552,7 @@ export interface components {
          * @description How Studio should display and edit a field's value.
          * @enum {string}
          */
-        NodeFieldUnitDto: "seconds";
+        NodeFieldUnitDto: "seconds" | "hours";
         /** @description Editor position of a node. */
         NodeUiPositionDto: {
             /** Format: double */

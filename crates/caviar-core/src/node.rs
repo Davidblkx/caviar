@@ -52,6 +52,8 @@ pub enum NodeFieldType {
 pub enum NodeFieldUnit {
     /// Integer duration stored in seconds. Studio shows an input accepting `30m`, `24h`, `7d`.
     Seconds,
+    /// Integer duration stored in hours. Studio shows an input accepting `12h`, `3d`, `1w`.
+    Hours,
 }
 
 /// A declared input of a node, or a field of a branch's output.

@@ -41,9 +41,9 @@ async fn node_catalog_lists_registered_nodes() {
 }
 
 #[test]
-fn second_based_inputs_declare_their_unit() {
+fn duration_inputs_declare_their_unit() {
     use caviar_core::node::Node;
-    use caviar_nodes::{external, flow};
+    use caviar_nodes::{external, flow, proton};
 
     let units = |node: &dyn Node| -> Vec<(String, serde_json::Value)> {
         node.inputs()
@@ -56,8 +56,14 @@ fn second_based_inputs_declare_their_unit() {
     let seconds = |name: &str| vec![(name.to_owned(), json!("seconds"))];
     assert_eq!(units(&flow::Deduplicate), seconds("ttl_secs"));
     assert_eq!(units(&flow::Delay), seconds("duration_secs"));
-    let request = external::Request::new(caviar_server::http_client().unwrap());
+    let http = caviar_server::http_client().unwrap();
+    let request = external::Request::new(http.clone());
     assert_eq!(units(&request), seconds("timeout_secs"));
+    let reader = proton::ProtonMailReader::new(http);
+    assert_eq!(
+        units(&reader),
+        [("lookback_hours".to_owned(), json!("hours"))]
+    );
 }
 
 #[tokio::test]

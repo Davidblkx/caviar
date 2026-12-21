@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import type { NodeField } from "../../../api/types.ts";
 import DurationInput from "../../../components/DurationInput.tsx";
 import { inputCls, textareaClass } from "../../../components/ui.tsx";
-import { formatDurationSeconds } from "../../../lib/duration.ts";
+import { formatDurationHours, formatDurationSeconds } from "../../../lib/duration.ts";
 import ExpandEditorButton from "./ExpandEditorButton.tsx";
 import VariablePickerPopover, { type PickerScope } from "./VariablePickerPopover.tsx";
 
@@ -19,7 +19,7 @@ function initialMode(field: NodeField, value: unknown): Mode {
 }
 
 function nativeMode(field: NodeField): Mode {
-  if (field.value_type === "int" && field.unit === "seconds") return "duration";
+  if (field.value_type === "int" && (field.unit === "seconds" || field.unit === "hours")) return "duration";
   switch (field.value_type) {
     case "int":
     case "float":
@@ -56,7 +56,7 @@ export function FieldEditor({
           {field.name}
           {field.required && <span className="text-accent-red"> *</span>}
           <span className="ml-1.5 font-mono text-[10px] text-muted">
-            {field.unit === "seconds" ? "duration (s)" : field.value_type}
+            {field.unit === "seconds" ? "duration (s)" : field.unit === "hours" ? "duration (h)" : field.value_type}
           </span>
         </span>
         {canToggle && (
@@ -172,14 +172,19 @@ function DurationFieldEditor({
   value: unknown;
   onChange: (v: unknown) => void;
 }) {
+  const hours = field.unit === "hours";
+  const format = hours ? formatDurationHours : formatDurationSeconds;
   return (
     <DurationInput
+      unit={hours ? "hours" : "seconds"}
       value={typeof value === "number" ? value : undefined}
       onChange={onChange}
       placeholder={
         typeof field.default === "number"
-          ? `Default: ${formatDurationSeconds(field.default)} (${field.default}s)`
-          : "e.g. 30m, 24h, 7d"
+          ? `Default: ${format(field.default)} (${field.default}${hours ? "h" : "s"})`
+          : hours
+            ? "e.g. 12h, 3d, 1w"
+            : "e.g. 30m, 24h, 7d"
       }
       ariaLabel={field.name}
     />

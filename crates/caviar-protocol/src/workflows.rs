@@ -122,6 +122,8 @@ pub enum NodeFieldTypeDto {
 pub enum NodeFieldUnitDto {
     /// Integer duration in seconds.
     Seconds,
+    /// Integer duration in hours.
+    Hours,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

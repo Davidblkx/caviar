@@ -9,7 +9,7 @@ Configure the sidecar URL and token under **Settings → Proton Bridge** (`nodes
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `folder` | `string` | No | `"INBOX"` | IMAP folder name. Common folders: `"INBOX"`, `"All Mail"`, `"Sent"`, `"Archive"`, `"Folders/<name>"`, `"Labels/<name>"`. |
-| `lookback_hours` | `int` | No | `24` | How many hours back from now to search (must be positive). |
+| `lookback_hours` | `int` | No | `24` | How many hours back from now to search (must be positive). Workflow Studio also accepts whole-hour durations such as `12h`, `3d`, `1w` or `2d 12h`, stored as integer hours. |
 | `sender_filter` | `string` | No | `""` | Case-insensitive substring match against the sender (`From`). |
 | `subject_contains` | `string` | No | `""` | Case-insensitive substring match against the subject. |
 | `require_pdf` | `bool` | No | `false` | When `true`, only returns messages that have at least one PDF attachment. |

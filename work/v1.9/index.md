@@ -38,10 +38,13 @@ All three tasks are independent and can be executed in any order (running them s
 
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
-| 01 | [01-proton-lookback-duration-input.md](./01-proton-lookback-duration-input.md) | — | Add `NodeFieldUnit::Hours`, attach to `proton_mail_reader.lookback_hours`, extend `DurationInput` & `FieldEditors` for hour-based durations, regen OpenAPI & update docs (#21) | ☐ |
+| 01 | [01-proton-lookback-duration-input.md](./01-proton-lookback-duration-input.md) | — | Add `NodeFieldUnit::Hours`, attach to `proton_mail_reader.lookback_hours`, extend `DurationInput` & `FieldEditors` for hour-based durations, regen OpenAPI & update docs (#21) | ☑ |
 | 02 | [02-time-builtin-functions.md](./02-time-builtin-functions.md) | — | Add `now` (`DateTime<Tz>`) to `InterpolationScope`, implement `now()`, `today()`, `is_after_today(date)`, `is_before_today(date)` in `expr.rs`, expose `"time"` category in `ExpressionEditorModal`, add tests & docs (#22) | ☐ |
 | 03 | [03-invoice-status-on-create.md](./03-invoice-status-on-create.md) | — | Add optional `status` (`undefined`/`unpaid`/`cancelled`) to `finance_create_invoice`, add Studio `NodeInspector` dropdown for create & update invoice nodes, add tests & docs (#23) | ☐ |
 
 ## Implementation Notes (deviations from the task files)
 
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.9 is complete.*
+
+- **01**: `DurationInput` now puts back the value stored when editing began while the text is invalid (both units). Without it, typing `30m` in an hours field passes through a valid `30` and leaves 30 hours stored under the error.
+- **01**: `second_based_inputs_declare_their_unit` was renamed `duration_inputs_declare_their_unit` and extended, rather than adding a second test.
