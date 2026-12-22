@@ -68,6 +68,6 @@ Wire `ok` → `switch` (`$count == 1`) → `finance_consolidate_invoice` (match 
 
 ## Tips
 
-- Invoice status lifecycle: new invoices are `undefined`; linking ledger rows makes them `paid` / `partially_paid`, and unlinking every payment returns them to `undefined`. `unpaid` (**Not Paid**) is only set by hand (UI or `finance_update_invoice`).
+- Invoice status lifecycle: new invoices are `undefined`; linking ledger rows makes them `paid` / `partially_paid`, and unlinking every payment returns them to `undefined`. `unpaid` (**Not Paid**) is only set by hand (UI, `finance_create_invoice` or `finance_update_invoice`); `paid` can be too, so a `paid` invoice may have `paid_cents: 0` and no `allocations`.
 - `status: "overdue"` is computed dynamically from `unpaid` invoices whose `due_date` is before today; `undefined` invoices never become overdue.
 - Combine `min_amount_cents` and `max_amount_cents` with the same value to match an exact amount.

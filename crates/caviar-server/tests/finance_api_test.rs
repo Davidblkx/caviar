@@ -269,7 +269,7 @@ async fn crud_for_every_entity() {
         .await;
     assert_eq!(renamed["status"], "overdue");
     // Derived statuses cannot be set by hand.
-    for derived in ["paid", "partially_paid", "overdue"] {
+    for derived in ["partially_paid", "overdue"] {
         let (status, _) = api
             .call(
                 Method::POST,
@@ -518,7 +518,7 @@ async fn invoice_consolidation() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "already paid");
     // While payments are linked, the status cannot be changed by hand.
-    for manual in ["undefined", "unpaid", "cancelled"] {
+    for manual in ["undefined", "unpaid", "paid", "cancelled"] {
         let (status, body) = api
             .call(
                 Method::PUT,
@@ -664,6 +664,98 @@ async fn invoice_consolidation() {
     assert_eq!(
         api.get(&format!("{f}/invoices/{tv}")).await["status"],
         "partially_paid"
+    );
+}
+
+#[tokio::test]
+async fn manually_paid_invoices() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    let body = |provider: &str, status: Value| {
+        json!({ "provider": provider, "amount_cents": 3000, "invoice_date": "2020-01-01",
+                "due_date": "2020-01-31", "status": status })
+    };
+
+    let created = api
+        .post(&format!("{f}/invoices"), body("Gas", json!("paid")))
+        .await;
+    assert_eq!(
+        (&created["status"], &created["paid_cents"]),
+        (&json!("paid"), &json!(0))
+    );
+    assert!(created["paid_at"].is_string());
+    let summary = api.get(&format!("{f}/summary")).await;
+    assert_eq!(summary["unpaid_invoices_count"], 0, "{summary}");
+    assert_eq!(summary["upcoming_invoices"], json!([]));
+
+    // Editing keeps it paid; changing the status clears or sets `paid_at`.
+    let uri = format!("{f}/invoices/{}", created["id"].as_str().unwrap());
+    let edited = api.put(&uri, body("Gas & Co", Value::Null)).await;
+    assert_eq!(edited["provider"], "Gas & Co");
+    assert_eq!(
+        (&edited["status"], &edited["paid_at"]),
+        (&json!("paid"), &created["paid_at"])
+    );
+    let open = api.put(&uri, body("Gas", json!("undefined"))).await;
+    assert_eq!(
+        (&open["status"], &open["paid_at"]),
+        (&json!("undefined"), &Value::Null)
+    );
+    let paid = api.put(&uri, body("Gas", json!("paid"))).await;
+    assert_eq!(paid["status"], "paid");
+    assert!(paid["paid_at"].is_string());
+
+    // Its bank debit can still be linked; removing it (either way) re-opens the invoice.
+    for delete_row in [false, true] {
+        let paid = api.put(&uri, body("Gas", json!("paid"))).await;
+        let row = api
+            .expense(&acc, 3000, json!({ "description": "GAS" }))
+            .await;
+        let row_id = row["id"].as_str().unwrap();
+        let linked = api
+            .call(
+                Method::POST,
+                &format!("{f}/invoices/reconcile"),
+                Some(
+                    json!({ "links": [{ "invoice_id": paid["id"], "ledger_row_id": row_id,
+                                         "allocated_cents": 3000 }] }),
+                ),
+            )
+            .await;
+        assert_eq!(linked.0, StatusCode::OK, "{}", linked.1);
+        let linked = &linked.1[0];
+        assert_eq!(
+            (&linked["status"], &linked["paid_cents"], &linked["paid_at"]),
+            (&json!("paid"), &json!(3000), &paid["paid_at"])
+        );
+        let link = format!(
+            "{f}/reconciliations/{}/{row_id}",
+            paid["id"].as_str().unwrap()
+        );
+        let row = format!("{f}/ledger/{row_id}");
+        let (status, _) = api
+            .call(Method::DELETE, if delete_row { &row } else { &link }, None)
+            .await;
+        assert!(status.is_success());
+        let reopened = api.get(&uri).await;
+        assert_eq!(
+            (&reopened["status"], &reopened["paid_at"]),
+            (&json!("undefined"), &Value::Null)
+        );
+    }
+
+    // Recording a new payment works too; a partial one decides the status.
+    api.put(&uri, body("Gas", json!("paid"))).await;
+    let res = api
+        .post(
+            &format!("{uri}/pay"),
+            json!({ "account_id": acc, "amount_cents": 1000 }),
+        )
+        .await;
+    assert_eq!(
+        (&res["invoice"]["status"], &res["invoice"]["paid_at"]),
+        (&json!("partially_paid"), &Value::Null)
     );
 }
 
@@ -971,6 +1063,7 @@ async fn summary_lists_upcoming_invoices() {
     invoice("Cancelled", 5, json!({ "status": "cancelled" })).await;
     let paid = invoice("Paid", 5, json!({})).await;
     pay(paid, 1000).await;
+    invoice("Marked paid", 5, json!({ "status": "paid" })).await;
 
     let upcoming = |query: String| {
         let api = &api;
@@ -1213,18 +1306,35 @@ async fn bulk_invoice_update_and_delete() {
     );
     assert_eq!(field("status").await, json!(["unpaid", "unpaid", "unpaid"]));
 
+    // Marking all paid by hand, and back.
+    for (status, is_paid) in [("paid", true), ("unpaid", false)] {
+        let res = bulk("update", json!({ "invoice_ids": ids, "status": status })).await;
+        assert_eq!(res, ok);
+        assert_eq!(field("status").await, json!([status, status, status]));
+        let paid_at = field("paid_at").await;
+        assert!(
+            paid_at
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t.is_string() == is_paid)
+        );
+    }
+
     // A linked payment on the last one blocks status changes for all, but nothing else.
     api.post(
         &format!("{f}/invoices/{}/pay", ids[2].as_str().unwrap()),
         json!({ "account_id": account, "amount_cents": 10 }),
     )
     .await;
-    let res = bulk(
-        "update",
-        json!({ "invoice_ids": ids, "status": "cancelled", "provider": "Rolled back" }),
-    )
-    .await;
-    assert_eq!(res.0, StatusCode::CONFLICT);
+    for status in ["cancelled", "paid"] {
+        let res = bulk(
+            "update",
+            json!({ "invoice_ids": ids, "status": status, "provider": "Rolled back" }),
+        )
+        .await;
+        assert_eq!(res.0, StatusCode::CONFLICT);
+    }
     assert_eq!(
         field("provider").await,
         json!(["Unified Corp", "Unified Corp", "Unified Corp"])
@@ -1245,7 +1355,7 @@ async fn bulk_invoice_update_and_delete() {
         (json!({ "invoice_ids": [], "provider": "x" }), 422),
         (json!({ "invoice_ids": ids }), 422),
         (json!({ "invoice_ids": ids, "provider": "   " }), 422),
-        (json!({ "invoice_ids": ids, "status": "paid" }), 422),
+        (json!({ "invoice_ids": ids, "status": "overdue" }), 422),
         (
             json!({ "invoice_ids": ids, "update_category": true, "category_id": missing }),
             422,

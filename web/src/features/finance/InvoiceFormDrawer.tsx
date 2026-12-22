@@ -31,6 +31,7 @@ const ACCEPT = [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv"];
 
 /** The manual status behind a stored one (an overdue invoice was set to Not Paid). */
 function manualStatus(status: InvoiceStatus | undefined): ManualStatus {
+  if (status === "paid") return "paid";
   if (status === "cancelled") return "cancelled";
   if (status === "unpaid" || status === "overdue") return "unpaid";
   return "undefined";
@@ -200,7 +201,7 @@ export default function InvoiceFormDrawer({
         )}
         <Field
           label="Status"
-          hint="Paid and partially paid follow from linked ledger statements; Overdue applies to Not Paid invoices past due date."
+          hint="Paid can be set manually when no ledger payment is linked; partially paid follows from linked statements, and overdue applies to Not Paid invoices past due date."
         >
           {paidSomething ? (
             <select className={inputClass} disabled value="">

@@ -6252,7 +6252,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/InvoiceStatus",
-                "description": "Manual status: `undefined`, `unpaid` or `cancelled`. Rejected with `409` if any of the\ninvoices has linked payments."
+                "description": "Manual status: `undefined`, `unpaid`, `paid` or `cancelled`. Rejected with `409` if any\nof the invoices has linked payments."
               },
               {
                 "type": "null"
@@ -8070,7 +8070,7 @@
       },
       "InvoiceInput": {
         "type": "object",
-        "description": "Body of `POST` and `PUT` (full replacement). `paid` / `partially_paid` follow from linked\nledger rows; only `undefined`, `unpaid` and `cancelled` can be set by hand.",
+        "description": "Body of `POST` and `PUT` (full replacement). Linked ledger rows make an invoice `paid` /\n`partially_paid`; without any, `undefined`, `unpaid`, `paid` and `cancelled` can be set by\nhand.",
         "required": [
           "provider",
           "amount_cents",
@@ -8127,7 +8127,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/InvoiceStatus",
-                "description": "Manual status: `undefined`, `unpaid` or `cancelled`. `None` defaults to `undefined`\non create and keeps the current status on update. Rejected while payments are linked."
+                "description": "Manual status: `undefined`, `unpaid`, `paid` or `cancelled`. `None` defaults to\n`undefined` on create and keeps the current status on update. Rejected while payments\nare linked."
               },
               {
                 "type": "null"
@@ -8145,7 +8145,7 @@
       },
       "InvoiceStatus": {
         "type": "string",
-        "description": "`undefined` is the default until a payment is linked (`paid` / `partially_paid`) or\nthe user marks it `unpaid` (\"Not Paid\"). `overdue` is derived: an `unpaid` invoice\nwhose due date has passed.",
+        "description": "`undefined` is the default until a payment is linked (`paid` / `partially_paid`) or\nthe user marks it `unpaid` (\"Not Paid\") or `paid`. `overdue` is derived: an `unpaid` invoice\nwhose due date has passed.",
         "enum": [
           "undefined",
           "unpaid",

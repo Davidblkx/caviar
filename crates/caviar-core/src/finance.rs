@@ -625,14 +625,11 @@ impl FinanceService {
             .ok_or(FinanceError::NotFound("invoice"))
     }
 
-    /// Rejects statuses that follow from payments and dates.
+    /// Rejects statuses that only follow from payments and dates.
     fn check_manual_status(status: Option<InvoiceStatus>) -> Res<()> {
-        if let Some(
-            status @ (InvoiceStatus::Paid | InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue),
-        ) = status
-        {
+        if let Some(status @ (InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue)) = status {
             return Err(FinanceError::Invalid(format!(
-                "status `{}` is derived automatically: set undefined, unpaid or cancelled",
+                "status `{}` is derived automatically: set undefined, unpaid, paid or cancelled",
                 status.as_str()
             )));
         }
@@ -697,28 +694,23 @@ impl FinanceService {
         let today = self.today().await;
         let now = time::now();
         let mut tx = self.begin().await?;
-        if input.status.is_some() {
-            let current = Self::load_invoice(&mut tx, id, today).await?;
-            // Payments decide the status: unlink them before setting one by hand.
-            if current.paid_cents > 0 {
-                return Err(FinanceError::Conflict(
-                    "cannot manually change status of an invoice with linked payments".into(),
-                ));
-            }
+        let current = Self::load_invoice(&mut tx, id, today).await?;
+        // Payments decide the status: unlink them before setting one by hand.
+        if input.status.is_some() && current.paid_cents > 0 {
+            return Err(FinanceError::Conflict(
+                "cannot manually change status of an invoice with linked payments".into(),
+            ));
         }
         if !db::update_invoice(&mut tx, id, &input, now).await? {
             return Err(FinanceError::NotFound("invoice"));
         }
-        let (old, new) = db::recompute_invoice_status(&mut tx, id, now)
+        // The stored status may already be the new one: compare with the one before the edit.
+        let (_, new) = db::recompute_invoice_status(&mut tx, id, now, true)
             .await?
             .ok_or(FinanceError::NotFound("invoice"))?;
         let dto = Self::load_invoice(&mut tx, id, today).await?;
-        self.finish(
-            tx,
-            ctx,
-            &[entity_event(invoice_change_event(old, new), &dto)],
-        )
-        .await?;
+        let event = invoice_change_event(current.status, new);
+        self.finish(tx, ctx, &[entity_event(event, &dto)]).await?;
         Ok(dto)
     }
 
@@ -774,7 +766,7 @@ impl FinanceService {
             }
             db::patch_invoice(&mut tx, id, &patch, now).await?;
             if patch.status.is_some() {
-                db::recompute_invoice_status(&mut tx, id, now).await?;
+                db::recompute_invoice_status(&mut tx, id, now, true).await?;
             }
         }
         self.finish(tx, &MutationCtx::api(), &[]).await?;
@@ -851,7 +843,7 @@ impl FinanceService {
         };
         let row_id = db::insert_ledger_row(&mut tx, &row_input, now).await?;
         db::upsert_link(&mut tx, id, row_id, paid.min(remaining), now).await?;
-        let (old, new) = db::recompute_invoice_status(&mut tx, id, now)
+        let (old, new) = db::recompute_invoice_status(&mut tx, id, now, false)
             .await?
             .ok_or(FinanceError::NotFound("invoice"))?;
         let ledger_row = db::get_ledger_row(&mut tx, row_id)
@@ -930,7 +922,7 @@ impl FinanceService {
         let mut updated = Vec::new();
         let mut events = Vec::new();
         for invoice_id in invoices {
-            let (old, new) = db::recompute_invoice_status(&mut tx, invoice_id, now)
+            let (old, new) = db::recompute_invoice_status(&mut tx, invoice_id, now, false)
                 .await?
                 .ok_or(FinanceError::NotFound("invoice"))?;
             let dto = Self::load_invoice(&mut tx, invoice_id, today).await?;
@@ -954,7 +946,7 @@ impl FinanceService {
         if !db::delete_link(&mut tx, invoice_id, ledger_row_id).await? {
             return Err(FinanceError::NotFound("reconciliation"));
         }
-        db::recompute_invoice_status(&mut tx, invoice_id, now).await?;
+        db::recompute_invoice_status(&mut tx, invoice_id, now, false).await?;
         let dto = Self::load_invoice(&mut tx, invoice_id, today).await?;
         self.finish(tx, ctx, &[entity_event("finance.invoice.updated", &dto)])
             .await?;
@@ -1050,7 +1042,7 @@ impl FinanceService {
         Ok(dto)
     }
 
-    /// Deletes a ledger row; invoices it paid are re-derived (e.g. back to unpaid).
+    /// Deletes a ledger row; invoices it paid are re-derived (e.g. back to undefined).
     pub async fn delete_ledger_row(&self, id: Uuid, ctx: &MutationCtx) -> Res<()> {
         let today = self.today().await;
         let now = time::now();
@@ -1061,7 +1053,7 @@ impl FinanceService {
         db::delete_ledger_row(&mut tx, id).await?;
         let mut events = vec![entity_event("finance.ledger.deleted", &row)];
         for invoice_id in &row.linked_invoice_ids {
-            db::recompute_invoice_status(&mut tx, *invoice_id, now).await?;
+            db::recompute_invoice_status(&mut tx, *invoice_id, now, false).await?;
             let dto = Self::load_invoice(&mut tx, *invoice_id, today).await?;
             events.push(entity_event("finance.invoice.updated", &dto));
         }

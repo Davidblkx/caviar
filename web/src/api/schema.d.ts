@@ -2344,8 +2344,9 @@ export interface components {
             user_id?: string | null;
         };
         /**
-         * @description Body of `POST` and `PUT` (full replacement). `paid` / `partially_paid` follow from linked
-         *     ledger rows; only `undefined`, `unpaid` and `cancelled` can be set by hand.
+         * @description Body of `POST` and `PUT` (full replacement). Linked ledger rows make an invoice `paid` /
+         *     `partially_paid`; without any, `undefined`, `unpaid`, `paid` and `cancelled` can be set by
+         *     hand.
          */
         InvoiceInput: {
             /** Format: int64 */
@@ -2370,7 +2371,7 @@ export interface components {
         };
         /**
          * @description `undefined` is the default until a payment is linked (`paid` / `partially_paid`) or
-         *     the user marks it `unpaid` ("Not Paid"). `overdue` is derived: an `unpaid` invoice
+         *     the user marks it `unpaid` ("Not Paid") or `paid`. `overdue` is derived: an `unpaid` invoice
          *     whose due date has passed.
          * @enum {string}
          */

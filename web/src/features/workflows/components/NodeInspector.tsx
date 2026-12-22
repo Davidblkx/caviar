@@ -202,7 +202,7 @@ export default function NodeInspector({
               >
                 {(() => {
                   const raw = typeof node.data.input.status === "string" ? node.data.input.status : "";
-                  const known = raw === "" || raw === "undefined" || raw === "unpaid" || raw === "cancelled";
+                  const known = raw === "" || raw === "undefined" || raw === "unpaid" || raw === "paid" || raw === "cancelled";
                   return (
                     <select
                       className={inputClass}
@@ -220,6 +220,7 @@ export default function NodeInspector({
                       </option>
                       <option value="undefined">Undefined</option>
                       <option value="unpaid">Not Paid (unpaid)</option>
+                      <option value="paid">Paid</option>
                       <option value="cancelled">Cancelled</option>
                     </select>
                   );

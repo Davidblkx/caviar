@@ -39,7 +39,7 @@ str_enum!(MatchMode { Exact => "exact", Contains => "contains" });
 str_enum!(BudgetFrequency { Daily => "daily", Weekly => "weekly", Monthly => "monthly", Yearly => "yearly" });
 str_enum!(
     /// `undefined` is the default until a payment is linked (`paid` / `partially_paid`) or
-    /// the user marks it `unpaid` ("Not Paid"). `overdue` is derived: an `unpaid` invoice
+    /// the user marks it `unpaid` ("Not Paid") or `paid`. `overdue` is derived: an `unpaid` invoice
     /// whose due date has passed.
     InvoiceStatus {
         Undefined => "undefined",
@@ -282,8 +282,9 @@ pub struct InvoiceAllocationDto {
     pub description: String,
 }
 
-/// Body of `POST` and `PUT` (full replacement). `paid` / `partially_paid` follow from linked
-/// ledger rows; only `undefined`, `unpaid` and `cancelled` can be set by hand.
+/// Body of `POST` and `PUT` (full replacement). Linked ledger rows make an invoice `paid` /
+/// `partially_paid`; without any, `undefined`, `unpaid`, `paid` and `cancelled` can be set by
+/// hand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct InvoiceInput {
     pub provider: String,
@@ -303,8 +304,9 @@ pub struct InvoiceInput {
     pub user_id: Option<Uuid>,
     #[serde(default)]
     pub file_ids: Vec<Uuid>,
-    /// Manual status: `undefined`, `unpaid` or `cancelled`. `None` defaults to `undefined`
-    /// on create and keeps the current status on update. Rejected while payments are linked.
+    /// Manual status: `undefined`, `unpaid`, `paid` or `cancelled`. `None` defaults to
+    /// `undefined` on create and keeps the current status on update. Rejected while payments
+    /// are linked.
     #[serde(default)]
     pub status: Option<InvoiceStatus>,
 }
@@ -326,8 +328,8 @@ pub struct BulkUpdateInvoicesRequest {
     pub update_user: bool,
     #[serde(default)]
     pub user_id: Option<Uuid>,
-    /// Manual status: `undefined`, `unpaid` or `cancelled`. Rejected with `409` if any of the
-    /// invoices has linked payments.
+    /// Manual status: `undefined`, `unpaid`, `paid` or `cancelled`. Rejected with `409` if any
+    /// of the invoices has linked payments.
     #[serde(default)]
     pub status: Option<InvoiceStatus>,
 }

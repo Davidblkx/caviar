@@ -12,7 +12,7 @@ If `category_id` is omitted, Caviar automatically matches `provider` against you
 | `amount_cents` | `int` | Yes | — | Total amount in integer cents (e.g. `4990` for `49.90`, or `{{to_cents(extract.parsed.total)}}`). |
 | `invoice_date` | `string` | No | Today (configured timezone) | Issue date in `YYYY-MM-DD` format. |
 | `due_date` | `string` | No | `invoice_date` | Due date in `YYYY-MM-DD` format. |
-| `status` | `string` | No | `"undefined"` | Initial manual status: `"undefined"`, `"unpaid"` (Not Paid; becomes `overdue` past `due_date`) or `"cancelled"`. Setting `paid`/`partially_paid`/`overdue` is rejected: record payments with [`finance_consolidate_invoice`](finance_consolidate_invoice.md). |
+| `status` | `string` | No | `"undefined"` | Initial manual status: `"undefined"`, `"unpaid"` (Not Paid; becomes `overdue` past `due_date`), `"paid"` (received after it was already paid; sets `paid_at` to now) or `"cancelled"`. Setting `partially_paid`/`overdue` is rejected: they follow from payments and dates. |
 | `currency` | `string` | No | `general.default_currency` | 3-letter ISO currency code (e.g. `"EUR"`). |
 | `reference` | `string` | No | — | Invoice number or reference. |
 | `description` | `string` | No | — | Short description of what the invoice covers. |
@@ -74,6 +74,7 @@ Because `category_id` is omitted, Caviar automatically assigns the category conf
 
 ## Tips & Gotchas
 
+- **Already-paid invoices**: `"status": "paid"` records no payment (`paid_cents` stays `0`). Link the bank debit later with [`finance_consolidate_invoice`](finance_consolidate_invoice.md) or from the Invoices table. Creating it emits only `finance.invoice.created`, not `finance.invoice.paid`.
 - **Always use cents**: `49.90` must be passed as `4990`. Use `{{to_cents($total)}}` to safely convert decimal strings or floats without floating-point rounding bugs.
 - **Attach PDFs via `backup` first**: Passing raw workspace filenames to `file_ids` will fail—run [`backup`](backup.md) first and pass `{{backup.file_ids}}`.
 - **Debug runs**: This node **does** insert the invoice into SQLite during Debug runs (while suppressing `finance.invoice.created` when **Suppress emitted events** is checked).

@@ -50,7 +50,8 @@ export default function ConsolidationDrawer({ invoiceIds, onClose }: { invoiceId
 function Consolidation({ invoices, onClose }: { invoices: Invoice[]; onClose: () => void }) {
   const open = invoices.filter((i) => i.status !== "cancelled");
   const canPay = open.length === 1 && remainingCents(open[0]!) > 0;
-  const [mode, setMode] = useState<Mode>(canPay ? "pay" : "match");
+  // An invoice marked paid by hand most likely has its bank debit in the ledger already.
+  const [mode, setMode] = useState<Mode>(canPay && open[0]!.status !== "paid" ? "pay" : "match");
   const title = invoices.length === 1 ? `Pay / reconcile · ${invoices[0]!.provider}` : `Reconcile ${invoices.length} invoices`;
   const linked = invoices.filter((i) => i.allocations.length > 0);
 

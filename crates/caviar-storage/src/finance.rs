@@ -849,12 +849,13 @@ pub async fn insert_invoice(
     now: DateTime<Utc>,
 ) -> Res<Uuid> {
     let id = Uuid::now_v7();
-    let status = input.status.unwrap_or(InvoiceStatus::Undefined).as_str();
+    let status = input.status.unwrap_or(InvoiceStatus::Undefined);
+    let paid_at = (status == InvoiceStatus::Paid).then(|| fmt_ts(now));
     sqlx::query(
         "INSERT INTO invoices (id, provider, reference, description, amount_cents, currency,
-                               invoice_date, due_date, status, category_id, user_id, created_at,
-                               updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                               invoice_date, due_date, status, paid_at, category_id, user_id,
+                               created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(&input.provider)
@@ -864,7 +865,8 @@ pub async fn insert_invoice(
     .bind(&input.currency)
     .bind(fmt_date(input.invoice_date))
     .bind(fmt_date(input.due_date))
-    .bind(status)
+    .bind(status.as_str())
+    .bind(paid_at)
     .bind(opt_str(input.category_id))
     .bind(opt_str(input.user_id))
     .bind(fmt_ts(now))
@@ -956,14 +958,18 @@ pub async fn delete_invoice(conn: &mut Conn, id: Uuid) -> Res<bool> {
     delete_by_id(conn, "invoices", id).await
 }
 
-/// Derives an invoice's stored status from its payments (cancelled invoices are left
-/// alone) and keeps `paid_at` in step. Without payments, a manual `unpaid` is kept and
-/// anything else (including a just-unlinked `paid`) becomes `undefined`. Returns
-/// `(old, new)` stored statuses.
+/// Derives an invoice's stored status from its payments (cancelled invoices stay so) and
+/// keeps `paid_at` in step. Without payments, a manual `unpaid` is kept and anything else
+/// becomes `undefined`, except that `keep_manual_paid` decides about `paid`:
+/// - `true` after editing the invoice: it was marked paid by hand and stays paid.
+/// - `false` after payment links changed: its last payment is gone, so it is open again.
+///
+/// Returns `(old, new)` stored statuses.
 pub async fn recompute_invoice_status(
     conn: &mut Conn,
     id: Uuid,
     now: DateTime<Utc>,
+    keep_manual_paid: bool,
 ) -> Res<Option<(InvoiceStatus, InvoiceStatus)>> {
     let Some(row) = sqlx::query(
         "SELECT i.status, i.amount_cents, i.paid_at,
@@ -978,15 +984,16 @@ pub async fn recompute_invoice_status(
         return Ok(None);
     };
     let old: InvoiceStatus = parse_enum(&row, "status")?;
-    if old == InvoiceStatus::Cancelled {
-        return Ok(Some((old, old)));
-    }
     let amount: i64 = row.try_get("amount_cents")?;
     let paid: i64 = row.try_get("paid")?;
-    let new = if paid > 0 && paid >= amount {
+    let new = if old == InvoiceStatus::Cancelled {
+        InvoiceStatus::Cancelled
+    } else if paid > 0 && paid >= amount {
         InvoiceStatus::Paid
     } else if paid > 0 {
         InvoiceStatus::PartiallyPaid
+    } else if keep_manual_paid && old == InvoiceStatus::Paid {
+        InvoiceStatus::Paid
     } else if matches!(old, InvoiceStatus::Unpaid | InvoiceStatus::Overdue) {
         InvoiceStatus::Unpaid
     } else {

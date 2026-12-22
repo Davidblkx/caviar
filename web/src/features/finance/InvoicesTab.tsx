@@ -222,8 +222,16 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
                         {isOpen(i) && (
                           <Button size="sm" icon={Wallet} onClick={() => setReconciling([i.id])}>Pay / reconcile</Button>
                         )}
-                        {!isOpen(i) && i.allocations.length > 0 && (
-                          <Button size="sm" variant="ghost" icon={Link2} onClick={() => setReconciling([i.id])} aria-label={`Payments of ${i.provider}`} title="Linked payments" />
+                        {/* An invoice marked paid by hand can still get its bank debit linked. */}
+                        {!isOpen(i) && (i.allocations.length > 0 || i.status === "paid") && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={Link2}
+                            onClick={() => setReconciling([i.id])}
+                            aria-label={i.allocations.length > 0 ? `Payments of ${i.provider}` : `Link payment to ${i.provider}`}
+                            title={i.allocations.length > 0 ? "Linked payments" : "Link ledger payment"}
+                          />
                         )}
                         <Button
                           size="sm"

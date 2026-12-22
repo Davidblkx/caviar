@@ -138,13 +138,12 @@ fn ledger_row_output() -> Vec<NodeField> {
 
 // ======================================================================= invoices
 
-/// `status` as people may set it; the other statuses follow from payments and dates.
+/// `status` as people may set it; `partially_paid` and `overdue` follow from payments and
+/// dates.
 fn opt_manual_invoice_status(input: &RRValue) -> Result<Option<InvoiceStatus>, String> {
     match opt_enum::<InvoiceStatus>(input, "status")? {
-        Some(
-            other @ (InvoiceStatus::Paid | InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue),
-        ) => Err(format!(
-            "status `{}` cannot be set directly: use `undefined`, `unpaid` or `cancelled`",
+        Some(other @ (InvoiceStatus::PartiallyPaid | InvoiceStatus::Overdue)) => Err(format!(
+            "status `{}` cannot be set directly: use `undefined`, `unpaid`, `paid` or `cancelled`",
             other.as_str()
         )),
         status => Ok(status),
@@ -161,8 +160,8 @@ impl Node for CreateInvoice {
         "Create invoice",
         "Records an invoice. Without `category_id`, the category is looked up from the \
          provider mappings. Dates default to today; attach stored files via `file_ids`. \
-         `status` defaults to `undefined` and may be `undefined`, `unpaid` (Not Paid) or \
-         `cancelled`."
+         `status` defaults to `undefined` and may be `undefined`, `unpaid` (Not Paid), \
+         `paid` (already paid; the payment can be linked later) or `cancelled`."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -177,7 +176,7 @@ impl Node for CreateInvoice {
             field(
                 "status",
                 T::String,
-                "`undefined` (default), `unpaid` or `cancelled`",
+                "`undefined` (default), `unpaid`, `paid` or `cancelled`",
             ),
             field("currency", T::String, "ISO code (default from settings)"),
             field("reference", T::String, "Invoice number"),
@@ -235,8 +234,8 @@ impl Node for UpdateInvoice {
         "finance_update_invoice",
         "Update invoice",
         "Changes the given fields of an invoice; others are kept. `status` may be \
-         `undefined`, `unpaid` (Not Paid) or `cancelled`, and only while no payment is \
-         linked: payments are recorded with `finance_consolidate_invoice`."
+         `undefined`, `unpaid` (Not Paid), `paid` or `cancelled`, and only while no payment \
+         is linked: payments are recorded with `finance_consolidate_invoice`."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -245,7 +244,11 @@ impl Node for UpdateInvoice {
             field("amount_cents", T::Int, "Total in cents"),
             field("invoice_date", T::String, "YYYY-MM-DD"),
             field("due_date", T::String, "YYYY-MM-DD"),
-            field("status", T::String, "`undefined`, `unpaid` or `cancelled`"),
+            field(
+                "status",
+                T::String,
+                "`undefined`, `unpaid`, `paid` or `cancelled`",
+            ),
             field("category_id", T::String, "Category (\"\" clears)"),
             field("user_id", T::String, "Finance user (\"\" clears)"),
             field("description", T::String, "Description"),

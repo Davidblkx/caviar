@@ -213,7 +213,7 @@ pub fn builtin_events() -> Vec<EventCatalogEntry> {
         ),
         entry(
             "finance.invoice.paid",
-            "An invoice became fully paid",
+            "An invoice became fully paid or was marked paid",
             invoice_fields(),
         ),
         entry(

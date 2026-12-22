@@ -122,7 +122,7 @@ async fn invoice_nodes_find_update_and_consolidate() {
         step_error(
             &h,
             "finance_update_invoice",
-            json!({ "id": water["id"], "status": "paid" })
+            json!({ "id": water["id"], "status": "overdue" })
         )
         .await
         .contains("cannot be set")
@@ -229,6 +229,8 @@ async fn finance_create_invoice_accepts_manual_status() {
         // Not Paid past its due date reads as overdue.
         (json!("unpaid"), "2020-01-31", "overdue"),
         (json!("cancelled"), "2099-01-31", "cancelled"),
+        (json!("paid"), "2099-01-31", "paid"),
+        (json!("paid"), "2020-01-31", "paid"),
         (
             json!("{{if(is_after_today(\"2099-01-31\"), \"unpaid\", \"undefined\")}}"),
             "2099-01-31",
@@ -239,17 +241,99 @@ async fn finance_create_invoice_accepts_manual_status() {
         let (branch, created) = step(&h, "finance_create_invoice", input).await;
         assert_eq!(branch, "ok");
         assert_eq!(created["status"], expected, "{status} due {due_date}");
+        assert_eq!(created["paid_at"].is_string(), expected == "paid");
+        assert_eq!(created["paid_cents"], 0);
     }
 
     let finance = &h.engine.domain().finance;
     let before = finance.list_invoices(&Default::default()).await.unwrap();
-    for status in ["paid", "partially_paid", "overdue"] {
+    for status in ["partially_paid", "overdue"] {
         let input = invoice(json!(status), "2099-01-31");
         let error = step_error(&h, "finance_create_invoice", input).await;
         assert!(error.contains("cannot be set directly"), "{error}");
     }
     let after = finance.list_invoices(&Default::default()).await.unwrap();
     assert_eq!(after.len(), before.len(), "rejected invoices are not saved");
+}
+
+#[tokio::test]
+async fn finance_update_invoice_accepts_manual_paid() {
+    let h = harness().await;
+    let mut on_event = Vec::new();
+    for event in ["finance.invoice.paid", "finance.invoice.updated"] {
+        let echo = vec![node("echo", "end", json!({}), &[])];
+        on_event.push(h.workflow(event, &[event], echo).await);
+    }
+    // How many (`paid`, `updated`) events were emitted so far.
+    let events = async || {
+        (
+            h.history_of(on_event[0]).await.len(),
+            h.history_of(on_event[1]).await.len(),
+        )
+    };
+    let update = async |id: &Value, fields: Value| {
+        let mut input = json!({ "id": id });
+        let map = input.as_object_mut().unwrap();
+        map.extend(fields.as_object().unwrap().clone());
+        let (branch, out) = step(&h, "finance_update_invoice", input).await;
+        assert_eq!(branch, "ok");
+        out
+    };
+    let (_, invoice) = step(
+        &h,
+        "finance_create_invoice",
+        json!({ "provider": "Synthetic Gas", "amount_cents": 1000, "status": "unpaid" }),
+    )
+    .await;
+    let id = &invoice["id"];
+    assert!(invoice["paid_at"].is_null());
+
+    let paid = update(id, json!({ "status": "paid" })).await;
+    assert_eq!(
+        (&paid["status"], &paid["paid_cents"]),
+        (&json!("paid"), &json!(0))
+    );
+    assert!(paid["paid_at"].is_string());
+    assert_eq!(events().await, (1, 0));
+
+    // Editing other fields, or setting `paid` again, keeps the status and `paid_at`.
+    for fields in [
+        json!({ "description": "March", "amount_cents": 1100 }),
+        json!({ "provider": "Synthetic Gas & Co", "status": "paid" }),
+    ] {
+        let edited = update(id, fields).await;
+        assert_eq!(edited["status"], "paid");
+        assert_eq!(edited["paid_at"], paid["paid_at"]);
+    }
+    assert_eq!(events().await, (1, 2));
+
+    // Any other status clears `paid_at`.
+    for status in ["unpaid", "cancelled", "undefined"] {
+        update(id, json!({ "status": "paid" })).await;
+        let edited = update(id, json!({ "status": status })).await;
+        assert_eq!(edited["status"], status);
+        assert!(edited["paid_at"].is_null(), "{status}");
+    }
+    // It was already paid the first time, so only two of the three became paid.
+    assert_eq!(events().await, (3, 6));
+
+    // Linked payments decide the status.
+    let finance = &h.engine.domain().finance;
+    let account = finance
+        .create_account(from_value(json!({ "name": "Checking" })))
+        .await
+        .unwrap();
+    finance
+        .pay_invoice(
+            from_value(id.clone()),
+            from_value(json!({ "account_id": account.id, "amount_cents": 100 })),
+            &MutationCtx::api(),
+        )
+        .await
+        .unwrap();
+    let input = json!({ "id": id, "status": "paid" });
+    let error = step_error(&h, "finance_update_invoice", input).await;
+    assert!(error.contains("linked payments"), "{error}");
 }
 
 #[tokio::test]
