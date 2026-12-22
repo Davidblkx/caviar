@@ -308,6 +308,7 @@ dependencies = [
  "caviar-protocol",
  "caviar-storage",
  "chrono",
+ "chrono-tz",
  "csv",
  "futures-util",
  "reqwest",

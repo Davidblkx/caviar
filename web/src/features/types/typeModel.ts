@@ -255,7 +255,7 @@ export function expandTypeFields(typeId: string, types: TypesById, folders?: Fol
 export interface PromptFieldSpec {
   name: string;
   label: string;
-  field_type: "text" | "number" | "bool" | "select";
+  field_type: "text" | "number" | "bool" | "select" | "date" | "datetime";
   required: boolean;
   options?: string[];
   default?: unknown;

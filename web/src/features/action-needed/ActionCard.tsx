@@ -4,11 +4,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronRight, ExternalLink, Upload, X } from "lucide-react";
 import { ApiError, api, call, filesForm, postForm } from "../../api/client.ts";
 import { useJob } from "../../api/queries.ts";
-import { asPrompt, type JobSummary, type PromptField, type WaitingPrompt } from "../../api/types.ts";
+import { asPrompt, type JobSummary, type WaitingPrompt } from "../../api/types.ts";
 import { Button, Card, ErrorBanner, Field, JsonView, Spinner, inputClass, textareaClass } from "../../components/ui.tsx";
 import FileDropZone from "../../components/FileDropZone.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { relativeTime, shortId } from "../../lib/format.ts";
+import { initialPromptValue, promptInputProps } from "../../lib/promptFields.ts";
 
 /** One paused job: its prompt and the controls to answer it. */
 export default function ActionCard({ job, now }: { job: JobSummary; now: number }) {
@@ -152,11 +153,6 @@ function ValidationForm({ busy, onAnswer }: { busy: boolean; onAnswer: (approved
   );
 }
 
-function initialValue(f: PromptField): unknown {
-  if (f.default !== undefined && f.default !== null) return f.default;
-  return f.field_type === "bool" ? false : "";
-}
-
 function InputForm({
   prompt,
   busy,
@@ -170,7 +166,7 @@ function InputForm({
 }) {
   const fields = prompt.fields ?? [];
   const [values, setValues] = useState<Record<string, unknown>>(() =>
-    Object.fromEntries(fields.map((f) => [f.name, initialValue(f)])),
+    Object.fromEntries(fields.map((f) => [f.name, initialPromptValue(f)])),
   );
   const [touched, setTouched] = useState(false);
   const missing = fields.filter((f) => f.required && f.field_type !== "bool" && (values[f.name] === "" || values[f.name] === undefined));
@@ -216,8 +212,7 @@ function InputForm({
               ) : (
                 <input
                   className={inputClass}
-                  type={f.field_type === "number" ? "number" : "text"}
-                  step="any"
+                  {...promptInputProps(f)}
                   value={String(values[f.name] ?? "")}
                   onChange={(e) => set(e.target.value)}
                 />

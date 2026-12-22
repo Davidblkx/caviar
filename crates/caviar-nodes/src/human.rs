@@ -17,6 +17,8 @@ use caviar_core::node::{
     Node, NodeBranch, NodeCategory, NodeContext, NodeField, NodeFieldType as T, NodeOutcome,
     PromptFieldType, PromptInputField, PromptLink, UserPromptKind, UserPromptSpec,
 };
+use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone};
+use chrono_tz::Tz;
 use rr_value::RRValue;
 use serde::Deserialize;
 
@@ -159,8 +161,80 @@ fn input_fields(input: &RRValue) -> Result<Vec<PromptInputField>, String> {
     Ok(fields)
 }
 
+/// `YYYY-MM-DD`; an RFC 3339 timestamp becomes its calendar day in `tz`.
+fn coerce_date(field_name: &str, value: &RRValue, tz: Tz) -> Result<RRValue, String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .and_then(|s| {
+            NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().or_else(|| {
+                DateTime::parse_from_rfc3339(s)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&tz).date_naive())
+            })
+        })
+        .map(|date| RRValue::from(date.format("%Y-%m-%d").to_string()))
+        .ok_or_else(|| format!("`{field_name}` must be a date (YYYY-MM-DD)"))
+}
+
+/// Local date and time without an offset, as `<input type="datetime-local">` sends them.
+const NAIVE_DATETIME_FORMATS: [&str; 4] = [
+    "%Y-%m-%dT%H:%M",
+    "%Y-%m-%dT%H:%M:%S%.f",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%d %H:%M:%S%.f",
+];
+
+/// RFC 3339 in `tz` with whole seconds, like `now()`. Values without an offset are read as
+/// local time in `tz` (the earlier one when clocks go back).
+fn coerce_datetime(field_name: &str, value: &RRValue, tz: Tz) -> Result<RRValue, String> {
+    let bad = || format!("`{field_name}` must be a datetime (YYYY-MM-DDTHH:MM or RFC 3339)");
+    let s = value.as_str().map(str::trim).ok_or_else(bad)?;
+    let local = if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        dt.with_timezone(&tz)
+    } else {
+        let naive = NAIVE_DATETIME_FORMATS
+            .iter()
+            .find_map(|format| NaiveDateTime::parse_from_str(s, format).ok())
+            .ok_or_else(bad)?;
+        match tz.from_local_datetime(&naive) {
+            LocalResult::Single(dt) | LocalResult::Ambiguous(dt, _) => dt,
+            LocalResult::None => {
+                return Err(format!(
+                    "`{field_name}` is not a valid local datetime in timezone `{tz}`"
+                ));
+            }
+        }
+    };
+    Ok(RRValue::from(
+        local.to_rfc3339_opts(SecondsFormat::Secs, false),
+    ))
+}
+
+/// Puts `date` / `datetime` defaults in the form the pickers and the output use, so they
+/// pre-fill in `tz`. An invalid default is kept: it is reported on submission.
+fn normalize_defaults(fields: &mut [PromptInputField], tz: Tz) {
+    for field in fields {
+        if !matches!(
+            field.field_type,
+            PromptFieldType::Date | PromptFieldType::Datetime
+        ) {
+            continue;
+        }
+        field.default = field
+            .default
+            .take()
+            .filter(|v| !is_blank(v))
+            .map(|v| coerce(field, &v, tz).unwrap_or(v));
+    }
+}
+
+fn is_blank(value: &RRValue) -> bool {
+    value.is_none() || matches!(value, RRValue::String(s) if s.trim().is_empty())
+}
+
 /// Coerces a submitted value to the field's type.
-fn coerce(field: &PromptInputField, value: &RRValue) -> Result<RRValue, String> {
+fn coerce(field: &PromptInputField, value: &RRValue, tz: Tz) -> Result<RRValue, String> {
     let bad = || format!("`{}` must be a {:?} value", field.name, field.field_type).to_lowercase();
     match field.field_type {
         PromptFieldType::Text => match value {
@@ -199,19 +273,25 @@ fn coerce(field: &PromptInputField, value: &RRValue) -> Result<RRValue, String> 
                 field.options.join(", ")
             )),
         },
+        PromptFieldType::Date => coerce_date(&field.name, value, tz),
+        PromptFieldType::Datetime => coerce_datetime(&field.name, value, tz),
     }
 }
 
-fn collect_values(fields: &[PromptInputField], payload: &RRValue) -> Result<RRValue, String> {
+fn collect_values(
+    fields: &[PromptInputField],
+    payload: &RRValue,
+    tz: Tz,
+) -> Result<RRValue, String> {
     let submitted = payload.get("values").unwrap_or(payload);
     let mut values = RRValue::empty_map();
     for field in fields {
         let raw = submitted
             .get(&field.name)
-            .filter(|v| !v.is_none() && !matches!(v, RRValue::String(s) if s.trim().is_empty()))
+            .filter(|v| !is_blank(v))
             .or(field.default.as_ref());
         let value = match raw {
-            Some(raw) => coerce(field, raw)?,
+            Some(raw) => coerce(field, raw, tz)?,
             None if field.required => return Err(format!("`{}` is required", field.name)),
             None => RRValue::None,
         };
@@ -237,8 +317,8 @@ impl Node for AwaitInput {
         NodeCategory::Human
     }
     fn description(&self) -> &'static str {
-        "Pauses until a person fills in a form (text, number, bool or select fields). Outputs \
-         the typed values by field name."
+        "Pauses until a person fills in a form (text, number, bool, select, date or \
+         datetime fields). Outputs the typed values by field name."
     }
     fn inputs(&self) -> Vec<NodeField> {
         let mut inputs = common_inputs();
@@ -257,7 +337,10 @@ impl Node for AwaitInput {
                 let value_type = match f.field_type {
                     PromptFieldType::Number => T::Float,
                     PromptFieldType::Bool => T::Bool,
-                    PromptFieldType::Text | PromptFieldType::Select => T::String,
+                    PromptFieldType::Text
+                    | PromptFieldType::Select
+                    | PromptFieldType::Date
+                    | PromptFieldType::Datetime => T::String,
                 };
                 NodeField {
                     required: f.required,
@@ -271,7 +354,8 @@ impl Node for AwaitInput {
         ]
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
-        let fields = try_node!(input_fields(&input));
+        let mut fields = try_node!(input_fields(&input));
+        normalize_defaults(&mut fields, ctx.timezone);
         let mut prompt = try_node!(base_prompt(UserPromptKind::Input, &input));
         prompt.fields = fields.clone();
         let Some(payload) = &ctx.resume_payload else {
@@ -280,7 +364,7 @@ impl Node for AwaitInput {
         if is_cancelled(payload) {
             return NodeOutcome::next("cancelled", RRValue::empty_map());
         }
-        match collect_values(&fields, payload) {
+        match collect_values(&fields, payload, ctx.timezone) {
             Ok(values) => NodeOutcome::next("submitted", values),
             Err(error) => ask_again(prompt, error),
         }

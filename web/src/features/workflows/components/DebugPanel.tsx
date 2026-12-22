@@ -21,7 +21,6 @@ import {
   asTrace,
   type DebugAdvanceAction,
   type DebugJob,
-  type PromptField,
   type WaitingPrompt,
   type WorkflowDefinition,
 } from "../../../api/types.ts";
@@ -32,6 +31,7 @@ import StatusBadge from "../../../components/StatusBadge.tsx";
 import { useToast } from "../../../components/Toast.tsx";
 import { formatBytes } from "../../../lib/format.ts";
 import { useDebounced } from "../../../lib/hooks.ts";
+import { initialPromptValue, promptInputProps } from "../../../lib/promptFields.ts";
 import { useRunExport } from "../../jobs/runExport.ts";
 import { CreateTypeFromJsonButton } from "../../types/JsonImportDrawer.tsx";
 import JsonTreeViewer from "./JsonTreeViewer.tsx";
@@ -632,12 +632,7 @@ function InlineDebugPrompt({
   const [files, setFiles] = useState<File[]>([]);
   const fields = prompt.fields ?? [];
   const [values, setValues] = useState<Record<string, unknown>>(() =>
-    Object.fromEntries(
-      fields.map((f: PromptField) => [
-        f.name,
-        f.default !== undefined && f.default !== null ? f.default : f.field_type === "bool" ? false : "",
-      ]),
-    ),
+    Object.fromEntries(fields.map((f) => [f.name, initialPromptValue(f)])),
   );
 
   const send = async (fn: () => Promise<unknown>, okMsg: string) => {
@@ -759,8 +754,7 @@ function InlineDebugPrompt({
                     </select>
                   ) : (
                     <input
-                      type={f.field_type === "number" ? "number" : "text"}
-                      step="any"
+                      {...promptInputProps(f)}
                       required={f.required}
                       className={inputClass}
                       value={String(values[f.name] ?? "")}

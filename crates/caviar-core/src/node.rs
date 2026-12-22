@@ -207,6 +207,10 @@ pub enum PromptFieldType {
     Number,
     Bool,
     Select,
+    /// `YYYY-MM-DD`.
+    Date,
+    /// RFC 3339 in the configured `general.timezone`.
+    Datetime,
 }
 
 /// A form field requested by an `await_input` prompt.
@@ -715,5 +719,22 @@ mod tests {
         assert_eq!(json["fields"][0]["field_type"], "number");
         let back: UserPromptSpec = serde_json::from_value(json).unwrap();
         assert_eq!(back, prompt);
+    }
+
+    #[test]
+    fn prompt_field_types_use_snake_case_names() {
+        for (field_type, name) in [
+            (PromptFieldType::Text, "text"),
+            (PromptFieldType::Number, "number"),
+            (PromptFieldType::Bool, "bool"),
+            (PromptFieldType::Select, "select"),
+            (PromptFieldType::Date, "date"),
+            (PromptFieldType::Datetime, "datetime"),
+        ] {
+            let json = serde_json::to_value(field_type).unwrap();
+            assert_eq!(json, name);
+            let back: PromptFieldType = serde_json::from_value(json).unwrap();
+            assert_eq!(back, field_type);
+        }
     }
 }

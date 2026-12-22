@@ -37,10 +37,14 @@ All three tasks are independent and can be executed in any order (running them s
 
 | # | Task File | Depends On | Area | Done |
 |---|---|---|---|---|
-| 01 | [01-await-input-date-datetime.md](./01-await-input-date-datetime.md) | — | Add `date` and `datetime` field types to `await_input` (backend parsing/coercion in `ctx.timezone`, Studio editor, Action Needed & Debug Panel native pickers, tests & docs) (#24) | ☐ |
+| 01 | [01-await-input-date-datetime.md](./01-await-input-date-datetime.md) | — | Add `date` and `datetime` field types to `await_input` (backend parsing/coercion in `ctx.timezone`, Studio editor, Action Needed & Debug Panel native pickers, tests & docs) (#24) | ☑ |
 | 02 | [02-invoice-manual-paid-status.md](./02-invoice-manual-paid-status.md) | — | Allow manual `paid` invoice status across backend service/storage/nodes, Finance UI drawers/modals/table reconciliation, Studio dropdowns, tests & docs (#25) | ☐ |
 | 03 | [03-invoke-workflow-canvas-visual.md](./03-invoke-workflow-canvas-visual.md) | — | Expose `workflowsById` in `StudioContext` (`WorkflowStudioPage` & `TraceCanvas`) and render target workflow badge + quick-open link on `CaviarNodeCard` for `invoke_workflow` and `for_each` (#26) | ☐ |
 
 ## Implementation Notes (deviations from the task files)
 
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.10 is complete.*
+
+- **01**: The shared form helpers live in a new `web/src/lib/promptFields.ts` (not `format.ts`), with a `promptInputProps(field)` helper giving `type` / `step` to both forms.
+- **01**: Naive datetimes also accept fractional seconds (dropped in the output), since browsers may send them.
+- **01**: The picker shows whole minutes (`slice(0, 16)` as specified), so submitting a pre-filled `{{now()}}` unchanged drops its seconds; documented in `await_input.md`.

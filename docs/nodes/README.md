@@ -23,7 +23,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | Node | Key | Summary |
 |---|---|---|
 | [Await validation](await_validation.md) | `await_validation` | Pauses for an Approve / Reject decision with optional note |
-| [Await input](await_input.md) | `await_input` | Pauses for a person to fill out a typed form (text, number, bool, select) |
+| [Await input](await_input.md) | `await_input` | Pauses for a person to fill out a typed form (text, number, bool, select, date, datetime) |
 | [File upload](file_upload.md) | `file_upload` | Pauses for a person to upload one or more files into the job workspace |
 
 ## IO & External

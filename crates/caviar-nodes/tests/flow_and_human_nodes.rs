@@ -714,3 +714,125 @@ async fn human_nodes_pause_and_resume() {
         json!({ "files": [file("invoice.pdf")] })
     );
 }
+
+#[tokio::test]
+async fn await_input_date_and_datetime_fields() {
+    let h = harness().await;
+    h.set_config(json!({ "general": { "timezone": "Europe/Lisbon" } }))
+        .await;
+    let form = async |name: &str, fields: Value| {
+        h.workflow(
+            name,
+            &[],
+            vec![
+                node(
+                    "ask",
+                    "await_input",
+                    json!({ "title": "When", "message": "Pick", "fields": fields }),
+                    &[("submitted", "done")],
+                ),
+                node("done", "end", json!({}), &[]),
+            ],
+        )
+        .await
+    };
+    let wf = form(
+        "dates",
+        json!([
+            { "name": "day", "label": "Day", "field_type": "date", "required": true },
+            { "name": "at", "label": "At", "field_type": "datetime" },
+        ]),
+    )
+    .await;
+
+    // Accepted formats come out in the configured timezone (UTC+1 in June).
+    for (day, at, out_day, out_at) in [
+        (
+            json!("2026-12-22"),
+            json!("2026-06-15T14:30"),
+            "2026-12-22",
+            json!("2026-06-15T14:30:00+01:00"),
+        ),
+        (
+            json!("2026-06-15T23:30:00Z"),
+            json!("2026-06-15T14:30:45"),
+            "2026-06-16",
+            json!("2026-06-15T14:30:45+01:00"),
+        ),
+        (
+            json!(" 2026-12-22 "),
+            json!("2026-12-22T14:30:00.750-05:00"),
+            "2026-12-22",
+            json!("2026-12-22T19:30:00+00:00"),
+        ),
+        // Clocks go back: the earlier of the two 01:30s.
+        (
+            json!("2026-10-25"),
+            json!("2026-10-25T01:30"),
+            "2026-10-25",
+            json!("2026-10-25T01:30:00+01:00"),
+        ),
+        (json!("2026-12-22"), json!(""), "2026-12-22", Value::Null),
+    ] {
+        let job = h.run(wf, json!({})).await;
+        h.resume(job, json!({ "values": { "day": day, "at": at } }))
+            .await;
+        assert_eq!(h.output(job).await, json!({ "day": out_day, "at": out_at }));
+    }
+
+    // Anything else asks again.
+    let job = h.run(wf, json!({})).await;
+    let bad_day = "`day` must be a date (YYYY-MM-DD)";
+    let bad_at = "`at` must be a datetime (YYYY-MM-DDTHH:MM or RFC 3339)";
+    for (values, error) in [
+        (json!({ "day": "22/12/2026" }), bad_day),
+        (json!({ "day": 20261222 }), bad_day),
+        (json!({ "day": "2026-02-30" }), bad_day),
+        (json!({ "day": "2026-12-22", "at": "not-a-date" }), bad_at),
+        (json!({ "day": "2026-12-22", "at": "2026-12-22" }), bad_at),
+        // Clocks go forward: 01:30 does not exist.
+        (
+            json!({ "day": "2026-12-22", "at": "2026-03-29T01:30" }),
+            "`at` is not a valid local datetime in timezone `Europe/Lisbon`",
+        ),
+        (json!({ "day": " " }), "`day` is required"),
+    ] {
+        h.resume(job, json!({ "values": values })).await;
+        assert_eq!(h.prompt(job).await["details"]["error"], error);
+    }
+
+    // Defaults reach the form in the configured timezone and are used for blank answers.
+    let wf = form(
+        "date defaults",
+        json!([
+            { "name": "day", "label": "Day", "field_type": "date", "default": "{{$input.at}}" },
+            { "name": "at", "label": "At", "field_type": "datetime", "default": "{{$input.at}}" },
+            { "name": "current", "label": "Now", "field_type": "datetime", "default": "{{now()}}" },
+            { "name": "blank", "label": "Blank", "field_type": "date", "default": " " },
+        ]),
+    )
+    .await;
+    let job = h.run(wf, json!({ "at": "2026-06-15T23:30:10Z" })).await;
+    let prompt = h.prompt(job).await;
+    let default = |i: usize| prompt["fields"][i]["default"].clone();
+    assert_eq!(default(0), "2026-06-16");
+    assert_eq!(default(1), "2026-06-16T00:30:10+01:00");
+    let current = default(2).as_str().unwrap().to_owned();
+    assert_eq!(current.len(), "2026-06-16T00:30:10+01:00".len());
+    assert_eq!(default(3), Value::Null);
+    h.resume(
+        job,
+        json!({ "values": { "day": "", "current": current.as_str() } }),
+    )
+    .await;
+    assert_eq!(
+        h.output(job).await,
+        json!({ "day": "2026-06-16", "at": "2026-06-16T00:30:10+01:00", "current": current, "blank": null })
+    );
+
+    // An invalid default does not stop the prompt; it is reported when submitted.
+    let job = h.run(wf, json!({ "at": "soon" })).await;
+    assert_eq!(h.prompt(job).await["fields"][0]["default"], "soon");
+    h.resume(job, json!({ "values": {} })).await;
+    assert_eq!(h.prompt(job).await["details"]["error"], bad_day);
+}

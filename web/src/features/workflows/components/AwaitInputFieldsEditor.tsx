@@ -18,7 +18,15 @@ const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "number", label: "Number" },
   { value: "bool", label: "Checkbox" },
   { value: "select", label: "Select" },
+  { value: "date", label: "Date" },
+  { value: "datetime", label: "Date & time" },
 ];
+
+function defaultPlaceholder(type: FieldType): string {
+  if (type === "date") return "Default (YYYY-MM-DD or {{today()}})";
+  if (type === "datetime") return "Default (YYYY-MM-DDTHH:MM, RFC 3339, or {{now()}})";
+  return "Default (optional, may use {{…}})";
+}
 
 interface Row {
   key: number;
@@ -202,7 +210,7 @@ export default function AwaitInputFieldsEditor({
                   })
                 }
                 scope={scope}
-                placeholder="Default (optional, may use {{…}})"
+                placeholder={defaultPlaceholder(r.field.field_type)}
                 ariaLabel={`Field ${i + 1} default`}
                 editorTitle={`${names[i] || `Field ${i + 1}`} default`}
               />
