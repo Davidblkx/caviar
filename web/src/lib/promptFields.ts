@@ -22,7 +22,7 @@ function toDateTimeLocalValue(value: unknown): string {
 export function initialPromptValue(f: PromptField): unknown {
   switch (f.field_type) {
     case "bool":
-      return Boolean(f.default ?? false);
+      return f.default === true || f.default === "true";
     case "date":
       return toDateInputValue(f.default);
     case "datetime":

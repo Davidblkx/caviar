@@ -20,6 +20,7 @@ import {
   isOpen,
   ownerQuery,
   plural,
+  remainingCents,
   useCategories,
   useDefaultCurrency,
   useFinanceAction,
@@ -87,7 +88,7 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
   const rows = invoices.data ?? [];
   // Only invoices still on screen can stay selected.
   const chosen = rows.filter((i) => selected.has(i.id));
-  const chosenOpen = chosen.filter(isOpen);
+  const chosenReconcilable = chosen.filter((i) => i.status !== "cancelled" && remainingCents(i) > 0);
   const toggle = (id: string) =>
     setSelected((s) => {
       const next = new Set(s);
@@ -130,9 +131,9 @@ export default function InvoicesTab({ owner }: { owner: Owner }) {
         </select>
         <input className={inputCls("w-52")} placeholder="Search provider" value={provider} onChange={(e) => { setProvider(e.target.value); setPage(0); setSelected(new Set()); }} aria-label="Search provider" />
         <div className="ml-auto flex flex-wrap justify-end gap-2">
-          {chosenOpen.length > 0 && (
-            <Button icon={Link2} onClick={() => setReconciling(chosenOpen.map((i) => i.id))}>
-              Reconcile selected ({chosenOpen.length})
+          {chosenReconcilable.length > 0 && (
+            <Button icon={Link2} onClick={() => setReconciling(chosenReconcilable.map((i) => i.id))}>
+              Reconcile selected ({chosenReconcilable.length})
             </Button>
           )}
           {chosen.length > 0 && (
