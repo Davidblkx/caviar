@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { AlertTriangle, HelpCircle } from "lucide-react";
+import { AlertTriangle, CornerDownRight, ExternalLink, HelpCircle } from "lucide-react";
+import { Link } from "react-router-dom";
 import { CATEGORY_META, useStudio, type NodeOverlay } from "../studioContext.ts";
 import { INPUT_HANDLE, ON_ERROR, branchesFor, type StudioNode } from "../graphUtils.ts";
 
@@ -97,6 +98,7 @@ function CaviarNodeCard({ id, data, selected }: NodeProps<StudioNode>) {
           !entry && <span className="text-[10px] text-accent-red">unknown node</span>
         )}
       </div>
+      {(data.node_key === "invoke_workflow" || data.node_key === "for_each") && <SubWorkflowStrip workflowId={data.input.workflow_id} />}
       {(branches.length > 0 || !isEntry) && (
         <div className="flex flex-col border-t border-subtle py-1">
           {branches.map((b) => (
@@ -104,6 +106,47 @@ function CaviarNodeCard({ id, data, selected }: NodeProps<StudioNode>) {
           ))}
           <BranchRow handle={ON_ERROR} label="on error" readOnly={readOnly} muted />
         </div>
+      )}
+    </div>
+  );
+}
+
+/** The workflow an `invoke_workflow` / `for_each` node runs, with a link to open it. */
+function SubWorkflowStrip({ workflowId }: { workflowId: unknown }) {
+  const { workflowsById } = useStudio();
+  const targetId = typeof workflowId === "string" ? workflowId.trim() : "";
+  const target = workflowsById?.get(targetId);
+  return (
+    <div className="mx-2.5 mb-2 flex items-center gap-1.5 rounded border border-subtle/80 bg-canvas/70 px-2 py-1 text-[11px]">
+      <CornerDownRight className="size-3 shrink-0 text-muted" aria-hidden />
+      {!targetId ? (
+        <span className="min-w-0 flex-1 truncate text-muted italic">No workflow selected</span>
+      ) : targetId.includes("{{") ? (
+        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-primary" title={targetId}>
+          {targetId}
+        </span>
+      ) : target ? (
+        <>
+          <span className="min-w-0 flex-1 truncate font-medium text-primary" title={target.name}>
+            {target.name}
+          </span>
+          <Link
+            to={`/workflows/${target.id}`}
+            className="nodrag nopan flex size-4 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-accent-blue"
+            title={`Open ${target.name}`}
+            aria-label={`Open workflow ${target.name}`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ExternalLink className="size-3" aria-hidden />
+          </Link>
+        </>
+      ) : workflowsById ? (
+        <span className="min-w-0 flex-1 truncate text-accent-red" title={`Missing workflow: ${targetId}`}>
+          Deleted workflow
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted">…</span>
       )}
     </div>
   );

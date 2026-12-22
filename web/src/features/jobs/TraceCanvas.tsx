@@ -16,6 +16,7 @@ import type {
   TraceEntry,
   WorkflowDefinition,
 } from "../../api/types.ts";
+import { useWorkflowsById } from "../../api/queries.ts";
 import CaviarNodeCard from "../workflows/components/CaviarNodeCard.tsx";
 import { StudioContext, type NodeOverlay } from "../workflows/studioContext.ts";
 import {
@@ -143,14 +144,16 @@ export default function TraceCanvas({
       }),
     [graph.edges, results, overlay, live],
   );
+  const workflowsById = useWorkflowsById();
   const ctx = useMemo(
     () => ({
       catalog: new Map(catalog.map((c) => [c.key, c])),
       issuesByNode: new Map(),
       readOnly: true,
       overlay,
+      workflowsById,
     }),
-    [catalog, overlay],
+    [catalog, overlay, workflowsById],
   );
   const wrapper = useRef<HTMLDivElement>(null);
   if (graph.nodes.length === 0)

@@ -1,9 +1,10 @@
 // Query hooks and cache keys. Keys start with the domain the SSE stream invalidates:
 // "jobs", "history", "finance", "packages", "tickets".
 
+import { useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, call } from "./client.ts";
-import type { EventCategory, HistoryStatus, JobStatus, PackageStatus, TicketEventStatus } from "./types.ts";
+import type { EventCategory, HistoryStatus, JobStatus, PackageStatus, TicketEventStatus, WorkflowSummary } from "./types.ts";
 
 export interface JobFilter {
   status?: JobStatus;
@@ -119,6 +120,12 @@ export function useWorkflows() {
     queryKey: ["workflows"],
     queryFn: () => call(api.GET("/api/v1/workflows")),
   });
+}
+
+/** Workflows by id, or `undefined` until they are loaded. */
+export function useWorkflowsById(): Map<string, WorkflowSummary> | undefined {
+  const { data } = useWorkflows();
+  return useMemo(() => data && new Map(data.map((w) => [w.id, w])), [data]);
 }
 
 export function useWorkflow(id: string | undefined) {

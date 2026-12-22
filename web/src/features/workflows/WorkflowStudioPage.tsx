@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import "./flow.css";
 import { api, call, ApiError, errorMessage } from "../../api/client.ts";
-import { useEventCatalog, useNodeCatalog, useWorkflow } from "../../api/queries.ts";
+import { useEventCatalog, useNodeCatalog, useWorkflow, useWorkflowsById } from "../../api/queries.ts";
 import {
   asResults,
   type DebugJob,
@@ -386,6 +386,7 @@ function StudioEditor({
     }
   };
 
+  const workflowsById = useWorkflowsById();
   const studio = useMemo(
     () => ({
       catalog: catalogMap,
@@ -395,9 +396,10 @@ function StudioEditor({
       onToggleBreakpoint: toggleBreakpoint,
       debugResults,
       typesById,
+      workflowsById,
       onOpenTypeEditor: openTypeEditor,
     }),
-    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults, typesById, openTypeEditor],
+    [catalogMap, issuesByNode, debugOverlay, breakpoints, toggleBreakpoint, debugResults, typesById, workflowsById, openTypeEditor],
   );
 
   // ---------------------------------------------------------------- graph edits

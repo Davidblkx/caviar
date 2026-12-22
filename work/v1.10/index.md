@@ -39,7 +39,7 @@ All three tasks are independent and can be executed in any order (running them s
 |---|---|---|---|---|
 | 01 | [01-await-input-date-datetime.md](./01-await-input-date-datetime.md) | — | Add `date` and `datetime` field types to `await_input` (backend parsing/coercion in `ctx.timezone`, Studio editor, Action Needed & Debug Panel native pickers, tests & docs) (#24) | ☑ |
 | 02 | [02-invoice-manual-paid-status.md](./02-invoice-manual-paid-status.md) | — | Allow manual `paid` invoice status across backend service/storage/nodes, Finance UI drawers/modals/table reconciliation, Studio dropdowns, tests & docs (#25) | ☑ |
-| 03 | [03-invoke-workflow-canvas-visual.md](./03-invoke-workflow-canvas-visual.md) | — | Expose `workflowsById` in `StudioContext` (`WorkflowStudioPage` & `TraceCanvas`) and render target workflow badge + quick-open link on `CaviarNodeCard` for `invoke_workflow` and `for_each` (#26) | ☐ |
+| 03 | [03-invoke-workflow-canvas-visual.md](./03-invoke-workflow-canvas-visual.md) | — | Expose `workflowsById` in `StudioContext` (`WorkflowStudioPage` & `TraceCanvas`) and render target workflow badge + quick-open link on `CaviarNodeCard` for `invoke_workflow` and `for_each` (#26) | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -52,3 +52,4 @@ All three tasks are independent and can be executed in any order (running them s
 - **02**: Creating an invoice as `paid` emits only `finance.invoice.created` (documented); `finance.invoice.paid` is for updates and payments.
 - **02**: Reconciling a manually-paid invoice with only part of its amount makes it `partially_paid` and clears `paid_at`, as linked payments decide the status.
 - **02**: Also updated the DTO docs (regenerated `openapi.json` / `schema.d.ts`), the `finance.invoice.paid` event description and `finance_find_invoices.md`.
+- **03**: The map is built by a shared `useWorkflowsById()` hook in `api/queries.ts`, used by both `WorkflowStudioPage` and `TraceCanvas`, instead of repeating the `useMemo` in each.

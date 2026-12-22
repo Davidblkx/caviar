@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { CustomType, CustomTypeKind, NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue } from "../../api/types.ts";
+import type { CustomType, CustomTypeKind, NodeCatalogEntry, NodeCategory, NodeResults, ValidationIssue, WorkflowSummary } from "../../api/types.ts";
 import { GitBranch, Package, Plug, Ticket, UserCheck, Wallet, type LucideIcon } from "lucide-react";
 
 /** A type open in Studio's docked pane: an existing one, or a new one being written. */
@@ -28,6 +28,8 @@ export interface StudioContextValue {
   debugResults?: NodeResults;
   /** Global Complex Types by id, for typed outputs and `$input` hints. */
   typesById?: Map<string, CustomType>;
+  /** Workflows by id once loaded, for the target shown on `invoke_workflow` / `for_each` cards. */
+  workflowsById?: Map<string, WorkflowSummary>;
   /** Opens a type in Studio's non-modal docked pane. Returns false if the user cancelled. */
   onOpenTypeEditor?: (entry: DockedTypeEntry) => boolean | void;
 }
