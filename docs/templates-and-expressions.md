@@ -58,6 +58,7 @@ Ordered from highest to lowest precedence:
 | `trim(str)` | 1 | Strip leading and trailing whitespace | `trim($merchant)` |
 | `to_cents(val)` | 1 | Parses exact integer cents from numbers or formatted strings (`"12.34"`, `"1.234,56"`, `"€49,90"`, `"11.99€."`). Trailing punctuation is ignored; malformed groupings like `"11.99.5"` are errors. Integers are treated as whole units (`12` → `1200`), so never apply it to a value that is already in cents | `to_cents($total)` → `4990` |
 | `get(collection, key)` | 2 | Looks up a dynamic key in a map, or a 0-based index in an array; `null` when missing (or when either side is `null`) | `get(cats.by_name, classify.choice)` |
+| `concat(a, b, ...)` | 1+ | Concatenates values into a single string (numbers/booleans as text, arrays/maps as JSON, `null` as empty) | `concat("INV-", $reference)`, `map($files, "concat(\"file_\", $item.id)")` |
 | `regex_extract(str, pattern[, group])` | 2–3 | Extracts the first match (or capture group index, default `1` if a group exists else `0`), or `null` if no match | `regex_extract($subject, "Order #(\\d+)", 1)` |
 
 `if(...)` evaluates only the branch it returns, so `if(exists($vendor), lower($vendor), "unknown")` is safe when `$vendor` is `null`. The condition must be `true` or `false`: anything else, including `null`, is a type error, so use a comparison, `exists(...)` or `is_empty(...)` for values that may be missing. Chain conditions by nesting: `if($amount > 100, "high", if($amount > 50, "mid", "low"))`.

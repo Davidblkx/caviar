@@ -142,6 +142,7 @@ pub enum Func {
     Lower,
     Upper,
     Trim,
+    Concat,
     ToCents,
     RegexExtract,
     First,
@@ -248,6 +249,14 @@ const CATALOG: &[ExprFunctionMeta] = &[
         signature: "trim(text)",
         description: "Strips leading and trailing whitespace.",
         example: "trim($name)",
+    },
+    ExprFunctionMeta {
+        func: Func::Concat,
+        name: "concat",
+        category: "string",
+        signature: "concat(a, b, ...)",
+        description: "Concatenates one or more values into a single string. Numbers and booleans are formatted as text; `null` is treated as empty.",
+        example: "concat(\"INV-\", $reference)",
     },
     ExprFunctionMeta {
         func: Func::RegexExtract,
@@ -419,6 +428,7 @@ impl Func {
             | Self::Find
             | Self::Join => (2, 2),
             Self::RegexExtract => (2, 3),
+            Self::Concat => (1, usize::MAX),
             _ => (1, 1),
         }
     }
@@ -846,6 +856,8 @@ impl Parser {
                 if args.len() < min || args.len() > max {
                     let expected = if min == max {
                         min.to_string()
+                    } else if max == usize::MAX {
+                        format!("at least {min}")
                     } else {
                         format!("{min} to {max}")
                     };
@@ -1087,6 +1099,7 @@ fn call(func: Func, args: &[Expr], scope: &InterpolationScope<'_>) -> Result<RRV
         Func::Lower => RRValue::from(as_str(arg(0), "lower")?.to_lowercase()),
         Func::Upper => RRValue::from(as_str(arg(0), "upper")?.to_uppercase()),
         Func::Trim => RRValue::from(as_str(arg(0), "trim")?.trim()),
+        Func::Concat => RRValue::from(values.iter().map(render).collect::<String>()),
         Func::ToCents => RRValue::Int(to_cents(arg(0))?),
         Func::RegexExtract => {
             let text = as_str(arg(0), "regex_extract")?;
@@ -1772,7 +1785,7 @@ mod tests {
     #[test]
     fn catalog_documents_every_function() {
         let catalog = Func::catalog();
-        assert_eq!(catalog.len(), 27);
+        assert_eq!(catalog.len(), 28);
         let names: std::collections::HashSet<_> = catalog.iter().map(|m| m.name).collect();
         assert_eq!(names.len(), catalog.len(), "duplicate names");
         for meta in catalog {
@@ -1787,6 +1800,37 @@ mod tests {
             assert!(meta.example.contains(&format!("{}(", meta.name)));
             parse_expr(meta.example).unwrap_or_else(|e| panic!("{}: {e}", meta.example));
         }
+    }
+
+    #[test]
+    fn concat_renders_every_argument_as_text() {
+        let f = Fixture::new();
+        for (src, expected) in [
+            (r#"concat("a", "b")"#, "ab"),
+            (r#"concat("INV-", $name, "-", $a)"#, "INV-Ana-1"),
+            ("concat(42)", "42"),
+            ("concat(null)", ""),
+            (r#"concat("x", $missing, "y")"#, "xy"),
+            (
+                r#"concat("Order #", 12, " (", null, true, ") ", $amount)"#,
+                "Order #12 (true) 12.5",
+            ),
+            // Arrays and maps as JSON, like in a mixed template.
+            (r#"concat("tags: ", $input.tags)"#, r#"tags: ["x","y"]"#),
+            ("concat({k: 1})", r#"{"k":1}"#),
+            (r#"if(concat($a, $b) == "12", concat("yes"), "no")"#, "yes"),
+        ] {
+            assert_eq!(f.eval(src), Ok(RRValue::from(expected)), "{src}");
+        }
+        assert_eq!(
+            f.eval(r#"map([{id: 1}, {id: "b"}], "concat(\"file_\", $item.id)")"#),
+            Ok(rr_value!(["file_1", "file_b"]))
+        );
+        let err = parse_expr("concat()").unwrap_err().to_string();
+        assert!(
+            err.contains("`concat` takes at least 1 argument(s), got 0"),
+            "{err}"
+        );
     }
 
     #[test]

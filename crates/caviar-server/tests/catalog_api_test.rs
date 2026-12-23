@@ -151,7 +151,7 @@ async fn expression_functions_are_listed() {
     assert_eq!(res.status, StatusCode::OK);
     let body = res.json();
     let functions = body.as_array().unwrap();
-    assert_eq!(functions.len(), 27);
+    assert_eq!(functions.len(), 28);
     for f in functions {
         for key in ["name", "category", "signature", "description", "example"] {
             assert!(!f[key].as_str().unwrap().is_empty(), "{f}: {key}");
