@@ -61,3 +61,35 @@ export function Pill({ children, tone = "muted" }: { children: React.ReactNode; 
 }
 
 export const confirmDelete = (what: string) => window.confirm(`Delete ${what}? This cannot be undone.`);
+
+/** A field that only applies once ticked. */
+export function OptIn({
+  label,
+  checked,
+  onChange,
+  disabledReason,
+  children,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabledReason?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className={`flex items-center gap-2 text-[13px] ${disabledReason ? "cursor-not-allowed text-muted" : "cursor-pointer text-bright"}`}>
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={!!disabledReason}
+          onChange={(e) => onChange(e.target.checked)}
+          className="accent-[var(--accent-blue)]"
+        />
+        {label}
+      </label>
+      {disabledReason && <p className="pl-5 text-xs text-accent-amber">{disabledReason}</p>}
+      {checked && !disabledReason && <div className="flex flex-col gap-1 pl-5">{children}</div>}
+    </div>
+  );
+}

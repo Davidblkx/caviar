@@ -1176,6 +1176,54 @@ pub async fn update_ledger_row(
     Ok(res.rows_affected() > 0)
 }
 
+/// Fields to change on several ledger rows; `None` leaves a field as it is.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LedgerBulkPatch {
+    pub kind: Option<LedgerKind>,
+    /// `Some(None)` clears the category.
+    pub category_id: Option<Option<Uuid>>,
+    /// `Some(None)` makes the row shared.
+    pub user_id: Option<Option<Uuid>>,
+    pub account_id: Option<Uuid>,
+    /// `Some(None)` clears the card.
+    pub credit_card_id: Option<Option<Uuid>>,
+    pub excluded_from_budget: Option<bool>,
+}
+
+/// Applies `patch` to one ledger row. Returns `false` if the row does not exist.
+pub async fn patch_ledger_row(
+    conn: &mut Conn,
+    id: Uuid,
+    patch: &LedgerBulkPatch,
+    now: DateTime<Utc>,
+) -> Res<bool> {
+    let res = sqlx::query(
+        "UPDATE ledger_rows
+         SET kind = COALESCE(?1, kind),
+             category_id = CASE WHEN ?2 THEN ?3 ELSE category_id END,
+             user_id = CASE WHEN ?4 THEN ?5 ELSE user_id END,
+             account_id = COALESCE(?6, account_id),
+             credit_card_id = CASE WHEN ?7 THEN ?8 ELSE credit_card_id END,
+             excluded_from_budget = COALESCE(?9, excluded_from_budget),
+             updated_at = ?10
+         WHERE id = ?11",
+    )
+    .bind(patch.kind.map(LedgerKind::as_str))
+    .bind(patch.category_id.is_some())
+    .bind(opt_str(patch.category_id.flatten()))
+    .bind(patch.user_id.is_some())
+    .bind(opt_str(patch.user_id.flatten()))
+    .bind(opt_str(patch.account_id))
+    .bind(patch.credit_card_id.is_some())
+    .bind(opt_str(patch.credit_card_id.flatten()))
+    .bind(patch.excluded_from_budget)
+    .bind(fmt_ts(now))
+    .bind(id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn delete_ledger_row(conn: &mut Conn, id: Uuid) -> Res<bool> {
     delete_by_id(conn, "ledger_rows", id).await
 }

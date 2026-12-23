@@ -1550,3 +1550,144 @@ async fn bulk_invoice_update_and_delete() {
         (1, &ids[1])
     );
 }
+
+#[tokio::test]
+async fn bulk_ledger_update_and_delete() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let main = api.account().await;
+    let savings = api
+        .id_of(&format!("{f}/accounts"), json!({ "name": "Savings" }))
+        .await;
+    let card = api
+        .id_of(&format!("{f}/credit-cards"), json!({ "name": "Visa" }))
+        .await;
+    let ana = api
+        .id_of(&format!("{f}/users"), json!({ "name": "Ana" }))
+        .await;
+    let cat = api
+        .id_of(&format!("{f}/categories"), json!({ "name": "Home" }))
+        .await;
+    let mut ids = Vec::new();
+    for fingerprint in ["one", "two", "three"] {
+        let row = api
+            .expense(&main, 1000, json!({ "external_fingerprint": fingerprint }))
+            .await;
+        ids.push(row["id"].clone());
+    }
+    let bulk = |action: &'static str, body: Value| {
+        let api = &api;
+        async move {
+            let uri = format!("/api/v1/finance/ledger/bulk-{action}");
+            let (status, body) = api.call(Method::POST, &uri, Some(body)).await;
+            (status.as_u16(), body["affected"].as_u64())
+        }
+    };
+    // The given field of every row, in creation order.
+    let field = |name: &'static str| {
+        let (api, ids) = (&api, &ids);
+        async move {
+            let mut out = Vec::new();
+            for id in ids {
+                let uri = format!("/api/v1/finance/ledger/{}", id.as_str().unwrap());
+                out.push(api.get(&uri).await[name].clone());
+            }
+            Value::from(out)
+        }
+    };
+    let ok = (200, Some(3));
+
+    let res = bulk(
+        "update",
+        json!({ "ledger_row_ids": ids, "kind": "transfer_out", "account_id": savings,
+                "update_category": true, "category_id": cat,
+                "update_user": true, "user_id": ana,
+                "update_credit_card": true, "credit_card_id": card,
+                "excluded_from_budget": true }),
+    )
+    .await;
+    assert_eq!(res, ok);
+    let all = |v: Value| json!([v, v, v]);
+    assert_eq!(field("kind").await, all(json!("transfer_out")));
+    assert_eq!(field("account_id").await, all(json!(savings)));
+    assert_eq!(field("category_id").await, all(json!(cat)));
+    assert_eq!(field("user_id").await, all(json!(ana)));
+    assert_eq!(field("credit_card_id").await, all(json!(card)));
+    assert_eq!(field("excluded_from_budget").await, all(json!(true)));
+    assert_eq!(field("amount_cents").await, all(json!(1000)));
+
+    // Clearing leaves the other fields alone, and repeated ids count once.
+    let repeated: Vec<_> = ids.iter().chain(&ids).collect();
+    let res = bulk(
+        "update",
+        json!({ "ledger_row_ids": repeated, "update_category": true, "update_user": true,
+                "update_credit_card": true, "excluded_from_budget": false }),
+    )
+    .await;
+    assert_eq!(res, ok);
+    for cleared in ["category_id", "user_id", "credit_card_id"] {
+        assert_eq!(field(cleared).await, all(Value::Null), "{cleared}");
+    }
+    assert_eq!(field("excluded_from_budget").await, all(json!(false)));
+    assert_eq!(field("kind").await, all(json!("transfer_out")));
+    assert_eq!(field("account_id").await, all(json!(savings)));
+
+    // The last row pays an invoice: it can only be a kind that pays.
+    let invoice = api.invoice("Card bill", 1000).await;
+    api.reconcile(
+        json!([{ "invoice_id": invoice["id"], "ledger_row_id": ids[2],
+                           "allocated_cents": 1000 }]),
+    )
+    .await;
+    for kind in ["income", "transfer_in"] {
+        let body = json!({ "ledger_row_ids": ids, "kind": kind, "excluded_from_budget": true });
+        assert_eq!(bulk("update", body).await.0, 409, "{kind}");
+    }
+    assert_eq!(field("kind").await, all(json!("transfer_out")));
+    assert_eq!(field("excluded_from_budget").await, all(json!(false)));
+    for kind in ["expense", "transfer_out"] {
+        let body = json!({ "ledger_row_ids": ids, "kind": kind });
+        assert_eq!(bulk("update", body).await, ok, "{kind}");
+        assert_eq!(field("kind").await, all(json!(kind)));
+    }
+
+    // Moving to an account that already has the last fingerprint changes nothing.
+    api.expense(&main, 5, json!({ "external_fingerprint": "three" }))
+        .await;
+    let missing = Uuid::now_v7();
+    for (body, expected) in [
+        (json!({ "ledger_row_ids": ids, "account_id": main }), 409),
+        (json!({ "ledger_row_ids": [], "kind": "expense" }), 422),
+        (json!({ "ledger_row_ids": ids }), 422),
+        (json!({ "ledger_row_ids": ids, "category_id": cat }), 422),
+        (json!({ "ledger_row_ids": ids, "account_id": missing }), 404),
+        (
+            json!({ "ledger_row_ids": [ids[0], missing], "kind": "expense" }),
+            404,
+        ),
+    ] {
+        assert_eq!(bulk("update", body.clone()).await.0, expected, "{body}");
+    }
+    assert_eq!(field("account_id").await, all(json!(savings)));
+    assert_eq!(field("kind").await, all(json!("transfer_out")));
+
+    // Deleting: all or none, and the paid invoice is open again.
+    let count = async || {
+        let rows = api.get("/api/v1/finance/ledger").await;
+        rows.as_array().unwrap().len()
+    };
+    let invoice_uri = format!("{f}/invoices/{}", invoice["id"].as_str().unwrap());
+    assert_eq!(bulk("delete", json!({ "ledger_row_ids": [] })).await.0, 422);
+    let body = json!({ "ledger_row_ids": [ids[2], missing] });
+    assert_eq!(bulk("delete", body).await.0, 404);
+    assert_eq!(count().await, 4);
+    assert_eq!(api.get(&invoice_uri).await["status"], "paid");
+    let body = json!({ "ledger_row_ids": [ids[0], ids[2]] });
+    assert_eq!(bulk("delete", body).await, (200, Some(2)));
+    assert_eq!(count().await, 2);
+    let invoice = api.get(&invoice_uri).await;
+    assert_eq!(
+        (&invoice["status"], &invoice["paid_cents"]),
+        (&json!("undefined"), &json!(0))
+    );
+}

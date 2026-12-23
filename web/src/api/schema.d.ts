@@ -609,6 +609,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/finance/ledger/bulk-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deletes several ledger rows at once (all or none). Invoices they paid are open again. */
+        post: operations["bulk_delete_ledger"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/finance/ledger/bulk-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Changes several ledger rows at once (all or none). */
+        post: operations["bulk_update_ledger"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/finance/ledger/{id}": {
         parameters: {
             query?: never;
@@ -1824,7 +1858,14 @@ export interface components {
         BulkDeleteInvoicesRequest: {
             invoice_ids: string[];
         };
+        BulkDeleteLedgerRequest: {
+            ledger_row_ids: string[];
+        };
         BulkInvoicesResponse: {
+            /** Format: int64 */
+            affected: number;
+        };
+        BulkLedgerResponse: {
             /** Format: int64 */
             affected: number;
         };
@@ -1839,6 +1880,29 @@ export interface components {
             /** @description Whether to set `category_id` (`None` clears the category). */
             update_category?: boolean;
             /** @description Whether to set `user_id` (`None` makes the invoices shared). */
+            update_user?: boolean;
+            /** Format: uuid */
+            user_id?: string | null;
+        };
+        /** @description Change applied atomically to several ledger rows. At least one field must be changed. */
+        BulkUpdateLedgerRequest: {
+            /**
+             * Format: uuid
+             * @description Rejected with `409` if the account already has one of the rows' fingerprints.
+             */
+            account_id?: string | null;
+            /** Format: uuid */
+            category_id?: string | null;
+            /** Format: uuid */
+            credit_card_id?: string | null;
+            excluded_from_budget?: boolean | null;
+            kind?: components["schemas"]["LedgerKind"] | null;
+            ledger_row_ids: string[];
+            /** @description Whether to set `category_id` (`None` clears the category). */
+            update_category?: boolean;
+            /** @description Whether to set `credit_card_id` (`None` clears the card). */
+            update_credit_card?: boolean;
+            /** @description Whether to set `user_id` (`None` makes the rows shared). */
             update_user?: boolean;
             /** Format: uuid */
             user_id?: string | null;
@@ -4851,6 +4915,92 @@ export interface operations {
                 };
             };
             /** @description duplicate_ledger_row: `details.existing` is the row already imported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    bulk_delete_ledger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkDeleteLedgerRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkLedgerResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    bulk_update_ledger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkUpdateLedgerRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkLedgerResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
             409: {
                 headers: {
                     [name: string]: unknown;

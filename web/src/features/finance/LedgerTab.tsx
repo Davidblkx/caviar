@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { FileUp, Link2, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { api, call } from "../../api/client.ts";
+import { useToast } from "../../components/Toast.tsx";
 import { useWorkflows } from "../../api/queries.ts";
 import MoneyText from "../../components/MoneyText.tsx";
 import { Button, EmptyState, ErrorBanner, Spinner, inputCls } from "../../components/ui.tsx";
 import ManualRunModal from "../workflows/components/ManualRunModal.tsx";
 import { useDebounced } from "../../lib/hooks.ts";
 import { formatDate } from "../../lib/format.ts";
+import BulkEditLedgerModal from "./BulkEditLedgerModal.tsx";
 import LedgerFormDrawer from "./LedgerFormDrawer.tsx";
 import { CategoryPill, Pill, UserLabel, confirmDelete } from "./common.tsx";
 import {
@@ -15,6 +17,7 @@ import {
   isIncoming,
   isTransfer,
   ownerQuery,
+  plural,
   useAccounts,
   useCategories,
   useCreditCards,
@@ -60,14 +63,40 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
   const users = useFinanceUsers();
   const { busy, run } = useFinanceAction();
   const [editing, setEditing] = useState<LedgerRow | "new" | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkEditing, setBulkEditing] = useState<LedgerRow[] | null>(null);
+  const toast = useToast();
+  const goTo = (page: number) => {
+    setPage(page);
+    setSelected(new Set());
+  };
   const update = (patch: Partial<typeof filter>) => {
     setFilter({ ...filter, ...patch });
-    setPage(0);
+    goTo(0);
   };
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   const error = ledger.error ?? accounts.error ?? cards.error ?? categories.error ?? users.error;
   const ready = ledger.data && accounts.data && cards.data && categories.data && users.data;
   const rows = ledger.data ?? [];
+  // Only rows still on screen can stay selected.
+  const chosen = rows.filter((r) => selected.has(r.id));
+  const deleteChosen = async () => {
+    const paying = chosen.filter((r) => r.linked_invoice_ids.length > 0).length;
+    const note = paying > 0 ? ` (${paying} linked to invoices, which lose that payment)` : "";
+    if (!confirmDelete(`${plural(chosen.length, "selected ledger row")}${note}`)) return;
+    const res = await run("bulk-delete", () =>
+      call(api.POST("/api/v1/finance/ledger/bulk-delete", { body: { ledger_row_ids: chosen.map((r) => r.id) } })),
+    );
+    if (!res) return;
+    toast({ kind: "success", message: `Deleted ${plural(res.affected, "ledger row")}` });
+    setSelected(new Set());
+  };
   const accountMap = byId(accounts.data);
   const cardMap = byId(cards.data);
   const categoryMap = byId(categories.data);
@@ -109,9 +138,17 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
         </select>
         <div className="relative">
           <Search className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" aria-hidden />
-          <input className={inputCls("w-56 pl-8")} placeholder="Description or merchant" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} aria-label="Search ledger" />
+          <input className={inputCls("w-56 pl-8")} placeholder="Description or merchant" value={search} onChange={(e) => { setSearch(e.target.value); goTo(0); }} aria-label="Search ledger" />
         </div>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap justify-end gap-2">
+          {ready && chosen.length > 0 && (
+            <>
+              <Button icon={Pencil} onClick={() => setBulkEditing(chosen)}>Bulk edit ({chosen.length})</Button>
+              <Button icon={Trash2} busy={busy === "bulk-delete"} className="hover:text-accent-red" onClick={() => void deleteChosen()}>
+                Delete selected ({chosen.length})
+              </Button>
+            </>
+          )}
           <CsvImportButton />
           <Button variant="primary" icon={Plus} disabled={!accounts.data?.length} title={accounts.data?.length ? undefined : "Add a bank account first"} onClick={() => setEditing("new")}>
             Add entry
@@ -130,7 +167,16 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
           <table className="w-full text-[13px]">
             <thead className="border-b border-subtle text-left text-[11px] tracking-wide text-muted uppercase">
               <tr>
-                <th className="px-4 py-2 font-medium">Date</th>
+                <th className="w-8 px-3 py-2">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all ledger rows"
+                    checked={chosen.length === rows.length}
+                    onChange={(e) => setSelected(new Set(e.target.checked ? rows.map((r) => r.id) : []))}
+                    className="accent-[var(--accent-blue)]"
+                  />
+                </th>
+                <th className="px-2 py-2 font-medium">Date</th>
                 <th className="px-2 py-2 font-medium">Description</th>
                 <th className="px-2 py-2 font-medium">Account</th>
                 <th className="px-2 py-2 font-medium">Category</th>
@@ -144,8 +190,11 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
               {rows.map((r) => {
                 const card = r.credit_card_id ? cardMap.get(r.credit_card_id) : undefined;
                 return (
-                  <tr key={r.id} className="border-b border-subtle last:border-0">
-                    <td className="px-4 py-2 text-xs whitespace-nowrap text-muted">{formatDate(r.date)}</td>
+                  <tr key={r.id} className={`border-b border-subtle last:border-0 ${selected.has(r.id) ? "bg-accent-blue/5" : ""}`}>
+                    <td className="px-3 py-2">
+                      <input type="checkbox" checked={selected.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.description || r.merchant || r.date}`} className="accent-[var(--accent-blue)]" />
+                    </td>
+                    <td className="px-2 py-2 text-xs whitespace-nowrap text-muted">{formatDate(r.date)}</td>
                     <td className="max-w-[320px] px-2 py-2">
                       <div className="truncate text-bright" title={r.description}>{r.description || <span className="text-muted">—</span>}</div>
                       {r.merchant && <div className="truncate text-[11px] text-muted">{r.merchant}</div>}
@@ -194,7 +243,7 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
             </tbody>
             <tfoot className="border-t border-strong bg-elevated text-[13px]">
               <tr>
-                <td colSpan={8} className="px-4 py-2">
+                <td colSpan={9} className="px-4 py-2">
                   {currencies.size > 1 ? (
                     <span className="text-xs text-muted">Totals hidden: the entries shown use several currencies.</span>
                   ) : (
@@ -216,10 +265,21 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
       )}
       {(page > 0 || rows.length === PAGE) && (
         <div className="flex items-center justify-end gap-2 text-xs text-muted">
-          <Button size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Newer</Button>
+          <Button size="sm" disabled={page === 0} onClick={() => goTo(page - 1)}>Newer</Button>
           <span>Page {page + 1}</span>
-          <Button size="sm" disabled={rows.length < PAGE} onClick={() => setPage(page + 1)}>Older</Button>
+          <Button size="sm" disabled={rows.length < PAGE} onClick={() => goTo(page + 1)}>Older</Button>
         </div>
+      )}
+      {bulkEditing && accounts.data && cards.data && categories.data && users.data && (
+        <BulkEditLedgerModal
+          rows={bulkEditing}
+          accounts={accounts.data}
+          cards={cards.data}
+          categories={categories.data}
+          users={users.data}
+          onClose={() => setBulkEditing(null)}
+          onSuccess={() => setSelected(new Set())}
+        />
       )}
       {editing && accounts.data && cards.data && categories.data && users.data && (
         <LedgerFormDrawer

@@ -168,6 +168,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(pay_invoice))
         .routes(routes!(unlink_reconciliation))
         .routes(routes!(list_ledger, create_ledger_row))
+        .routes(routes!(bulk_update_ledger))
+        .routes(routes!(bulk_delete_ledger))
         .routes(routes!(
             get_ledger_row,
             update_ledger_row,
@@ -440,6 +442,26 @@ async fn delete_ledger_row(
         .delete_ledger_row(parse_id(&id)?, &MutationCtx::api())
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Changes several ledger rows at once (all or none).
+#[utoipa::path(post, path = "/finance/ledger/bulk-update", request_body = BulkUpdateLedgerRequest, responses((status = 200, body = BulkLedgerResponse), (status = 404, body = ApiErrorResponse), (status = 409, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
+async fn bulk_update_ledger(
+    State(state): State<AppState>,
+    _: RequireFull,
+    ApiJson(req): ApiJson<BulkUpdateLedgerRequest>,
+) -> ApiResult<Json<BulkLedgerResponse>> {
+    Ok(Json(state.finance.bulk_update_ledger(req).await?))
+}
+
+/// Deletes several ledger rows at once (all or none). Invoices they paid are open again.
+#[utoipa::path(post, path = "/finance/ledger/bulk-delete", request_body = BulkDeleteLedgerRequest, responses((status = 200, body = BulkLedgerResponse), (status = 404, body = ApiErrorResponse), (status = 422, body = ApiErrorResponse)), tag = "finance")]
+async fn bulk_delete_ledger(
+    State(state): State<AppState>,
+    _: RequireFull,
+    ApiJson(req): ApiJson<BulkDeleteLedgerRequest>,
+) -> ApiResult<Json<BulkLedgerResponse>> {
+    Ok(Json(state.finance.bulk_delete_ledger(req).await?))
 }
 
 // ----------------------------------------------------------------- summary

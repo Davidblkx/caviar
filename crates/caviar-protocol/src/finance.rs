@@ -393,6 +393,45 @@ pub struct InvoiceQuery {
     pub offset: u32,
 }
 
+/// Change applied atomically to several ledger rows. At least one field must be changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BulkUpdateLedgerRequest {
+    pub ledger_row_ids: Vec<Uuid>,
+    /// `income` and `transfer_in` are rejected with `409` if any of the rows pays invoices.
+    #[serde(default)]
+    pub kind: Option<LedgerKind>,
+    /// Whether to set `category_id` (`None` clears the category).
+    #[serde(default)]
+    pub update_category: bool,
+    #[serde(default)]
+    pub category_id: Option<Uuid>,
+    /// Whether to set `user_id` (`None` makes the rows shared).
+    #[serde(default)]
+    pub update_user: bool,
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    /// Rejected with `409` if the account already has one of the rows' fingerprints.
+    #[serde(default)]
+    pub account_id: Option<Uuid>,
+    /// Whether to set `credit_card_id` (`None` clears the card).
+    #[serde(default)]
+    pub update_credit_card: bool,
+    #[serde(default)]
+    pub credit_card_id: Option<Uuid>,
+    #[serde(default)]
+    pub excluded_from_budget: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BulkDeleteLedgerRequest {
+    pub ledger_row_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BulkLedgerResponse {
+    pub affected: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PayInvoiceRequest {
     pub account_id: Uuid,

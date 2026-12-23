@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { api, call } from "../../api/client.ts";
 import { statusLabel } from "../../components/StatusBadge.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { Button, Modal, inputClass } from "../../components/ui.tsx";
-import { UserSelect } from "./common.tsx";
+import { OptIn, UserSelect } from "./common.tsx";
 import { MANUAL_STATUSES, plural, useFinanceAction, type Category, type FinanceUser, type Invoice, type ManualStatus } from "./financeData.ts";
 
 /** Changes the ticked fields on every selected invoice; the others stay as they are. */
@@ -101,37 +101,5 @@ export default function BulkEditInvoicesModal({
         </OptIn>
       </div>
     </Modal>
-  );
-}
-
-/** A field that only applies once ticked. */
-function OptIn({
-  label,
-  checked,
-  onChange,
-  disabledReason,
-  children,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  disabledReason?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label className={`flex items-center gap-2 text-[13px] ${disabledReason ? "cursor-not-allowed text-muted" : "cursor-pointer text-bright"}`}>
-        <input
-          type="checkbox"
-          checked={checked}
-          disabled={!!disabledReason}
-          onChange={(e) => onChange(e.target.checked)}
-          className="accent-[var(--accent-blue)]"
-        />
-        {label}
-      </label>
-      {disabledReason && <p className="pl-5 text-xs text-accent-amber">{disabledReason}</p>}
-      {checked && !disabledReason && <div className="flex flex-col gap-1 pl-5">{children}</div>}
-    </div>
   );
 }

@@ -723,11 +723,9 @@ impl FinanceService {
             .await
     }
 
-    fn bulk_ids(ids: Vec<Uuid>) -> Res<BTreeSet<Uuid>> {
+    fn bulk_ids(field: &str, ids: Vec<Uuid>) -> Res<BTreeSet<Uuid>> {
         if ids.is_empty() {
-            return Err(FinanceError::Invalid(
-                "invoice_ids must not be empty".into(),
-            ));
+            return Err(FinanceError::Invalid(format!("{field} must not be empty")));
         }
         Ok(ids.into_iter().collect())
     }
@@ -738,7 +736,7 @@ impl FinanceService {
         &self,
         req: BulkUpdateInvoicesRequest,
     ) -> Res<BulkInvoicesResponse> {
-        let ids = Self::bulk_ids(req.invoice_ids)?;
+        let ids = Self::bulk_ids("invoice_ids", req.invoice_ids)?;
         Self::check_manual_status(req.status)?;
         let patch = db::InvoiceBulkPatch {
             provider: req
@@ -780,7 +778,7 @@ impl FinanceService {
         &self,
         req: BulkDeleteInvoicesRequest,
     ) -> Res<BulkInvoicesResponse> {
-        let ids = Self::bulk_ids(req.invoice_ids)?;
+        let ids = Self::bulk_ids("invoice_ids", req.invoice_ids)?;
         let mut tx = self.begin().await?;
         for &id in &ids {
             if !db::delete_invoice(&mut tx, id).await? {
@@ -1078,6 +1076,76 @@ impl FinanceService {
             events.push(entity_event("finance.invoice.updated", &dto));
         }
         self.finish(tx, ctx, &events).await
+    }
+
+    /// Applies one change to several ledger rows, or to none if any is missing or cannot
+    /// take it. Emits no per-row events.
+    pub async fn bulk_update_ledger(
+        &self,
+        req: BulkUpdateLedgerRequest,
+    ) -> Res<BulkLedgerResponse> {
+        let ids = Self::bulk_ids("ledger_row_ids", req.ledger_row_ids)?;
+        let patch = db::LedgerBulkPatch {
+            kind: req.kind,
+            category_id: req.update_category.then_some(req.category_id),
+            user_id: req.update_user.then_some(req.user_id),
+            account_id: req.account_id,
+            credit_card_id: req.update_credit_card.then_some(req.credit_card_id),
+            excluded_from_budget: req.excluded_from_budget,
+        };
+        if patch == db::LedgerBulkPatch::default() {
+            return Err(FinanceError::Invalid(
+                "select at least one field to update".into(),
+            ));
+        }
+        let now = time::now();
+        let mut tx = self.begin().await?;
+        if let Some(account_id) = patch.account_id {
+            db::get_account(&mut tx, account_id)
+                .await?
+                .ok_or(FinanceError::NotFound("account"))?;
+        }
+        for &id in &ids {
+            let current = db::get_ledger_row(&mut tx, id)
+                .await?
+                .ok_or(FinanceError::NotFound("ledger row"))?;
+            if current.allocated_cents > 0 && patch.kind.is_some_and(|k| !k.can_pay_invoice()) {
+                return Err(FinanceError::Conflict(
+                    "cannot change rows with linked invoices to income or transfer_in".into(),
+                ));
+            }
+            db::patch_ledger_row(&mut tx, id, &patch, now).await?;
+        }
+        self.finish(tx, &MutationCtx::api(), &[]).await?;
+        Ok(BulkLedgerResponse {
+            affected: ids.len() as u64,
+        })
+    }
+
+    /// Deletes several ledger rows, or none if any is missing; invoices they paid are
+    /// re-derived. Emits no per-row events.
+    pub async fn bulk_delete_ledger(
+        &self,
+        req: BulkDeleteLedgerRequest,
+    ) -> Res<BulkLedgerResponse> {
+        let ids = Self::bulk_ids("ledger_row_ids", req.ledger_row_ids)?;
+        let now = time::now();
+        let mut tx = self.begin().await?;
+        let mut invoices = BTreeSet::new();
+        for &id in &ids {
+            let row = db::get_ledger_row(&mut tx, id)
+                .await?
+                .ok_or(FinanceError::NotFound("ledger row"))?;
+            invoices.extend(row.linked_invoice_ids);
+            db::delete_ledger_row(&mut tx, id).await?;
+        }
+        for invoice_id in invoices {
+            db::recompute_invoice_status(&mut tx, invoice_id, now, false).await?;
+        }
+        self.finish(tx, &MutationCtx::api(), &[]).await?;
+        Ok(BulkLedgerResponse {
+            affected: ids.len() as u64,
+        })
     }
 
     // ================================================================== summary

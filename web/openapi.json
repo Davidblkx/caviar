@@ -2186,6 +2186,111 @@
         }
       }
     },
+    "/api/v1/finance/ledger/bulk-delete": {
+      "post": {
+        "tags": [
+          "finance"
+        ],
+        "summary": "Deletes several ledger rows at once (all or none). Invoices they paid are open again.",
+        "operationId": "bulk_delete_ledger",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDeleteLedgerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkLedgerResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/finance/ledger/bulk-update": {
+      "post": {
+        "tags": [
+          "finance"
+        ],
+        "summary": "Changes several ledger rows at once (all or none).",
+        "operationId": "bulk_update_ledger",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkUpdateLedgerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkLedgerResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/finance/ledger/{id}": {
       "get": {
         "tags": [
@@ -6518,7 +6623,35 @@
           }
         }
       },
+      "BulkDeleteLedgerRequest": {
+        "type": "object",
+        "required": [
+          "ledger_row_ids"
+        ],
+        "properties": {
+          "ledger_row_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
       "BulkInvoicesResponse": {
+        "type": "object",
+        "required": [
+          "affected"
+        ],
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkLedgerResponse": {
         "type": "object",
         "required": [
           "affected"
@@ -6577,6 +6710,80 @@
           "update_user": {
             "type": "boolean",
             "description": "Whether to set `user_id` (`None` makes the invoices shared)."
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "BulkUpdateLedgerRequest": {
+        "type": "object",
+        "description": "Change applied atomically to several ledger rows. At least one field must be changed.",
+        "required": [
+          "ledger_row_ids"
+        ],
+        "properties": {
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Rejected with `409` if the account already has one of the rows' fingerprints."
+          },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "credit_card_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "excluded_from_budget": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LedgerKind",
+                "description": "`income` and `transfer_in` are rejected with `409` if any of the rows pays invoices."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ledger_row_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "update_category": {
+            "type": "boolean",
+            "description": "Whether to set `category_id` (`None` clears the category)."
+          },
+          "update_credit_card": {
+            "type": "boolean",
+            "description": "Whether to set `credit_card_id` (`None` clears the card)."
+          },
+          "update_user": {
+            "type": "boolean",
+            "description": "Whether to set `user_id` (`None` makes the rows shared)."
           },
           "user_id": {
             "type": [
