@@ -1,15 +1,16 @@
 # Create ledger row (`finance_create_ledger_row`)
 
-Records an `expense` or `income` movement in Caviar Finance and emits `finance.ledger_row.created` (unless `emit_events` is `false` or suppressed in Debug mode).
+Records an `expense`, `income`, `transfer_out` or `transfer_in` movement in Caviar Finance and emits `finance.ledger_row.created` (unless `emit_events` is `false` or suppressed in Debug mode).
 
 - Without `category_id`, Caviar automatically looks up a category from your **Provider Mappings** (trying `merchant` first, then `description`).
 - With `external_fingerprint`, importing the same bank transaction twice for the same `account_id` cleanly takes the `duplicate` branch instead of creating a duplicate row.
+- Use `transfer_out` and `transfer_in` for money moved between your own accounts, such as paying a credit card bill from a bank account. Transfers are listed in the ledger but count in no budget and in none of the Overview's income, expenses and net.
 
 ## Inputs
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `kind` | `string` | Yes | — | `"expense"` or `"income"`. |
+| `kind` | `string` | Yes | — | `"expense"`, `"income"`, `"transfer_out"` or `"transfer_in"`. |
 | `amount_cents` | `int` | Yes | — | **Positive** amount in cents (even for expenses—direction is controlled by `kind`). |
 | `account_id` | `string` | Yes | — | Account UUID from Finance → Accounts & Cards. |
 | `date` | `string` | Yes | — | Transaction date (`YYYY-MM-DD`). |
@@ -21,7 +22,7 @@ Records an `expense` or `income` movement in Caviar Finance and emits `finance.l
 | `category_id` | `string` | No | Provider mapping lookup | Explicit category UUID. |
 | `user_id` | `string` | No | `null` (shared) | Finance user UUID. |
 | `external_fingerprint` | `string` | No | — | Idempotency key, unique per `account_id` (e.g. `date|amount|description` or bank transaction ID). |
-| `excluded_from_budget` | `bool` | No | `false` | Set `true` for internal transfers or reimbursements that shouldn't count toward budgets. |
+| `excluded_from_budget` | `bool` | No | `false` | Set `true` for one-offs or reimbursements that shouldn't count toward budgets. Transfers never do. |
 | `emit_events` | `bool` | No | `true` | Emit `finance.ledger_row.created`. |
 
 ## Branches & Outputs

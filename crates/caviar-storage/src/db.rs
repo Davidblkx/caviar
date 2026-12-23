@@ -257,6 +257,104 @@ mod tests {
         );
     }
 
+    /// 0013 rebuilds `ledger_rows`; invoice links must survive.
+    #[tokio::test]
+    async fn ledger_rebuild_keeps_links_and_adds_transfers() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("caviar.db"))
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        MIGRATOR.run_to(12, &pool).await.unwrap();
+        let t = "2026-01-01T00:00:00Z";
+        for sql in [
+            "INSERT INTO accounts (id, name, created_at, updated_at) VALUES ('a1', 'Main', ?1, ?1)",
+            "INSERT INTO invoices (id, provider, amount_cents, invoice_date, due_date, status,
+                                   created_at, updated_at)
+             VALUES ('i1', 'EDP', 100, '2026-01-01', '2026-01-31', 'paid', ?1, ?1)",
+            "INSERT INTO ledger_rows (id, kind, amount_cents, date, description, merchant, notes,
+                                      account_id, external_fingerprint, excluded_from_budget,
+                                      created_at, updated_at)
+             VALUES ('r1', 'expense', 100, '2026-01-02', 'DD', 'EDP', 'n', 'a1', 'fp', 1, ?1, ?1),
+                    ('r2', 'income', 200, '2026-01-03', 'Pay', NULL, NULL, 'a1', NULL, 0, ?1, ?1)",
+            "INSERT INTO invoice_ledger_links VALUES ('i1', 'r1', 100, ?1)",
+        ] {
+            sqlx::query(sql).bind(t).execute(&pool).await.unwrap();
+        }
+        let rows = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT json_array(id, kind, amount_cents, currency, date, description,
+                                       merchant, notes, account_id, external_fingerprint,
+                                       excluded_from_budget, created_at, updated_at)
+                     FROM ledger_rows ORDER BY id",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let before = rows().await;
+        assert_eq!(before.len(), 2);
+
+        MIGRATOR.run(&pool).await.unwrap();
+
+        assert_eq!(rows().await, before);
+        let count = |sql: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(count("SELECT COUNT(*) FROM invoice_ledger_links").await, 1);
+        assert_eq!(count("PRAGMA foreign_keys").await, 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM pragma_foreign_key_check").await,
+            0
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+                 AND tbl_name = 'ledger_rows' AND sql IS NOT NULL"
+            )
+            .await,
+            3
+        );
+        let insert = |id: &'static str, kind: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO ledger_rows (id, kind, amount_cents, date, account_id,
+                                              created_at, updated_at)
+                     VALUES (?1, ?2, 1, '2026-01-04', 'a1', ?3, ?3)",
+                )
+                .bind(id)
+                .bind(kind)
+                .bind(t)
+                .execute(&pool)
+                .await
+            }
+        };
+        insert("r3", "transfer_out").await.unwrap();
+        insert("r4", "transfer_in").await.unwrap();
+        assert!(insert("r5", "transfer").await.is_err());
+        // The links still point at the rebuilt table.
+        sqlx::query("DELETE FROM ledger_rows WHERE id = 'r1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM invoice_ledger_links").await, 0);
+    }
+
     /// Two writers that each read, pause, then write: on a real (multi-connection) pool a
     /// deferred transaction fails with SQLITE_BUSY_SNAPSHOT; `begin_write` serializes them.
     #[tokio::test]

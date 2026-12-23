@@ -50,7 +50,27 @@ str_enum!(
         Cancelled => "cancelled",
     }
 );
-str_enum!(LedgerKind { Expense => "expense", Income => "income" });
+str_enum!(
+    /// `transfer_out` and `transfer_in` move money between own accounts (e.g. paying a
+    /// credit card bill): they count in no budget and no income or expense total.
+    LedgerKind {
+        Expense => "expense",
+        Income => "income",
+        TransferOut => "transfer_out",
+        TransferIn => "transfer_in",
+    }
+);
+
+impl LedgerKind {
+    pub fn is_transfer(self) -> bool {
+        matches!(self, Self::TransferOut | Self::TransferIn)
+    }
+
+    /// Money leaving an account, so it can settle invoices.
+    pub fn can_pay_invoice(self) -> bool {
+        matches!(self, Self::Expense | Self::TransferOut)
+    }
+}
 
 fn default_currency() -> String {
     "EUR".into()

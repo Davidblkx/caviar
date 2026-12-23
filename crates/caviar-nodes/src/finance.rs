@@ -116,7 +116,11 @@ fn invoice_output() -> Vec<NodeField> {
 fn ledger_row_output() -> Vec<NodeField> {
     vec![
         NodeField::required("id", T::String, "Ledger row id"),
-        NodeField::required("kind", T::String, "expense or income"),
+        NodeField::required(
+            "kind",
+            T::String,
+            "expense, income, transfer_out or transfer_in",
+        ),
         NodeField::required("amount_cents", T::Int, "Amount in cents"),
         NodeField::required("allocated_cents", T::Int, "Allocated to invoices, in cents"),
         NodeField::required("currency", T::String, "ISO currency code"),
@@ -570,13 +574,18 @@ impl Node for CreateLedgerRow {
     node_meta!(
         "finance_create_ledger_row",
         "Create ledger row",
-        "Records an expense or income. Without `category_id`, the category is looked up \
+        "Records an expense, income, transfer_out or transfer_in. Transfers between own \
+         accounts count in no budget or total. Without `category_id`, the category is looked up \
          from the merchant, then the description. With `external_fingerprint`, a row \
          already imported for the account follows `duplicate`."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
-            NodeField::required("kind", T::String, "expense or income"),
+            NodeField::required(
+                "kind",
+                T::String,
+                "expense, income, transfer_out or transfer_in",
+            ),
             NodeField::required("amount_cents", T::Int, "Amount in cents (positive)"),
             NodeField::required("account_id", T::String, "Account"),
             NodeField::required("date", T::String, "YYYY-MM-DD"),
@@ -611,7 +620,9 @@ impl Node for CreateLedgerRow {
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
         let mutation = try_node!(mutation(ctx, &input));
         let Some(kind) = try_node!(opt_enum::<LedgerKind>(&input, "kind")) else {
-            return NodeOutcome::fail("`kind` is required (expense or income)");
+            return NodeOutcome::fail(
+                "`kind` is required (expense, income, transfer_out or transfer_in)",
+            );
         };
         let Some(amount_cents) = try_node!(opt_cents(&input, "amount_cents")) else {
             return NodeOutcome::fail("`amount_cents` is required");
@@ -654,7 +665,7 @@ impl Node for FindLedgerRows {
         "finance_find_ledger_rows",
         "Find ledger rows",
         "Lists ledger rows by account, card, category, user, kind and date range. \
-         `total_cents` sums the amounts of the rows returned."
+         `total_cents` sums the rows returned, leaving out transfers unless `kind` is set."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -662,7 +673,11 @@ impl Node for FindLedgerRows {
             field("credit_card_id", T::String, "Card"),
             field("category_id", T::String, "Category"),
             field("user_id", T::String, "Finance user"),
-            field("kind", T::String, "expense or income"),
+            field(
+                "kind",
+                T::String,
+                "expense, income, transfer_out or transfer_in",
+            ),
             field("date_from", T::String, "From (YYYY-MM-DD, inclusive)"),
             field("date_to", T::String, "To (YYYY-MM-DD, inclusive)"),
             field("limit", T::Int, "Maximum results (default 100)"),
@@ -673,7 +688,11 @@ impl Node for FindLedgerRows {
             vec![
                 NodeField::required("rows", T::Array, "Matching rows"),
                 NodeField::required("count", T::Int, "Number of rows"),
-                NodeField::required("total_cents", T::Int, "Sum of their amounts"),
+                NodeField::required(
+                    "total_cents",
+                    T::Int,
+                    "Sum of their amounts (without transfers unless `kind` is set)",
+                ),
             ]
         };
         vec![
@@ -694,7 +713,12 @@ impl Node for FindLedgerRows {
             ..Default::default()
         };
         let rows = try_domain!(ctx.domain.finance.list_ledger(&query).await);
-        let total: i64 = rows.iter().map(|r| r.amount_cents).sum();
+        // Transfers would inflate a total of spending: count them only when asked for.
+        let total: i64 = rows
+            .iter()
+            .filter(|r| query.kind.is_some() || !r.kind.is_transfer())
+            .map(|r| r.amount_cents)
+            .sum();
         let count = rows.len() as i64;
         let branch = if rows.is_empty() { "empty" } else { "ok" };
         NodeOutcome::next(

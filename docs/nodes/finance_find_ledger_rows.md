@@ -10,7 +10,7 @@ Queries ledger rows by account, credit card, category, user, kind, and inclusive
 | `credit_card_id` | `string` | No | Any | Credit card UUID. |
 | `category_id` | `string` | No | Any | Category UUID. |
 | `user_id` | `string` | No | Any | Finance user UUID. |
-| `kind` | `string` | No | Any | `"expense"` or `"income"`. |
+| `kind` | `string` | No | Any | `"expense"`, `"income"`, `"transfer_out"` or `"transfer_in"`. |
 | `date_from` | `string` | No | — | Start date (`YYYY-MM-DD`, inclusive). |
 | `date_to` | `string` | No | — | End date (`YYYY-MM-DD`, inclusive). |
 | `limit` | `int` | No | `100` | Maximum rows returned (positive integer). |
@@ -51,4 +51,5 @@ Wire `ok` → `telegram` or `openrouter` using `{{$count}}` and `{{$total_cents}
 ## Tips
 
 - `total_cents` sums the `amount_cents` of the returned rows (capped by `limit`—increase `limit` if you expect more than 100 rows in the period).
-- If you leave `kind` unset and both `expense` and `income` rows match, `total_cents` is the plain sum of all returned `amount_cents` values (since all rows store positive cents). Filter by `kind: "expense"` or `kind: "income"` for meaningful totals.
+- With `kind` set, `total_cents` sums every returned row, transfers included. With `kind` unset, transfers are still in `rows` and `count`, but `total_cents` leaves them out so that they don't inflate spending.
+- With `kind` unset, expenses and income are still added together (all rows store positive cents). Filter by `kind: "expense"` or `kind: "income"` for meaningful totals.

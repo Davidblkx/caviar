@@ -189,6 +189,28 @@ async fn invoice_nodes_find_update_and_consolidate() {
     let (branch, _) = step(&h, "finance_find_ledger_rows", json!({ "kind": "income" })).await;
     assert_eq!(branch, "empty");
 
+    // Transfers are returned, but only totalled when asked for by kind.
+    for (kind, cents) in [("transfer_out", 700), ("transfer_in", 900)] {
+        let (branch, row) = step(
+            &h,
+            "finance_create_ledger_row",
+            json!({ "kind": kind, "amount_cents": cents, "account_id": account.id,
+                    "date": "2026-03-07", "description": "Card bill" }),
+        )
+        .await;
+        assert_eq!((branch.as_str(), &row["kind"]), ("created", &json!(kind)));
+        let (_, rows) = step(&h, "finance_find_ledger_rows", json!({ "kind": kind })).await;
+        assert_eq!(
+            (&rows["count"], &rows["total_cents"]),
+            (&json!(1), &json!(cents))
+        );
+    }
+    let (_, rows) = step(&h, "finance_find_ledger_rows", json!({})).await;
+    assert_eq!(
+        (&rows["count"], &rows["total_cents"]),
+        (&json!(4), &json!(8000))
+    );
+
     let (branch, dup) = step(
         &h,
         "finance_create_ledger_row",

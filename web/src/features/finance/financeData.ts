@@ -133,6 +133,20 @@ export function useFinanceAction() {
   return { busy, run };
 }
 
+export const LEDGER_KINDS: readonly LedgerKind[] = ["expense", "income", "transfer_out", "transfer_in"];
+
+export const LEDGER_KIND_LABEL: Record<LedgerKind, string> = {
+  expense: "Expense",
+  income: "Income",
+  transfer_out: "Transfer out",
+  transfer_in: "Transfer in",
+};
+
+/** Money moved between own accounts: in no budget, income or expense total. */
+export const isTransfer = (kind: LedgerKind) => kind === "transfer_out" || kind === "transfer_in";
+/** Money entering the account; the other kinds leave it, so they can pay invoices. */
+export const isIncoming = (kind: LedgerKind) => kind === "income" || kind === "transfer_in";
+
 /** `{id → name}` lookups for showing references. */
 export function byId<T extends { id: string }>(items: T[] | undefined): Map<string, T> {
   return new Map((items ?? []).map((i) => [i.id, i]));

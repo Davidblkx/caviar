@@ -4,7 +4,11 @@ import Drawer from "../../components/Drawer.tsx";
 import { Button, Field, inputCls, inputClass, textareaClass } from "../../components/ui.tsx";
 import { UserSelect } from "./common.tsx";
 import {
+  LEDGER_KINDS,
+  LEDGER_KIND_LABEL,
   blankToNull,
+  isIncoming,
+  isTransfer,
   today,
   useFinanceAction,
   type Account,
@@ -106,16 +110,16 @@ export default function LedgerFormDrawer({
       }
     >
       <div className="flex flex-col gap-3">
-        <div className="flex gap-1" role="radiogroup" aria-label="Kind">
-          {(["expense", "income"] as const).map((k) => (
+        <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label="Kind">
+          {LEDGER_KINDS.map((k) => (
             <button
               key={k}
               type="button"
               role="radio"
               aria-checked={f.kind === k}
-              disabled={!!row && row.allocated_cents > 0 && k === "income"}
+              disabled={!!row && row.allocated_cents > 0 && isIncoming(k)}
               onClick={() => setF({ ...f, kind: k })}
-              className={`h-8 flex-1 rounded border text-[13px] capitalize disabled:opacity-40 ${
+              className={`h-8 rounded border text-[13px] disabled:opacity-40 ${
                 f.kind === k
                   ? k === "income"
                     ? "border-accent-green bg-accent-green/15 text-accent-green"
@@ -123,7 +127,7 @@ export default function LedgerFormDrawer({
                   : "border-subtle text-muted hover:text-bright"
               }`}
             >
-              {k}
+              {LEDGER_KIND_LABEL[k]}
             </button>
           ))}
         </div>
@@ -161,7 +165,7 @@ export default function LedgerFormDrawer({
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" checked={f.excluded_from_budget} onChange={(e) => setF({ ...f, excluded_from_budget: e.target.checked })} className="size-4 accent-[var(--accent-blue)]" />
           Exclude from budgets
-          <span className="text-xs text-muted">(transfers, refunds, one-offs)</span>
+          <span className="text-xs text-muted">{isTransfer(f.kind) ? "(transfers never count in budgets)" : "(refunds, one-offs)"}</span>
         </label>
         <Field label="Notes">
           <textarea className={`${textareaClass} h-16 font-sans text-[13px]`} value={f.notes} onChange={set("notes")} />

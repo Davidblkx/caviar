@@ -51,7 +51,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [Update invoice](finance_update_invoice.md) | `finance_update_invoice` | Updates fields or cancels/reopens an existing invoice |
 | [Find invoices](finance_find_invoices.md) | `finance_find_invoices` | Queries invoices by status, provider, reference, invoice or due date, amounts, user, or category |
 | [Consolidate invoice](finance_consolidate_invoice.md) | `finance_consolidate_invoice` | Pays an invoice (creating a ledger row) or matches an existing bank row to invoices |
-| [Create ledger row](finance_create_ledger_row.md) | `finance_create_ledger_row` | Records an expense or income row with fingerprint deduplication |
+| [Create ledger row](finance_create_ledger_row.md) | `finance_create_ledger_row` | Records an expense, income or transfer row with fingerprint deduplication |
 | [Find ledger rows](finance_find_ledger_rows.md) | `finance_find_ledger_rows` | Queries ledger rows and computes their `total_cents` |
 | [Lookup category](finance_lookup_category.md) | `finance_lookup_category` | Matches a provider/merchant against your provider category mappings |
 | [List categories](finance_list_categories.md) | `finance_list_categories` | Lists categories with the lookup maps classification nodes need |

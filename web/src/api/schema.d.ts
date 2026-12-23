@@ -2547,8 +2547,12 @@ export interface components {
             workflow_id: string;
             workflow_name: string;
         };
-        /** @enum {string} */
-        LedgerKind: "expense" | "income";
+        /**
+         * @description `transfer_out` and `transfer_in` move money between own accounts (e.g. paying a
+         *     credit card bill): they count in no budget and no income or expense total.
+         * @enum {string}
+         */
+        LedgerKind: "expense" | "income" | "transfer_out" | "transfer_in";
         LedgerRowDto: {
             /** Format: uuid */
             account_id: string;

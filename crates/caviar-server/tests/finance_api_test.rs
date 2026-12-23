@@ -866,6 +866,46 @@ async fn budget_status_rules() {
 }
 
 #[tokio::test]
+async fn transfers_are_listed_but_never_totalled() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    api.id_of(
+        &format!("{f}/budgets"),
+        json!({ "name": "All", "amount_cents": 10000, "frequency": "monthly" }),
+    )
+    .await;
+    api.expense(&acc, 1000, json!({})).await;
+    api.expense(&acc, 5000, json!({ "kind": "income" })).await;
+    let out = api
+        .expense(&acc, 20000, json!({ "kind": "transfer_out" }))
+        .await;
+    let back = api
+        .expense(&acc, 30000, json!({ "kind": "transfer_in" }))
+        .await;
+    assert_eq!(out["kind"], "transfer_out");
+
+    for (kind, row) in [("transfer_out", &out), ("transfer_in", &back)] {
+        let rows = api.get(&format!("{f}/ledger?kind={kind}")).await;
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{kind}");
+        assert_eq!(rows[0]["id"], row["id"]);
+    }
+    let all = api.get(&format!("{f}/ledger")).await;
+    assert_eq!(all.as_array().unwrap().len(), 4);
+
+    let summary = api.get(&format!("{f}/summary")).await;
+    assert_eq!(
+        [
+            &summary["income_cents"],
+            &summary["expense_cents"],
+            &summary["net_cents"]
+        ],
+        [5000, 1000, 4000]
+    );
+    assert_eq!(summary["budgets"][0]["spent_cents"], 1000);
+}
+
+#[tokio::test]
 async fn duplicate_fingerprint_conflicts() {
     let api = Api::new().await;
     let acc = api.account().await;

@@ -10,7 +10,10 @@ import { formatDate } from "../../lib/format.ts";
 import LedgerFormDrawer from "./LedgerFormDrawer.tsx";
 import { CategoryPill, Pill, UserLabel, confirmDelete } from "./common.tsx";
 import {
+  LEDGER_KIND_LABEL,
   byId,
+  isIncoming,
+  isTransfer,
   ownerQuery,
   useAccounts,
   useCategories,
@@ -26,6 +29,13 @@ import {
 const PAGE = 200;
 /** UI preference only: which workflow imports bank CSVs. */
 const CSV_WORKFLOW_KEY = "caviar.finance.csv_workflow_id";
+
+const AMOUNT_COLOR: Record<LedgerKind, string> = {
+  expense: "text-bright",
+  income: "text-accent-green",
+  transfer_out: "text-muted",
+  transfer_in: "text-muted",
+};
 
 export default function LedgerTab({ owner }: { owner: Owner }) {
   const [filter, setFilter] = useState({ from: "", to: "", account_id: "", credit_card_id: "", category_id: "", kind: "" as LedgerKind | "" });
@@ -82,6 +92,8 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
           <option value="">All kinds</option>
           <option value="expense">Expenses</option>
           <option value="income">Income</option>
+          <option value="transfer_out">Transfer out</option>
+          <option value="transfer_in">Transfer in</option>
         </select>
         <select className={inputCls("w-40")} value={filter.account_id} onChange={(e) => update({ account_id: e.target.value })} aria-label="Account">
           <option value="">All accounts</option>
@@ -145,10 +157,11 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
                     <td className="px-2 py-2"><CategoryPill category={r.category_id ? categoryMap.get(r.category_id) : null} /></td>
                     <td className="px-2 py-2 text-xs"><UserLabel users={userMap} id={r.user_id} /></td>
                     <td className="px-2 py-2 text-right whitespace-nowrap">
-                      <MoneyText cents={r.kind === "income" ? r.amount_cents : -r.amount_cents} currency={r.currency} className={r.kind === "income" ? "text-accent-green" : "text-bright"} />
+                      <MoneyText cents={isIncoming(r.kind) ? r.amount_cents : -r.amount_cents} currency={r.currency} className={AMOUNT_COLOR[r.kind]} />
                     </td>
                     <td className="px-2 py-2">
                       <div className="flex flex-wrap gap-1">
+                        {isTransfer(r.kind) && <Pill>{LEDGER_KIND_LABEL[r.kind]}</Pill>}
                         {r.linked_invoice_ids.length > 0 && (
                           <Pill tone={r.allocated_cents >= r.amount_cents ? "green" : "blue"}>
                             <Link2 className="mr-1 size-3" aria-hidden />
@@ -188,6 +201,7 @@ export default function LedgerTab({ owner }: { owner: Owner }) {
                     <div className="flex flex-wrap items-center justify-end gap-x-6 gap-y-1">
                       <span className="mr-auto text-xs text-muted">
                         {rows.length} entr{rows.length === 1 ? "y" : "ies"}{rows.length === PAGE ? " on this page" : ""}
+                        {rows.some((r) => isTransfer(r.kind)) && " · transfers excluded from totals"}
                       </span>
                       <span>Income <MoneyText cents={income} currency={currency} className="text-accent-green" /></span>
                       <span>Expenses <MoneyText cents={expense} currency={currency} /></span>

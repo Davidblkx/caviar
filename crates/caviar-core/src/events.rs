@@ -66,7 +66,11 @@ fn ledger_fields() -> Vec<NodeField> {
     use NodeFieldType::*;
     vec![
         f("id", String, "Ledger row id"),
-        f("kind", String, "expense or income"),
+        f(
+            "kind",
+            String,
+            "expense, income, transfer_out or transfer_in",
+        ),
         f("amount_cents", Int, "Amount in minor units (cents)"),
         f("currency", String, "ISO 4217 currency code"),
         f("date", String, "Posting date (YYYY-MM-DD)"),

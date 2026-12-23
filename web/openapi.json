@@ -8639,9 +8639,12 @@
       },
       "LedgerKind": {
         "type": "string",
+        "description": "`transfer_out` and `transfer_in` move money between own accounts (e.g. paying a\ncredit card bill): they count in no budget and no income or expense total.",
         "enum": [
           "expense",
-          "income"
+          "income",
+          "transfer_out",
+          "transfer_in"
         ]
       },
       "LedgerRowDto": {
