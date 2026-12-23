@@ -4,7 +4,7 @@ Guidance for AI coding agents working in the **Caviar** repository.
 
 ## Project Context
 
-Caviar is a self-hosted personal assistant and durable workflow runner in Rust (Tokio, Axum, Dioxus, SQLite), deployed via Docker on a low-RAM VPS.
+Caviar is a self-hosted personal assistant and durable workflow runner in Rust (Tokio, Axum, SQLite) with a React + TypeScript frontend, deployed via Docker on a low-RAM VPS.
 
 ## Development Workflow
 
