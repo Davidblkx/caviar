@@ -2714,6 +2714,7 @@ export interface components {
              */
             date?: string | null;
             description?: string | null;
+            kind?: components["schemas"]["LedgerKind"] | null;
         };
         PayInvoiceResponse: {
             invoice: components["schemas"]["InvoiceDto"];

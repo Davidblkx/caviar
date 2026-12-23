@@ -85,6 +85,14 @@ impl Api {
         .await
     }
 
+    async fn reconcile(&self, links: Value) -> Value {
+        let uri = "/api/v1/finance/invoices/reconcile";
+        let body = json!({ "links": links });
+        let (status, body) = self.call(Method::POST, uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
     async fn expense(&self, account: &str, amount: i64, extra: Value) -> Value {
         let mut body = json!({
             "kind": "expense", "amount_cents": amount, "date": today(), "account_id": account
@@ -903,6 +911,115 @@ async fn transfers_are_listed_but_never_totalled() {
         [5000, 1000, 4000]
     );
     assert_eq!(summary["budgets"][0]["spent_cents"], 1000);
+}
+
+#[tokio::test]
+async fn outgoing_transfers_pay_invoices() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    let unprocessable = async |method: Method, uri: String, body: Value| {
+        let (status, body) = api.call(method, &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+    };
+
+    // Pay: a transfer settles the invoice without becoming an expense.
+    let bill = api.invoice("Card bill", 5000).await;
+    let pay = format!("{f}/invoices/{}/pay", bill["id"].as_str().unwrap());
+    for kind in ["income", "transfer_in"] {
+        unprocessable(
+            Method::POST,
+            pay.clone(),
+            json!({ "account_id": acc, "kind": kind }),
+        )
+        .await;
+    }
+    let paid = api
+        .post(&pay, json!({ "account_id": acc, "kind": "transfer_out" }))
+        .await;
+    assert_eq!(paid["invoice"]["status"], "paid");
+    assert_eq!(paid["ledger_row"]["kind"], "transfer_out");
+    let summary = api.get(&format!("{f}/summary")).await;
+    assert_eq!(summary["expense_cents"], 0);
+
+    // Match: only money leaving the account can pay.
+    let invoice = api.invoice("Insurance", 700).await;
+    let link = |row: &Value| json!([{ "invoice_id": invoice["id"], "ledger_row_id": row["id"], "allocated_cents": 700 }]);
+    let reconcile = format!("{f}/invoices/reconcile");
+    for kind in ["income", "transfer_in"] {
+        let row = api.expense(&acc, 700, json!({ "kind": kind })).await;
+        unprocessable(
+            Method::POST,
+            reconcile.clone(),
+            json!({ "links": link(&row) }),
+        )
+        .await;
+    }
+    let row = api
+        .expense(&acc, 700, json!({ "kind": "transfer_out" }))
+        .await;
+    let updated = api.reconcile(link(&row)).await;
+    assert_eq!(updated[0]["status"], "paid");
+
+    // Once allocated, the row can only switch between the kinds that pay.
+    let uri = format!("{f}/ledger/{}", row["id"].as_str().unwrap());
+    let body = |kind: &str| json!({ "kind": kind, "amount_cents": 700, "date": today(), "account_id": acc });
+    for kind in ["expense", "transfer_out"] {
+        assert_eq!(api.put(&uri, body(kind)).await["kind"], kind);
+    }
+    for kind in ["income", "transfer_in"] {
+        unprocessable(Method::PUT, uri.clone(), body(kind)).await;
+    }
+}
+
+#[tokio::test]
+async fn matching_fills_an_empty_ledger_category() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    let mut categories = Vec::new();
+    for name in ["A", "B", "C"] {
+        categories.push(
+            api.id_of(&format!("{f}/categories"), json!({ "name": name }))
+                .await,
+        );
+    }
+    let [a, b, c] = [0, 1, 2].map(|i| categories[i].as_str());
+    let cases = [
+        (None, vec![Some(a)], Some(a)),
+        (None, vec![Some(a), Some(a)], Some(a)),
+        (None, vec![Some(a), None], Some(a)),
+        (None, vec![Some(a), Some(b)], None),
+        (None, vec![None], None),
+        (Some(c), vec![Some(a)], Some(c)),
+        (Some(c), vec![Some(a), Some(b)], Some(c)),
+    ];
+    for (own, invoices, expected) in cases {
+        let row = api.expense(&acc, 1000, json!({ "category_id": own })).await;
+        let mut links = Vec::new();
+        for category in &invoices {
+            let invoice = api
+                .post(
+                    &format!("{f}/invoices"),
+                    json!({ "provider": "Synthetic", "amount_cents": 100, "category_id": category,
+                            "invoice_date": "2099-01-01", "due_date": "2099-01-31" }),
+                )
+                .await;
+            links.push(
+                json!({ "invoice_id": invoice["id"], "ledger_row_id": row["id"],
+                               "allocated_cents": 100 }),
+            );
+        }
+        api.reconcile(Value::from(links)).await;
+        let row = api
+            .get(&format!("{f}/ledger/{}", row["id"].as_str().unwrap()))
+            .await;
+        assert_eq!(
+            row["category_id"].as_str(),
+            expected,
+            "{own:?} matched to {invoices:?}"
+        );
+    }
 }
 
 #[tokio::test]

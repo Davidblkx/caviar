@@ -451,9 +451,11 @@ impl Node for ConsolidateInvoice {
     node_meta!(
         "finance_consolidate_invoice",
         "Consolidate invoice",
-        "Pay mode (`invoice_id` + `account_id`): records the payment as a new expense row. \
-         Match mode (`ledger_row_id` + `invoice_ids`): links an existing bank row to \
-         invoices, allocating each invoice's remaining amount unless `allocations` is set."
+        "Pay mode (`invoice_id` + `account_id`): records the payment as a new row, an \
+         `expense` unless `kind` is `transfer_out`. Match mode (`ledger_row_id` + \
+         `invoice_ids`): links an existing expense or transfer_out row to invoices, allocating \
+         each invoice's remaining amount unless `allocations` is set, and fills in the row's \
+         category if it has none."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -467,6 +469,11 @@ impl Node for ConsolidateInvoice {
                 "Pay mode: amount (default remaining)",
             ),
             field("description", T::String, "Pay mode: ledger description"),
+            field(
+                "kind",
+                T::String,
+                "Pay mode: `expense` (default) or `transfer_out`",
+            ),
             field("invoice_ids", T::Array, "Match mode: invoices"),
             field(
                 "ledger_row_id",
@@ -549,6 +556,7 @@ impl Node for ConsolidateInvoice {
             amount_cents: try_node!(opt_cents(&input, "amount_cents")),
             date: try_node!(opt_date(&input, "date")),
             description: opt_nonempty(&input, "description"),
+            kind: try_node!(opt_enum(&input, "kind")),
         };
         let paid = try_domain!(finance.pay_invoice(invoice_id, request, &mutation).await);
         NodeOutcome::next(

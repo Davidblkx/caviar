@@ -406,6 +406,9 @@ pub struct PayInvoiceRequest {
     pub date: Option<NaiveDate>,
     #[serde(default)]
     pub description: Option<String>,
+    /// `expense` (default) or `transfer_out`.
+    #[serde(default)]
+    pub kind: Option<LedgerKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

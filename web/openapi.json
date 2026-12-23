@@ -9157,6 +9157,17 @@
               "string",
               "null"
             ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LedgerKind",
+                "description": "`expense` (default) or `transfer_out`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

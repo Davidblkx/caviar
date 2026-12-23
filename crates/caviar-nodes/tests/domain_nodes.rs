@@ -211,6 +211,42 @@ async fn invoice_nodes_find_update_and_consolidate() {
         (&json!(4), &json!(8000))
     );
 
+    // Outgoing transfers settle invoices in both modes.
+    let new_bill = async || {
+        let bill = json!({ "provider": "Card bill", "amount_cents": 700,
+                           "invoice_date": "2026-03-01", "due_date": "2026-03-31" });
+        step(&h, "finance_create_invoice", bill).await.1
+    };
+    let bill = new_bill().await;
+    let (_, paid) = step(
+        &h,
+        "finance_consolidate_invoice",
+        json!({ "invoice_id": bill["id"], "account_id": account.id, "kind": "transfer_out" }),
+    )
+    .await;
+    assert_eq!(paid["invoices"][0]["status"], "paid");
+    let (_, out) = step(
+        &h,
+        "finance_find_ledger_rows",
+        json!({ "kind": "transfer_out" }),
+    )
+    .await;
+    assert_eq!(out["count"], 2);
+    let imported = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] != paid["ledger_row_id"])
+        .unwrap();
+    let bill = new_bill().await;
+    let (_, matched) = step(
+        &h,
+        "finance_consolidate_invoice",
+        json!({ "ledger_row_id": imported["id"], "invoice_id": bill["id"] }),
+    )
+    .await;
+    assert_eq!(matched["invoices"][0]["status"], "paid");
+
     let (branch, dup) = step(
         &h,
         "finance_create_ledger_row",

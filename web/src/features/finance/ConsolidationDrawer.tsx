@@ -7,8 +7,11 @@ import MoneyText from "../../components/MoneyText.tsx";
 import { Button, ErrorBanner, Field, Spinner, Tabs, inputClass, inputCls } from "../../components/ui.tsx";
 import { useDebounced } from "../../lib/hooks.ts";
 import { formatDate } from "../../lib/format.ts";
+import { Pill } from "./common.tsx";
 import {
+  LEDGER_KIND_LABEL,
   blankToNull,
+  isTransfer,
   remainingCents,
   today,
   useAccounts,
@@ -110,6 +113,7 @@ function PayForm({ invoice, onDone }: { invoice: Invoice; onDone: () => void }) 
   const [date, setDate] = useState(today());
   const [amount, setAmount] = useState(centsToDecimalInput(remainingCents(invoice)));
   const [description, setDescription] = useState("");
+  const [kind, setKind] = useState<"expense" | "transfer_out">("expense");
   const [touched, setTouched] = useState(false);
   const { busy, run } = useFinanceAction();
   const cents = parseDecimalToCents(amount);
@@ -132,7 +136,7 @@ function PayForm({ invoice, onDone }: { invoice: Invoice; onDone: () => void }) 
         call(
           api.POST("/api/v1/finance/invoices/{id}/pay", {
             params: { path: { id: invoice.id } },
-            body: { account_id: accountId, credit_card_id: cardId || null, date, amount_cents: cents, description: blankToNull(description) },
+            body: { account_id: accountId, credit_card_id: cardId || null, date, amount_cents: cents, description: blankToNull(description), kind },
           }),
         ),
       cents < remaining ? "Partial payment recorded" : "Invoice paid",
@@ -142,6 +146,27 @@ function PayForm({ invoice, onDone }: { invoice: Invoice; onDone: () => void }) 
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="flex gap-1" role="radiogroup" aria-label="Payment kind">
+          {(["expense", "transfer_out"] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={kind === k}
+              onClick={() => setKind(k)}
+              className={`h-7 rounded border px-3 text-[12px] ${
+                kind === k ? "border-accent-blue bg-accent-blue/15 text-bright" : "border-subtle text-muted hover:text-bright"
+              }`}
+            >
+              {LEDGER_KIND_LABEL[k]}
+            </button>
+          ))}
+        </div>
+        {kind === "transfer_out" && (
+          <span className="text-xs text-muted">Not counted in budgets or Overview expenses. Use it for credit card bills.</span>
+        )}
+      </div>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Paid from account" required error={touched ? errors.account : undefined}>
           <select className={inputClass} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
@@ -180,7 +205,14 @@ function PayForm({ invoice, onDone }: { invoice: Invoice; onDone: () => void }) 
 function MatchForm({ invoices, onDone }: { invoices: Invoice[]; onDone: () => void }) {
   const [search, setSearch] = useState("");
   const debounced = useDebounced(search.trim(), 300);
-  const ledger = useLedger({ kind: "expense", search: debounced || undefined, limit: 200 });
+  // One query per kind that can pay, so that income does not use up the limit.
+  const expenses = useLedger({ kind: "expense", search: debounced || undefined, limit: 200 });
+  const transfers = useLedger({ kind: "transfer_out", search: debounced || undefined, limit: 200 });
+  const ledgerError = expenses.error ?? transfers.error;
+  const candidates =
+    expenses.data && transfers.data
+      ? [...expenses.data, ...transfers.data].sort((a, b) => b.date.localeCompare(a.date))
+      : undefined;
   const [rowId, setRowId] = useState<string | null>(null);
   // Allocation per invoice, as typed. Defaults to what is still owed.
   const [amounts, setAmounts] = useState<Record<string, string>>(() =>
@@ -194,7 +226,7 @@ function MatchForm({ invoices, onDone }: { invoices: Invoice[]; onDone: () => vo
   const existing = (row: LedgerRow) =>
     invoices.reduce((sum, i) => sum + (i.allocations.find((a) => a.ledger_row_id === row.id)?.allocated_cents ?? 0), 0);
   const capacity = (row: LedgerRow) => row.amount_cents - row.allocated_cents + existing(row);
-  const rows = (ledger.data ?? []).filter((r) => capacity(r) > 0 || r.linked_invoice_ids.some((id) => ids.has(id)));
+  const rows = (candidates ?? []).filter((r) => capacity(r) > 0 || r.linked_invoice_ids.some((id) => ids.has(id)));
   const row = rows.find((r) => r.id === rowId) ?? null;
 
   const parsed = invoices.map((i) => {
@@ -249,17 +281,17 @@ function MatchForm({ invoices, onDone }: { invoices: Invoice[]; onDone: () => vo
       </section>
 
       <section className="flex flex-col gap-2">
-        <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Ledger entry (expenses with room left)</h3>
+        <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">Ledger entry (expenses and outgoing transfers with room left)</h3>
         <div className="relative">
           <Search className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" aria-hidden />
           <input className={inputCls("pl-8")} placeholder="Search description or merchant" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search ledger" />
         </div>
-        {ledger.error ? (
-          <ErrorBanner error={ledger.error} />
-        ) : !ledger.data ? (
+        {ledgerError ? (
+          <ErrorBanner error={ledgerError} />
+        ) : !candidates ? (
           <Spinner />
         ) : rows.length === 0 ? (
-          <p className="text-xs text-muted">No expense entries with an unallocated amount{debounced ? " match" : ""}.</p>
+          <p className="text-xs text-muted">No expenses or outgoing transfers with an unallocated amount{debounced ? " match" : ""}.</p>
         ) : (
           <ul className="flex max-h-72 flex-col overflow-auto rounded border border-subtle" role="radiogroup" aria-label="Ledger entry">
             {rows.map((r) => (
@@ -271,6 +303,7 @@ function MatchForm({ invoices, onDone }: { invoices: Invoice[]; onDone: () => vo
                     {r.description}
                     {r.merchant && <span className="ml-1 text-muted">· {r.merchant}</span>}
                   </span>
+                  {isTransfer(r.kind) && <Pill>{LEDGER_KIND_LABEL[r.kind]}</Pill>}
                   <MoneyText cents={r.amount_cents} currency={r.currency} />
                   <span className="w-28 text-right text-muted">
                     <MoneyText cents={capacity(r)} currency={r.currency} /> free

@@ -1,8 +1,8 @@
 # Consolidate invoice (`finance_consolidate_invoice`)
 
 Settles one or more invoices in **two modes**:
-1. **Pay mode** (`invoice_id` + `account_id`) — creates a new expense ledger row and allocates it to the invoice in one transaction.
-2. **Match mode** (`ledger_row_id` + `invoice_ids` or `invoice_id`) — links an **existing** bank/card ledger row to one or more invoices, allocating each invoice's remaining unpaid amount (or explicit `allocations`).
+1. **Pay mode** (`invoice_id` + `account_id`) — creates a new ledger row (an `expense`, or a `transfer_out` for credit card bills) and allocates it to the invoice in one transaction.
+2. **Match mode** (`ledger_row_id` + `invoice_ids` or `invoice_id`) — links an **existing** `expense` or `transfer_out` ledger row to one or more invoices, allocating each invoice's remaining unpaid amount (or explicit `allocations`). A row without a category takes the category of the invoices, if they all have the same one (invoices without a category are ignored).
 
 Updates invoice status automatically (`partially_paid` or `paid`) and emits `finance.invoice.paid` / `finance.invoice.updated` (unless `emit_events` is `false` or suppressed in Debug mode).
 
@@ -16,6 +16,7 @@ Updates invoice status automatically (`partially_paid` or `paid`) and emits `fin
 | `date` | `string` | No (Pay mode) | Today | Payment date (`YYYY-MM-DD`). |
 | `amount_cents` | `int` | No (Pay mode) | Remaining unpaid amount | Amount to pay in cents (supports partial payments). |
 | `description` | `string` | No (Pay mode) | Auto-generated | Ledger row description. |
+| `kind` | `string` | No (Pay mode) | `"expense"` | `"expense"`, or `"transfer_out"` for a payment that must not count in budgets or expense totals. |
 | `ledger_row_id` | `string` | Match mode | — | Existing ledger row UUID to reconcile against invoice(s). |
 | `invoice_ids` | `array` | Match mode (or `invoice_id`) | — | Array of invoice UUIDs to allocate from `ledger_row_id`. |
 | `allocations` | `array` or `map` | No (Match mode) | Remaining amount of each invoice | Explicit amounts in cents: either an array aligned with `invoice_ids` (`[2000, 1500]`) or a map (`{ "<invoice_uuid>": 2000 }`). |
@@ -67,6 +68,18 @@ In a workflow triggered by `finance.ledger_row.created` after `finance_find_invo
 ```
 
 Omitting `amount_cents` automatically pays the invoice's full remaining balance (`amount_cents - paid_cents`).
+
+### 4. Pay a credit card bill without counting it twice (Pay mode)
+
+The purchases on the card are already expenses, so the bill itself is a transfer:
+
+```json
+{
+  "invoice_id": "{{card_bill.id}}",
+  "account_id": "01960000-0000-7000-8000-000000000001",
+  "kind": "transfer_out"
+}
+```
 
 ## Tips & Gotchas
 

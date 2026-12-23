@@ -4,7 +4,7 @@
 //! Every mutation runs in one SQLite transaction together with the events it emits, so a
 //! subscribed workflow starts if and only if the change is committed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use caviar_protocol::finance::*;
@@ -793,13 +793,19 @@ impl FinanceService {
         })
     }
 
-    /// Records a payment as a new expense ledger row linked to the invoice.
+    /// Records a payment as a new expense (or `transfer_out`) row linked to the invoice.
     pub async fn pay_invoice(
         &self,
         id: Uuid,
         req: PayInvoiceRequest,
         ctx: &MutationCtx,
     ) -> Res<PayInvoiceResponse> {
+        let kind = req.kind.unwrap_or(LedgerKind::Expense);
+        if !kind.can_pay_invoice() {
+            return Err(FinanceError::Invalid(
+                "invoice payments must be `expense` or `transfer_out`".into(),
+            ));
+        }
         let today = self.today().await;
         let now = time::now();
         let mut tx = self.begin().await?;
@@ -827,7 +833,7 @@ impl FinanceService {
                 None => invoice.provider.clone(),
             });
         let row_input = LedgerRowInput {
-            kind: LedgerKind::Expense,
+            kind,
             amount_cents: paid,
             currency: invoice.currency.clone(),
             date: req.date.unwrap_or(today),
@@ -861,8 +867,9 @@ impl FinanceService {
         })
     }
 
-    /// Links invoices and expense ledger rows (1:1, N:1 or 1:N). Fails without changing
-    /// anything if a ledger row would allocate more than its amount.
+    /// Links invoices and the ledger rows that paid them (1:1, N:1 or 1:N). Fails without
+    /// changing anything if a ledger row would allocate more than its amount. A row without
+    /// a category takes the one its matched invoices agree on.
     pub async fn reconcile(
         &self,
         req: ReconcileRequest,
@@ -875,7 +882,8 @@ impl FinanceService {
         let now = time::now();
         let mut tx = self.begin().await?;
         let mut invoices = BTreeSet::new();
-        let mut rows = BTreeSet::new();
+        // Categories of the invoices matched to each row in this call.
+        let mut rows: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
         for link in &req.links {
             if link.allocated_cents <= 0 {
                 return Err(FinanceError::Invalid(
@@ -892,9 +900,9 @@ impl FinanceService {
             let row = db::get_ledger_row(&mut tx, link.ledger_row_id)
                 .await?
                 .ok_or(FinanceError::NotFound("ledger row"))?;
-            if row.kind != LedgerKind::Expense {
+            if !row.kind.can_pay_invoice() {
                 return Err(FinanceError::Invalid(
-                    "only expense ledger rows can pay invoices".into(),
+                    "only expense or transfer_out ledger rows can pay invoices".into(),
                 ));
             }
             db::upsert_link(
@@ -906,9 +914,12 @@ impl FinanceService {
             )
             .await?;
             invoices.insert(link.invoice_id);
-            rows.insert(link.ledger_row_id);
+            rows.entry(link.ledger_row_id)
+                .or_default()
+                .extend(invoice.category_id);
         }
-        for row_id in rows {
+        let mut events = Vec::new();
+        for (row_id, categories) in rows {
             let row = db::get_ledger_row(&mut tx, row_id)
                 .await?
                 .ok_or(FinanceError::NotFound("ledger row"))?;
@@ -918,9 +929,18 @@ impl FinanceService {
                     row.allocated_cents, row.amount_cents
                 )));
             }
+            if row.category_id.is_none()
+                && categories.len() == 1
+                && let Some(category_id) = categories.first()
+            {
+                db::update_ledger_category(&mut tx, row_id, *category_id, now).await?;
+                let row = db::get_ledger_row(&mut tx, row_id)
+                    .await?
+                    .ok_or(FinanceError::NotFound("ledger row"))?;
+                events.push(entity_event("finance.ledger.updated", &row));
+            }
         }
         let mut updated = Vec::new();
-        let mut events = Vec::new();
         for invoice_id in invoices {
             let (old, new) = db::recompute_invoice_status(&mut tx, invoice_id, now, false)
                 .await?
@@ -1028,9 +1048,9 @@ impl FinanceService {
                 current.allocated_cents
             )));
         }
-        if current.allocated_cents > 0 && input.kind != LedgerKind::Expense {
+        if current.allocated_cents > 0 && !input.kind.can_pay_invoice() {
             return Err(FinanceError::Invalid(
-                "a row paying invoices must stay an expense".into(),
+                "a row paying invoices must stay an expense or transfer_out".into(),
             ));
         }
         db::update_ledger_row(&mut tx, id, &input, time::now()).await?;
