@@ -503,6 +503,180 @@ async fn transform_outputs_null_for_missing_fields() {
     }
 }
 
+/// Output of a single `transform` or `merge` run with `input` as the previous output.
+async fn after_start(h: &Harness, key: &str, config: Value, input: Value) -> Result<Value, String> {
+    let nodes = vec![
+        node("start", "start", json!({}), &[("ok", "step")]),
+        node("step", key, config, &[]),
+    ];
+    let wf = h.workflow(key, &[], nodes).await;
+    let job = h.run(wf, input).await;
+    match h.jobs.get(job).await.unwrap() {
+        Some(live) => Err(live.last_error.unwrap()),
+        None => Ok(h.output(job).await),
+    }
+}
+
+#[tokio::test]
+async fn transform_passes_base_through() {
+    let h = harness().await;
+    let input = json!({ "vendor": "EDP", "total": "19.99", "nested": { "a": 1 }, "gone": null });
+
+    // `fields` override and add keys; the rest of `base` stays.
+    let config =
+        json!({ "base": "{{$}}", "fields": { "vendor": "{{lower($vendor)}}", "extra": 5 } });
+    assert_eq!(
+        after_start(&h, "transform", config, input.clone()).await,
+        Ok(
+            json!({ "vendor": "edp", "total": "19.99", "nested": { "a": 1 }, "gone": null, "extra": 5 })
+        )
+    );
+
+    // An expression `base`, unwrapping `parsed` when there is one.
+    let config = json!({ "eval_expressions": true, "base": "$parsed ?? $",
+                         "fields": { "cents": "to_cents($parsed.total ?? $total)" } });
+    for input in [
+        json!({ "total": "1.50" }),
+        json!({ "parsed": { "total": "1.50" } }),
+    ] {
+        assert_eq!(
+            after_start(&h, "transform", config.clone(), input).await,
+            Ok(json!({ "total": "1.50", "cents": 150 }))
+        );
+    }
+
+    // A literal map is resolved recursively.
+    let config = json!({ "base": { "v": "{{$vendor}}" }, "fields": { "w": 1 } });
+    assert_eq!(
+        after_start(&h, "transform", config, input.clone()).await,
+        Ok(json!({ "v": "EDP", "w": 1 }))
+    );
+
+    // Without overrides, any value passes through.
+    let input = json!({ "map": { "a": 1 }, "list": [1, 2], "text": "x", "number": 7 });
+    for key in ["map", "list", "text", "number"] {
+        let base = format!("{{{{$.{key}}}}}");
+        for config in [
+            json!({ "base": base }),
+            json!({ "base": base, "fields": {} }),
+        ] {
+            assert_eq!(
+                after_start(&h, "transform", config, input.clone()).await,
+                Ok(input[key].clone())
+            );
+        }
+    }
+
+    // Only a map can take fields, and something has to be configured.
+    for base in ["{{$list}}", "{{$text}}", "{{$missing}}"] {
+        let config = json!({ "base": base, "fields": { "a": 1 } });
+        let error = after_start(&h, "transform", config, input.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains("`base` must resolve to a map"), "{error}");
+    }
+    for config in [json!({}), json!({ "base": " " })] {
+        let wf = h
+            .workflow("empty", &[], vec![node("step", "transform", config, &[])])
+            .await;
+        let error = h.engine.trigger_manual(wf, &common::rr(json!({}))).await;
+        let error = format!("{:?}", error.unwrap_err());
+        assert!(error.contains("requires `base` or `fields`"), "{error}");
+    }
+    let config = json!({ "eval_expressions": true, "base": "to_cents($text)" });
+    let error = after_start(&h, "transform", config, input)
+        .await
+        .unwrap_err();
+    assert!(error.contains("base: "), "{error}");
+}
+
+#[tokio::test]
+async fn merge_converges_branches() {
+    let h = harness().await;
+    // Path A leaves an LLM-like `{ parsed: … }`, path B the fields themselves.
+    let converging = |merge: Value, output: &str| {
+        vec![
+            node("start", "start", json!({}), &[("ok", "route")]),
+            node(
+                "route",
+                "switch",
+                json!({ "cases": [{ "key": "a", "expr": "$path == \"a\"" }] }),
+                &[("a", "path_a"), ("default", "path_b")],
+            ),
+            node(
+                "path_a",
+                "transform",
+                json!({ "fields": { "parsed": { "provider": "from a" } } }),
+                &[("ok", "merge")],
+            ),
+            node(
+                "path_b",
+                "transform",
+                json!({ "fields": { "provider": "from b" } }),
+                &[("ok", "merge")],
+            ),
+            node("merge", "merge", merge, &[("ok", "between")]),
+            node(
+                "between",
+                "transform",
+                json!({ "fields": {} }),
+                &[("ok", "end")],
+            ),
+            end("end", json!(output)),
+        ]
+    };
+
+    // By default the previous output is passed on as it is, whichever path ran.
+    for config in [
+        json!({}),
+        json!({ "value": null }),
+        json!({ "value": "  " }),
+    ] {
+        let wf = h
+            .workflow("default", &[], converging(config, "{{merge}}"))
+            .await;
+        let job = h.run(wf, json!({ "path": "a" })).await;
+        assert_eq!(
+            h.output(job).await,
+            json!({ "parsed": { "provider": "from a" } })
+        );
+        let job = h.run(wf, json!({ "path": "b" })).await;
+        assert_eq!(h.output(job).await, json!({ "provider": "from b" }));
+    }
+
+    // An explicit value unifies both shapes.
+    let unified = converging(json!({ "value": "{{$parsed ?? $}}" }), "{{merge.provider}}");
+    let wf = h.workflow("unified", &[], unified).await;
+    for (path, provider) in [("a", "from a"), ("b", "from b")] {
+        let job = h.run(wf, json!({ "path": path })).await;
+        assert_eq!(h.output(job).await, json!(provider));
+        assert_eq!(h.branch(job, "merge").await, "ok");
+    }
+}
+
+#[tokio::test]
+async fn merge_passes_any_value() {
+    let h = harness().await;
+    let input = json!({ "list": [1, { "a": 2 }], "number": 7, "flag": false });
+    for (value, expected) in [
+        (json!("{{$list}}"), json!([1, { "a": 2 }])),
+        (json!("{{$number}}"), json!(7)),
+        (json!("{{$flag}}"), json!(false)),
+        // A value that resolves to null does not fall back to `$`.
+        (json!("{{$missing}}"), json!(null)),
+        (json!({ "n": "{{$number}}" }), json!({ "n": 7 })),
+    ] {
+        let config = json!({ "value": value });
+        assert_eq!(
+            after_start(&h, "merge", config, input.clone()).await,
+            Ok(expected)
+        );
+    }
+    let config = json!({ "value": "{{to_cents($list)}}" });
+    let error = after_start(&h, "merge", config, input).await.unwrap_err();
+    assert!(error.contains("field `value`: "), "{error}");
+}
+
 #[tokio::test]
 async fn null_inputs_fail_only_when_required() {
     let h = harness().await;

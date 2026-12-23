@@ -32,17 +32,16 @@ use crate::event_bus::{
     new_job,
 };
 use crate::events::{EVENT_JOB_FAILED, EVENT_JOB_WAITING_USER, EventCatalog};
-use crate::expr::{eval_bool, eval_expr, parse_expr};
+use crate::expr::{eval_bool, parse_expr};
 use crate::finance::FinanceService;
-use crate::interpolate::{
-    InterpolationScope, JobMetaRef, StoredNodeResult, resolve_str, resolve_value,
-};
+use crate::interpolate::{InterpolationScope, JobMetaRef, StoredNodeResult, resolve_value};
 use crate::node::{
     ChildErrorPolicy, DebugContext, EmittedEvent, INVOKE_WORKFLOW_KEY, Node, NodeContext,
     NodeField, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH, RetryPolicy,
 };
 use crate::packages::PackageService;
 use crate::tickets::TicketService;
+use crate::transform::{ResolvedTransform, configured};
 use crate::workflow::{
     SWITCH_DEFAULT_BRANCH, WorkflowDefinition, WorkflowNode, WorkflowRecord, parse_cron,
     switch_case_expression, validate_workflow,
@@ -2146,6 +2145,7 @@ fn resolve_preview_input(
     match step.node_key.as_str() {
         "switch" => preview_switch_input(&step.input, scope),
         "transform" => preview_transform_input(&step.input, scope),
+        "merge" => preview_merge_input(&step.input, scope),
         _ => serde_json::to_value(&step.input).map_err(|e| e.to_string()),
     }
 }
@@ -2201,41 +2201,26 @@ fn preview_transform_input(
     input: &RRValue,
     scope: &InterpolationScope<'_>,
 ) -> Result<serde_json::Value, String> {
-    let eval = match input.get_path("eval_expressions") {
-        Some(v) => match resolve_value(v, scope).map_err(|e| e.to_string())? {
-            RRValue::Bool(b) => b,
-            other => {
-                return Err(format!(
-                    "`eval_expressions` must be a boolean, got {}",
-                    other.type_name()
-                ));
-            }
-        },
-        None => false,
-    };
-    let Some(fields) = input.get_path("fields").and_then(RRValue::as_map) else {
-        return Err("`fields` must be a map".into());
-    };
-    let mut resolved = serde_json::Map::with_capacity(fields.len());
-    for (key, raw) in fields {
-        let value = match raw {
-            RRValue::String(s) if eval && !s.contains("{{") => parse_expr(s)
-                .and_then(|expr| eval_expr(&expr, scope))
-                .map_err(|e| format!("field `{key}`: {e}"))?,
-            RRValue::String(s) => {
-                resolve_str(s, scope).map_err(|e| format!("field `{key}`: {e}"))?
-            }
-            other => resolve_value(other, scope).map_err(|e| format!("field `{key}`: {e}"))?,
-        };
-        resolved.insert(
-            key.clone(),
-            serde_json::to_value(value).map_err(|e| e.to_string())?,
-        );
+    let resolved = ResolvedTransform::resolve(input, scope)?;
+    let mut preview = serde_json::json!({ "eval_expressions": resolved.eval_expressions });
+    if let Some(base) = resolved.base {
+        preview["base"] = serde_json::to_value(base).map_err(|e| e.to_string())?;
     }
-    Ok(serde_json::json!({
-        "eval_expressions": eval,
-        "fields": resolved,
-    }))
+    if let Some(fields) = resolved.fields {
+        preview["fields"] = serde_json::to_value(fields).map_err(|e| e.to_string())?;
+    }
+    Ok(preview)
+}
+
+fn preview_merge_input(
+    input: &RRValue,
+    scope: &InterpolationScope<'_>,
+) -> Result<serde_json::Value, String> {
+    let value = match configured(input, "value") {
+        Some(raw) => resolve_value(raw, scope).map_err(|e| format!("field `value`: {e}"))?,
+        None => scope.prev_output.cloned().unwrap_or(RRValue::None),
+    };
+    Ok(serde_json::json!({ "value": value }))
 }
 
 fn origin(job: &JobRecord) -> EventOrigin {

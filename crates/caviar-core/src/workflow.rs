@@ -21,11 +21,14 @@ use crate::events::{EventCatalog, is_reserved};
 use crate::expr::parse_expr;
 use crate::interpolate::validate_template;
 use crate::node::{NodeRegistry, ON_ERROR_BRANCH, RetryPolicy};
+use crate::transform::{TRANSFORM_NEEDS_INPUT, configured};
 
 /// Node key of the optional explicit entry marker.
 pub const START_NODE: &str = "start";
 /// Node key of the dynamic branching node, whose case expressions are validated.
 pub const SWITCH_NODE: &str = "switch";
+/// Node key of the map builder, which needs `base` or `fields`.
+pub const TRANSFORM_NODE: &str = "transform";
 /// Branch every `switch` has besides its cases.
 pub const SWITCH_DEFAULT_BRANCH: &str = "default";
 
@@ -417,6 +420,23 @@ pub fn validate_workflow(
 
         if node.node_key == SWITCH_NODE {
             validate_switch_cases(key, &node.input, &mut issues);
+        }
+        if node.node_key == TRANSFORM_NODE {
+            let fields = node.input.get("fields").filter(|v| !v.is_none());
+            if fields.is_none() && configured(&node.input, "base").is_none() {
+                issues.push(ValidationIssue::node(
+                    key,
+                    Some("input"),
+                    TRANSFORM_NEEDS_INPUT,
+                ));
+            }
+            if fields.is_some_and(|v| !v.is_map()) {
+                issues.push(ValidationIssue::node(
+                    key,
+                    Some("input.fields"),
+                    "`fields` must be a map",
+                ));
+            }
         }
 
         for (branch, target) in &node.branches {

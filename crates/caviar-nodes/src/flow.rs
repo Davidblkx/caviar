@@ -1,13 +1,14 @@
 //! Flow nodes: `start`, `end`, `switch`, `emit_event`, `deduplicate`, `delay`, `transform`,
-//! `for_each`.
+//! `merge`, `for_each`.
 
 use async_trait::async_trait;
-use caviar_core::expr::{eval_bool, eval_expr, parse_expr};
-use caviar_core::interpolate::{resolve_str, resolve_value};
+use caviar_core::expr::{eval_bool, parse_expr};
+use caviar_core::interpolate::resolve_value;
 use caviar_core::node::{
     ChildErrorPolicy, EmittedEvent, INVOKE_WORKFLOW_KEY, Node, NodeBranch, NodeCategory,
     NodeContext, NodeField, NodeFieldType as T, NodeFieldUnit, NodeOutcome,
 };
+use caviar_core::transform::{ResolvedTransform, configured};
 use caviar_core::workflow::{SWITCH_DEFAULT_BRANCH, switch_case_expression};
 use caviar_storage::dedup::DedupRepo;
 use chrono::{DateTime, Utc};
@@ -538,15 +539,22 @@ impl Node for Transform {
         NodeCategory::Flow
     }
     fn description(&self) -> &'static str {
-        "Outputs a map of `fields`. Values are templates (`{{$amount}}`); with \
-         `eval_expressions`, plain strings are expressions (`to_cents($amount)`)."
+        "Outputs a map of `fields`, on top of an optional `base` whose other keys pass \
+         through. Values are templates (`{{$amount}}`); with `eval_expressions`, plain \
+         strings are expressions (`to_cents($amount)`)."
     }
     fn inputs(&self) -> Vec<NodeField> {
         vec![
-            NodeField::required(
+            NodeField::optional(
+                "base",
+                T::Any,
+                "Starting value or map to pass through (e.g. `{{$}}` or `{{$parsed ?? $}}`); \
+                 `fields` override or add keys on top",
+            ),
+            NodeField::optional(
                 "fields",
                 T::Map,
-                "output key → template, expression or value",
+                "output key → template, expression or value (overrides `base` when set)",
             ),
             NodeField::optional(
                 "eval_expressions",
@@ -563,35 +571,55 @@ impl Node for Transform {
         true
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
-        let scope = ctx.scope();
-        let eval_flag = match opt(&input, "eval_expressions") {
-            Some(v) => try_node!(resolve_value(v, &scope).map_err(|e| e.to_string())),
-            None => RRValue::Bool(false),
-        };
-        let eval = try_node!(
-            opt_bool(&map([("v", eval_flag)]), "v", false)
-                .map_err(|_| "`eval_expressions` must be a boolean".to_owned())
-        );
-        let Some(fields) = opt(&input, "fields").and_then(RRValue::as_map) else {
-            return NodeOutcome::fail("`fields` must be a map");
-        };
-        let mut result = RRValue::empty_map();
-        for (key, raw) in fields {
-            let value = match raw {
-                RRValue::String(s) if eval && !s.contains("{{") => parse_expr(s)
-                    .and_then(|expr| eval_expr(&expr, &scope))
-                    .map_err(|e| format!("field `{key}`: {e}")),
-                RRValue::String(s) => {
-                    resolve_str(s, &scope).map_err(|e| format!("field `{key}`: {e}"))
-                }
-                other => resolve_value(other, &scope).map_err(|e| format!("field `{key}`: {e}")),
-            };
-            let value = try_node!(value);
-            if let Some(m) = result.as_map_mut() {
-                m.insert(key.clone(), value);
+        let resolved = try_node!(ResolvedTransform::resolve(&input, &ctx.scope()));
+        NodeOutcome::next("ok", resolved.into_output())
+    }
+}
+
+// ======================================================================= merge
+
+/// Converges several branches into one node id.
+pub struct Merge;
+
+#[async_trait]
+impl Node for Merge {
+    fn key(&self) -> &'static str {
+        "merge"
+    }
+    fn name(&self) -> &'static str {
+        "Merge"
+    }
+    fn category(&self) -> NodeCategory {
+        NodeCategory::Flow
+    }
+    fn description(&self) -> &'static str {
+        "Converges multiple workflow branches into one stable node id. Passes through `value` \
+         (default `{{$}}`, e.g. `{{$parsed ?? $}}`) unchanged."
+    }
+    fn inputs(&self) -> Vec<NodeField> {
+        vec![NodeField::optional(
+            "value",
+            T::Any,
+            "Value to emit (default: previous node output `{{$}}`; e.g. `{{$parsed ?? $}}`)",
+        )]
+    }
+    fn branches(&self, _: &RRValue) -> Vec<NodeBranch> {
+        vec![NodeBranch::new("ok", "Next", "Always")]
+    }
+    /// So a missing `value` differs from an expression that resolves to `null`.
+    fn skips_auto_interpolation(&self) -> bool {
+        true
+    }
+    async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
+        let value = match configured(&input, "value") {
+            Some(raw) => {
+                try_node!(
+                    resolve_value(raw, &ctx.scope()).map_err(|e| format!("field `value`: {e}"))
+                )
             }
-        }
-        NodeOutcome::next("ok", result)
+            None => ctx.prev_output.clone().unwrap_or(RRValue::None),
+        };
+        NodeOutcome::next("ok", value)
     }
 }
 

@@ -26,6 +26,7 @@ export default function TransformFieldsEditor({
   outputTypeId,
   typesById,
   evalExpressions,
+  hasBase = false,
 }: {
   value: unknown;
   onChange: (value: Record<string, unknown> | undefined) => void;
@@ -34,6 +35,8 @@ export default function TransformFieldsEditor({
   typesById: TypesById;
   /** `eval_expressions` is on: values without `{{ }}` are bare expressions. */
   evalExpressions: boolean;
+  /** `base` is set: keys without a value here are inherited from it. */
+  hasBase?: boolean;
 }) {
   const foldersById = useTypeFoldersById();
   const modeOf = (v: unknown) => (evalExpressions && !asText(v).includes("{{") ? "expression" : "template");
@@ -89,7 +92,9 @@ export default function TransformFieldsEditor({
             value={asText(fields[f.name])}
             onChange={(v) => setTyped(f.name, v)}
             scope={scope}
-            placeholder={f.required ? "Required: {{…}} or expression" : "Optional"}
+            placeholder={
+              hasBase ? "Inherited from base (override optional)" : f.required ? "Required: {{…}} or expression" : "Optional"
+            }
             ariaLabel={`${f.name} value`}
             mode={modeOf(fields[f.name])}
             editorTitle={f.name}
@@ -137,7 +142,8 @@ export default function TransformFieldsEditor({
       >
         <Plus className="size-3" /> Add field
       </button>
-      {type && type.fields.some((f) => f.required && asText(fields[f.name]) === "") && (
+      {type && hasBase && <p className="text-[11px] text-muted">Unset fields are inherited from base.</p>}
+      {type && !hasBase && type.fields.some((f) => f.required && asText(fields[f.name]) === "") && (
         <p className="text-[11px] text-accent-amber">Some required fields of {typeQualifiedName(type, foldersById)} have no value.</p>
       )}
     </div>

@@ -518,6 +518,7 @@ fn default_registry_has_every_builtin_node() {
             "gemini",
             "gemini_decision",
             "invoke_workflow",
+            "merge",
             "openrouter",
             "package_create",
             "package_find",

@@ -274,8 +274,19 @@ export default function NodeInspector({
                   outputTypeId={node.data.output_type_id}
                   typesById={typesById}
                   evalExpressions={node.data.input.eval_expressions === true}
+                  hasBase={isConfigured(node.data.input.base)}
                 />
               </StructuredOrRaw>
+            ) : (entry.key === "transform" && field.name === "base") || (entry.key === "merge" && field.name === "value") ? (
+              <PassThroughField
+                key={`${node.id}:${field.name}`}
+                field={field}
+                value={node.data.input[field.name]}
+                onChange={(v) => setInput(field.name, v)}
+                scope={scope}
+                placeholder={entry.key === "merge" ? "{{$}} (default) or {{$parsed ?? $}}" : "{{$}} or {{$parsed ?? $}}"}
+                evalExpressions={entry.key === "transform" && node.data.input.eval_expressions === true}
+              />
             ) : entry.key === "gemini_decision" && field.name === "questions" ? (
               <StructuredOrRaw
                 key={`${node.id}:questions`}
@@ -342,6 +353,50 @@ export default function NodeInspector({
         Delete node
       </Button>
     </div>
+  );
+}
+
+/** Whether an input is set: not missing, null or blank (like the server's check). */
+const isConfigured = (value: unknown) =>
+  typeof value === "string" ? value.trim() !== "" : value !== undefined && value !== null;
+
+/** A value passed through whole: `transform.base` or `merge.value`. Usually a reference. */
+function PassThroughField({
+  field,
+  value,
+  onChange,
+  scope,
+  placeholder,
+  evalExpressions,
+}: {
+  field: NodeField;
+  value: unknown;
+  onChange: (v: unknown) => void;
+  scope: PickerScope;
+  placeholder: string;
+  /** Text without `{{ }}` is a bare expression. */
+  evalExpressions: boolean;
+}) {
+  const text = typeof value === "string" ? value : value === undefined || value === null ? "" : JSON.stringify(value);
+  return (
+    <StructuredOrRaw
+      field={field}
+      value={value}
+      onChange={onChange}
+      scope={scope}
+      hint="passed through"
+      startRaw={isConfigured(value) && typeof value !== "string"}
+    >
+      <ExpressionInput
+        value={text}
+        onChange={(v) => onChange(v || undefined)}
+        scope={scope}
+        placeholder={placeholder}
+        ariaLabel={field.name}
+        mode={evalExpressions && !text.includes("{{") ? "expression" : "template"}
+      />
+      <p className="text-[11px] leading-snug text-muted">{field.description}</p>
+    </StructuredOrRaw>
   );
 }
 
@@ -523,6 +578,7 @@ function StructuredOrRaw({
   scope,
   hint,
   rawLabel = "raw JSON",
+  startRaw = false,
   children,
 }: {
   field: NodeField;
@@ -532,9 +588,11 @@ function StructuredOrRaw({
   hint: string;
   /** Text of the button that switches to the plain editor. */
   rawLabel?: string;
+  /** Open in the plain editor, for a value the structured one cannot show. */
+  startRaw?: boolean;
   children: React.ReactNode;
 }) {
-  const [raw, setRaw] = useState(false);
+  const [raw, setRaw] = useState(startRaw);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">

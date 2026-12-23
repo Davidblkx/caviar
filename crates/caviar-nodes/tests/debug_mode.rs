@@ -166,6 +166,60 @@ async fn breakpoint_pauses_hotswaps_previews_reruns_and_leaves_no_history() {
         json!("big")
     );
 
+    // `transform` with a base and `merge` preview what they will output.
+    let preview = async |key: &str, input: serde_json::Value| {
+        let mut definition = updated_def.clone();
+        let step = definition.nodes.get_mut("t2").unwrap();
+        step.node_key = key.into();
+        step.input = rr(input);
+        let preview = h
+            .engine
+            .debug_preview(job.id, Some(definition), Some("t2".into()))
+            .await
+            .unwrap();
+        preview
+            .resolved_input
+            .ok_or(preview.error.unwrap_or_default())
+    };
+    let whole = json!({ "vendor": "Acme", "cents": 2500 });
+    assert_eq!(
+        preview("transform", json!({ "base": "{{$parsed ?? $}}" })).await,
+        Ok(json!({ "eval_expressions": false, "base": whole }))
+    );
+    assert_eq!(
+        preview(
+            "transform",
+            json!({ "eval_expressions": true, "base": "$", "fields": { "vendor": "lower($vendor)" } })
+        )
+        .await,
+        Ok(json!({ "eval_expressions": true, "base": whole, "fields": { "vendor": "acme" } }))
+    );
+    for (input, expected) in [
+        (json!({}), "requires `base` or `fields`"),
+        (
+            json!({ "base": "{{$}}", "fields": [1] }),
+            "`fields` must be a map",
+        ),
+        (
+            json!({ "base": "{{$cents}}", "fields": { "a": 1 } }),
+            "`base` must resolve to a map",
+        ),
+    ] {
+        let error = preview("transform", input).await.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    for (input, expected) in [
+        (json!({}), whole.clone()),
+        (json!({ "value": "" }), whole.clone()),
+        (json!({ "value": "{{$parsed ?? $cents}}" }), json!(2500)),
+        (json!({ "value": "{{$parsed}}" }), json!(null)),
+    ] {
+        assert_eq!(
+            preview("merge", input).await,
+            Ok(json!({ "value": expected }))
+        );
+    }
+
     // Missing fields preview as they run: null in `transform`, false in `switch`.
     let mut missing_def = updated_def.clone();
     missing_def.nodes.get_mut("t2").unwrap().input = rr(json!({

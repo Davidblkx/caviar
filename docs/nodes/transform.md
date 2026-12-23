@@ -1,19 +1,22 @@
 # Transform (`transform`)
 
-Builds a new JSON map from `fields`. Use it to reshape data, normalize amounts with `to_cents`, extract values with `regex_extract`, work with lists using the array helpers (`filter`, `map`, `pluck`, `sum`, …, see [Templates & Expressions](../templates-and-expressions.md#array-helpers)), set fallbacks with `??`, or prepare clean inputs for downstream nodes.
+Builds a new JSON map from `fields`, optionally on top of a `base` map whose other keys pass through. Use it to reshape data, normalize amounts with `to_cents`, extract values with `regex_extract`, work with lists using the array helpers (`filter`, `map`, `pluck`, `sum`, …, see [Templates & Expressions](../templates-and-expressions.md#array-helpers)), set fallbacks with `??`, or prepare clean inputs for downstream nodes.
 
 ## Inputs
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `fields` | `map` | Yes | — | Map of `output_key` → template, expression, or literal value. |
-| `eval_expressions` | `bool` | No | `false` | When `false`, strings are resolved as `{{ ... }}` templates. When `true`, strings **without** `{{` are evaluated directly as [expressions](../templates-and-expressions.md) (strings containing `{{` still work as templates). |
+| `base` | `any` | No* | — | Value to start from, e.g. `{{$}}`. Its keys are kept, and `fields` override or add keys on top. Without `fields` it can be any value, passed through unchanged. |
+| `fields` | `map` | No* | — | Map of `output_key` → template, expression, or literal value. |
+| `eval_expressions` | `bool` | No | `false` | When `false`, strings are resolved as `{{ ... }}` templates. When `true`, strings **without** `{{` are evaluated directly as [expressions](../templates-and-expressions.md) (strings containing `{{` still work as templates). Applies to `base` and `fields`. |
+
+\* At least one of `base` and `fields` is required. With non-empty `fields`, `base` must resolve to a map.
 
 ## Branches & Outputs
 
 | Branch | Label | When taken | Output |
 |---|---|---|---|
-| `ok` | Next | Always | The newly constructed map with the keys from `fields`. |
+| `ok` | Next | Always | The keys of `base` with those of `fields` on top, or `base` itself when there are no `fields`. |
 
 ## Examples
 
@@ -87,8 +90,31 @@ Output:
 }
 ```
 
+### 5. Keep everything and change a few keys with `base`
+
+After a `gemini` or `await_input` node, keep every field, normalize the amount and add a source:
+
+```json
+{
+  "eval_expressions": true,
+  "base": "$parsed ?? $",
+  "fields": {
+    "amount_cents": "to_cents($parsed.total ?? $total)",
+    "source": "\"email\""
+  }
+}
+```
+
+With `{ "parsed": { "vendor": "EDP", "total": "49,90" } }` as the previous output, the result is:
+
+```json
+{ "vendor": "EDP", "total": "49,90", "amount_cents": 4990, "source": "email" }
+```
+
 ## Tips & Gotchas
 
+- `fields` are evaluated against the previous output, not against `base`: write `$parsed.total`, not `$total`, for a key that `base` unwraps. Overrides replace whole top-level keys; nested maps are not merged.
+- To pass a value on from converging branches without changing it, use [`merge`](merge.md).
 - With `eval_expressions: true`, plain string literals must be quoted inside the expression (e.g. `"\"EUR\""`), OR use `eval_expressions: false` and put expressions inside `{{ ... }}` (e.g. `"{{to_cents($amount)}}"` while keeping `"EUR"` as a plain string).
 - Remember `eval_expressions: false` is often simpler when mixing literal strings and a few `{{to_cents(...)}}` calls!
 - During a **Debug** run, **Next Node Input** shows every evaluated field before you step into `transform`.

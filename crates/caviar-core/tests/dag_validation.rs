@@ -79,6 +79,9 @@ fn registry() -> NodeRegistry {
         .unwrap();
     registry.register(mock("end", vec![], vec![])).unwrap();
     registry
+        .register(mock("transform", vec![], vec!["ok"]))
+        .unwrap();
+    registry
         .register(mock(
             "task",
             vec![
@@ -215,6 +218,34 @@ fn cycles_and_self_loops_fail() {
     let issues = issues_for(&self_loop);
     assert!(has_issue(&issues, Some("a"), "branches.ok"));
     assert!(issues.iter().any(|i| i.message.contains("cycles")));
+}
+
+#[test]
+fn transform_needs_base_or_fields() {
+    let issues = |input: RRValue| {
+        validate(&def(vec![node("t", "transform", input, &[])]))
+            .err()
+            .unwrap_or_default()
+    };
+    for input in [
+        rr_value!({}),
+        rr_value!({ base: RRValue::None, fields: RRValue::None }),
+        rr_value!({ base: "  ", eval_expressions: true }),
+    ] {
+        assert!(has_issue(&issues(input), Some("t"), "input"));
+    }
+    for fields in [rr_value!("{{$}}"), rr_value!([1])] {
+        let found = issues(rr_value!({ base: "{{$}}", fields: fields }));
+        assert!(has_issue(&found, Some("t"), "input.fields"));
+    }
+    for input in [
+        rr_value!({ base: "{{$}}" }),
+        rr_value!({ base: [1, 2] }),
+        rr_value!({ fields: {} }),
+        rr_value!({ base: "{{$}}", fields: { a: 1 } }),
+    ] {
+        assert_eq!(issues(input), vec![]);
+    }
 }
 
 #[test]
