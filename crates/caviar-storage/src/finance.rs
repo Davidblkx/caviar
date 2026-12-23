@@ -799,6 +799,7 @@ pub async fn list_invoices(
            AND (?10 IS NULL OR i.due_date >= ?10) AND (?11 IS NULL OR i.due_date <= ?11)
            AND (?12 IS NULL OR i.amount_cents >= ?12) AND (?13 IS NULL OR i.amount_cents <= ?13)
            AND (?14 = 0 OR i.user_id IS NULL)
+           AND (?15 IS NULL OR lower(trim(i.reference)) = lower(?15))
          ORDER BY i.invoice_date DESC, i.id DESC
          LIMIT ?7 OFFSET ?8"
     )))
@@ -821,6 +822,12 @@ pub async fn list_invoices(
     .bind(q.min_amount_cents)
     .bind(q.max_amount_cents)
     .bind(q.shared_only)
+    .bind(
+        q.reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty()),
+    )
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|r| invoice(r, today)).collect()

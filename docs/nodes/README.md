@@ -48,7 +48,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 |---|---|---|
 | [Create invoice](finance_create_invoice.md) | `finance_create_invoice` | Records an invoice with automatic category lookup and file attachments |
 | [Update invoice](finance_update_invoice.md) | `finance_update_invoice` | Updates fields or cancels/reopens an existing invoice |
-| [Find invoices](finance_find_invoices.md) | `finance_find_invoices` | Queries invoices by status, provider, dates, amounts, user, or category |
+| [Find invoices](finance_find_invoices.md) | `finance_find_invoices` | Queries invoices by status, provider, reference, invoice or due date, amounts, user, or category |
 | [Consolidate invoice](finance_consolidate_invoice.md) | `finance_consolidate_invoice` | Pays an invoice (creating a ledger row) or matches an existing bank row to invoices |
 | [Create ledger row](finance_create_ledger_row.md) | `finance_create_ledger_row` | Records an expense or income row with fingerprint deduplication |
 | [Find ledger rows](finance_find_ledger_rows.md) | `finance_find_ledger_rows` | Queries ledger rows and computes their `total_cents` |

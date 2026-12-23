@@ -1459,6 +1459,15 @@
             }
           },
           {
+            "name": "reference",
+            "in": "query",
+            "description": "Case-insensitive exact match on `reference` (trimmed).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "from",
             "in": "query",
             "description": "Inclusive bounds on `invoice_date`.",

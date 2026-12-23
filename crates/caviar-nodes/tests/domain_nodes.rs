@@ -216,6 +216,97 @@ async fn invoice_nodes_find_update_and_consolidate() {
 }
 
 #[tokio::test]
+async fn finance_find_invoices_detects_duplicates() {
+    let h = harness().await;
+    let mut ids = Vec::new();
+    for (provider, reference, date, status) in [
+        (
+            "Synthetic Water",
+            json!("INV-2026-001"),
+            "2026-03-01",
+            "undefined",
+        ),
+        (
+            "Synthetic Water",
+            json!(" inv-2026-002 "),
+            "2026-03-15",
+            "cancelled",
+        ),
+        ("Synthetic Power", json!(null), "2026-03-31", "unpaid"),
+    ] {
+        let (_, invoice) = step(
+            &h,
+            "finance_create_invoice",
+            json!({ "provider": provider, "amount_cents": 1000, "reference": reference,
+                    "invoice_date": date, "due_date": "2099-01-01", "status": status }),
+        )
+        .await;
+        ids.push(invoice["id"].as_str().unwrap().to_owned());
+    }
+    // Indexes into `ids` of the invoices found, in creation order.
+    let find = async |input: Value| -> Vec<usize> {
+        let (branch, out) = step(&h, "finance_find_invoices", input).await;
+        let mut found: Vec<usize> = out["invoices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| ids.iter().position(|id| i["id"] == *id.as_str()).unwrap())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(out["count"], found.len());
+        assert_eq!(branch, if found.is_empty() { "empty" } else { "ok" });
+        found
+    };
+
+    // Whole reference, ignoring case and surrounding whitespace on both sides.
+    assert_eq!(find(json!({ "reference": "  inv-2026-001  " })).await, [0]);
+    assert_eq!(find(json!({ "reference": "INV-2026-002" })).await, [1]);
+    assert!(find(json!({ "reference": "2026" })).await.is_empty());
+    assert!(find(json!({ "reference": "null" })).await.is_empty());
+    // A blank reference is no filter, and cancelled invoices are included.
+    assert_eq!(find(json!({ "reference": "  " })).await, [0, 1, 2]);
+
+    assert_eq!(find(json!({ "invoice_date": "2026-03-15" })).await, [1]);
+    assert!(
+        find(json!({ "invoice_date": "2026-03-16" }))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        find(json!({ "invoice_date_after": "2026-03-15" })).await,
+        [1, 2]
+    );
+    assert_eq!(
+        find(json!({ "invoice_date_before": "2026-03-15" })).await,
+        [0, 1]
+    );
+    assert_eq!(
+        find(json!({ "invoice_date_after": "2026-03-02", "invoice_date_before": "2026-03-30" }))
+            .await,
+        [1]
+    );
+
+    let duplicate = json!({ "provider": "synthetic water", "invoice_date": "2026-03-01",
+                            "reference": "inv-2026-001" });
+    assert_eq!(find(duplicate.clone()).await, [0]);
+    for (field, other) in [
+        ("provider", "Synthetic Power"),
+        ("invoice_date", "2026-03-02"),
+        ("reference", "INV-2026-002"),
+    ] {
+        let mut input = duplicate.clone();
+        input[field] = json!(other);
+        assert!(find(input).await.is_empty(), "different {field}");
+    }
+
+    for bound in ["invoice_date_after", "invoice_date_before"] {
+        let input = json!({ "invoice_date": "2026-03-01", bound: "2026-03-01" });
+        let error = step_error(&h, "finance_find_invoices", input).await;
+        assert!(error.contains("cannot be combined"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn finance_create_invoice_accepts_manual_status() {
     let h = harness().await;
     let invoice = |status: Value, due_date: &str| {

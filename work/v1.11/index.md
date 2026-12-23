@@ -62,7 +62,7 @@ Tasks **01–04**, **07**, and **10** have no dependencies. Follow the `Depends 
 
 | # | Task File | Depends On | Issue | Area | Done |
 |---|---|---|---|---|---|
-| 01 | [01-find-invoices-dedup-filters.md](./01-find-invoices-dedup-filters.md) | — | [#27](https://github.com/Davidblkx/caviar/issues/27) | Add `reference` and `invoice_date` / `_after` / `_before` filters to `InvoiceQuery`, SQLite `list_invoices`, OpenAPI, and `finance_find_invoices` | ☐ |
+| 01 | [01-find-invoices-dedup-filters.md](./01-find-invoices-dedup-filters.md) | — | [#27](https://github.com/Davidblkx/caviar/issues/27) | Add `reference` and `invoice_date` / `_after` / `_before` filters to `InvoiceQuery`, SQLite `list_invoices`, OpenAPI, and `finance_find_invoices` | ☑ |
 | 02 | [02-expr-concat-function.md](./02-expr-concat-function.md) | — | [#28](https://github.com/Davidblkx/caviar/issues/28) | Add variadic `concat(a, b, ...)` built-in function to Caviar expression language, catalog, tests, and docs | ☐ |
 | 03 | [03-merge-node-and-transform-base.md](./03-merge-node-and-transform-base.md) | — | [#29](https://github.com/Davidblkx/caviar/issues/29) | Add `merge` flow node and optional `base` pass-through (with optional `fields` overrides) on `transform`, debug preview, validation, Studio editors, tests, and docs | ☐ |
 | 04 | [04-job-detail-responsive-panel.md](./04-job-detail-responsive-panel.md) | — | [#30](https://github.com/Davidblkx/caviar/issues/30) | Compact collapsible header and balanced split + Expand / Restore / Collapse bottom panel on `JobDetailPage` below `1280px` | ☐ |

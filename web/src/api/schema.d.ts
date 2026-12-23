@@ -4288,6 +4288,8 @@ export interface operations {
                 category_id?: string;
                 /** @description Case-insensitive substring of the provider. */
                 provider?: string;
+                /** @description Case-insensitive exact match on `reference` (trimmed). */
+                reference?: string;
                 /** @description Inclusive bounds on `invoice_date`. */
                 from?: string;
                 to?: string;

@@ -1,6 +1,6 @@
 # Find invoices (`finance_find_invoices`)
 
-Queries invoices in Caviar Finance by status, provider substring, user, category, due date range, and amount range.
+Queries invoices in Caviar Finance by status, provider substring, exact reference, user, category, invoice date, due date range, and amount range.
 
 ## Inputs
 
@@ -8,8 +8,12 @@ Queries invoices in Caviar Finance by status, provider substring, user, category
 |---|---|---|---|---|
 | `status` | `string` | No | Any | One of `"undefined"`, `"unpaid"` (Not Paid), `"partially_paid"`, `"paid"`, `"overdue"`, `"cancelled"`. |
 | `provider` | `string` | No | Any | Case-insensitive substring match against `provider`. |
+| `reference` | `string` | No | Any | Whole `reference`, ignoring case and surrounding spaces (`"2026"` does not match `"INV-2026-001"`). Blank means no filter. |
 | `user_id` | `string` | No | Any | Filter by finance user UUID. |
 | `category_id` | `string` | No | Any | Filter by category UUID. |
+| `invoice_date` | `string` | No | — | Invoice date equal to `YYYY-MM-DD`. Cannot be combined with the two bounds below. |
+| `invoice_date_after` | `string` | No | — | Invoice date on or after `YYYY-MM-DD`. |
+| `invoice_date_before` | `string` | No | — | Invoice date on or before `YYYY-MM-DD`. |
 | `due_before` | `string` | No | — | Due on or before `YYYY-MM-DD`. |
 | `due_after` | `string` | No | — | Due on or after `YYYY-MM-DD`. |
 | `min_amount_cents` | `int` | No | — | Minimum `amount_cents` (inclusive). |
@@ -66,8 +70,24 @@ Wire `ok` → `switch` (`$count == 1`) → `finance_consolidate_invoice` (match 
 }
 ```
 
+### 4. Detect a duplicate before creating an invoice
+
+Look for the same provider, invoice date and reference (here `extract` is the node that read the invoice):
+
+```json
+{
+  "provider": "{{extract.parsed.provider}}",
+  "invoice_date": "{{extract.parsed.invoice_date}}",
+  "reference": "{{extract.parsed.reference}}",
+  "limit": 1
+}
+```
+
+Wire `empty` → `finance_create_invoice`, and `ok` → `end` (skip it) or `finance_update_invoice` with `"id": "{{$invoices.0.id}}"`. An empty `reference` is ignored, so an invoice without one is compared by provider and date only.
+
 ## Tips
 
+- Every status is searched unless `status` is set, so a cancelled invoice still counts as a duplicate.
 - Invoice status lifecycle: new invoices are `undefined`; linking ledger rows makes them `paid` / `partially_paid`, and unlinking every payment returns them to `undefined`. `unpaid` (**Not Paid**) is only set by hand (UI, `finance_create_invoice` or `finance_update_invoice`); `paid` can be too, so a `paid` invoice may have `paid_cents: 0` and no `allocations`.
 - `status: "overdue"` is computed dynamically from `unpaid` invoices whose `due_date` is before today; `undefined` invoices never become overdue.
 - Combine `min_amount_cents` and `max_amount_cents` with the same value to match an exact amount.

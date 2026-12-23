@@ -315,8 +315,9 @@ impl Node for FindInvoices {
     node_meta!(
         "finance_find_invoices",
         "Find invoices",
-        "Lists invoices by status, provider (contains), user, category, due date and \
-         amount. E.g. `status: overdue` for reminders."
+        "Lists invoices by status, provider (contains), reference (exact), user, category, \
+         invoice date, due date and amount. E.g. `status: overdue` for reminders, or \
+         `provider` + `invoice_date` + `reference` to detect duplicates."
     );
     fn inputs(&self) -> Vec<NodeField> {
         vec![
@@ -330,8 +331,24 @@ impl Node for FindInvoices {
                 T::String,
                 "Provider contains (case-insensitive)",
             ),
+            field(
+                "reference",
+                T::String,
+                "Exact invoice reference (case-insensitive, trimmed)",
+            ),
             field("user_id", T::String, "Finance user"),
             field("category_id", T::String, "Category"),
+            field("invoice_date", T::String, "Exact invoice date (YYYY-MM-DD)"),
+            field(
+                "invoice_date_after",
+                T::String,
+                "Invoice date on or after (YYYY-MM-DD)",
+            ),
+            field(
+                "invoice_date_before",
+                T::String,
+                "Invoice date on or before (YYYY-MM-DD)",
+            ),
             field("due_before", T::String, "Due on or before (YYYY-MM-DD)"),
             field("due_after", T::String, "Due on or after (YYYY-MM-DD)"),
             field("min_amount_cents", T::Int, "Minimum amount"),
@@ -352,11 +369,23 @@ impl Node for FindInvoices {
         ]
     }
     async fn run(&self, ctx: &NodeContext, input: RRValue) -> NodeOutcome {
+        let exact_date = try_node!(opt_date(&input, "invoice_date"));
+        let date_after = try_node!(opt_date(&input, "invoice_date_after"));
+        let date_before = try_node!(opt_date(&input, "invoice_date_before"));
+        if exact_date.is_some() && (date_after.is_some() || date_before.is_some()) {
+            return NodeOutcome::fail(
+                "`invoice_date` cannot be combined with `invoice_date_after` or \
+                 `invoice_date_before`",
+            );
+        }
         let query = InvoiceQuery {
             status: try_node!(opt_enum(&input, "status")),
             user_id: try_node!(opt_uuid(&input, "user_id")),
             category_id: try_node!(opt_uuid(&input, "category_id")),
             provider: opt_nonempty(&input, "provider"),
+            reference: opt_nonempty(&input, "reference"),
+            from: exact_date.or(date_after),
+            to: exact_date.or(date_before),
             due_from: try_node!(opt_date(&input, "due_after")),
             due_to: try_node!(opt_date(&input, "due_before")),
             min_amount_cents: try_node!(opt_cents(&input, "min_amount_cents")),

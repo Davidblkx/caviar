@@ -357,6 +357,8 @@ pub struct InvoiceQuery {
     pub category_id: Option<Uuid>,
     /// Case-insensitive substring of the provider.
     pub provider: Option<String>,
+    /// Case-insensitive exact match on `reference` (trimmed).
+    pub reference: Option<String>,
     /// Inclusive bounds on `invoice_date`.
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
