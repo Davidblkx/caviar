@@ -108,3 +108,11 @@ Inside the expression string of `filter`, `map` and `find`:
 Static node outputs are listed in each node's documentation and in the Studio's `+ Var` picker. For dynamic outputs (such as `openrouter`'s `parsed` JSON, `csv_reader`'s `rows`, or `request`'s `body`), set a **red breakpoint dot** on the node, run **Debug**, and:
 - Click any key in the **Output** JSON tree to copy its exact `{{node_id.path}}` reference.
 - Open the `+ Var` picker on any downstream node — observed fields from the active debug run appear automatically with a `live` badge.
+
+## 6. Writing Expressions with AI
+
+The full editor (the expand button next to an input) has an **AI** tab. Describe the value you need, then refine it with follow-up messages. Each proposal is checked with Caviar's own parser before you **Replace** the text or **Insert** it at the cursor; nothing changes until you do.
+
+- It needs a Gemini or OpenRouter API key in **Settings**. Gemini's default model is used first, then OpenRouter's.
+- To choose between more models, list them in **Settings → Studio → Expression assistant models**, one per line: `gemini/<model>` or `openrouter/<model>`.
+- The model receives the workflow you are editing, the current text and the available variables, including previews of live debug values. Values that look like secrets are replaced with `[REDACTED]` first.

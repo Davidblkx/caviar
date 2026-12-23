@@ -136,3 +136,9 @@ export function asResults(value: unknown): NodeResults {
 export function asPrompt(value: unknown): WaitingPrompt | null {
   return value && typeof value === "object" && "kind" in value ? (value as WaitingPrompt) : null;
 }
+
+export type AssistModelOption = S["AssistModelOptionDto"];
+export type AssistModelsResponse = S["AssistModelsResponse"];
+export type AssistChatMessage = S["AssistChatMessageDto"];
+export type AssistExpressionRequest = S["AssistExpressionRequest"];
+export type AssistExpressionResponse = S["AssistExpressionResponse"];

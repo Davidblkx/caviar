@@ -75,6 +75,9 @@ function hint(field: ConfigField): string {
   return `${field.description}${range}`;
 }
 
+/** A list with one model per line. */
+const ASSISTANT_MODELS = "studio.assistant.models";
+
 function PlainField({
   field,
   value,
@@ -116,6 +119,15 @@ function PlainField({
             </option>
           ))}
         </select>
+      ) : field.path === ASSISTANT_MODELS ? (
+        <textarea
+          rows={4}
+          className={inputCls("min-h-[88px] resize-y py-1.5 font-mono text-[12px]")}
+          value={String(value ?? "")}
+          placeholder={"gemini/gemini-3.5-flash-lite\nopenrouter/anthropic/claude-sonnet-5-6"}
+          spellCheck={false}
+          onChange={(e) => onChange(e.target.value)}
+        />
       ) : (
         <input
           className={`${inputClass} ${t.kind === "string" ? "" : "max-w-48 font-mono"}`}

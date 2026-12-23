@@ -152,6 +152,17 @@ export function useExpressionFunctions() {
   });
 }
 
+export const ASSIST_MODELS_KEY = ["expressions", "assist", "models"];
+
+/** Models of the expression assistant (they depend on the API keys in Settings). */
+export function useAssistModels() {
+  return useQuery({
+    queryKey: ASSIST_MODELS_KEY,
+    queryFn: () => call(api.GET("/api/v1/expressions/assist/models")),
+    staleTime: 30_000,
+  });
+}
+
 export function useEventCatalog() {
   return useQuery({
     queryKey: ["catalog", "events"],

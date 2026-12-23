@@ -1,10 +1,10 @@
 // Full-size editor for one expression, template or JSON field, with live syntax checks and
 // a list of everything that can be inserted.
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Loader2, WandSparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Sparkles, WandSparkles } from "lucide-react";
 import { api, call } from "../../../api/client.ts";
 import { useExpressionFunctions } from "../../../api/queries.ts";
 import type { ExpectedJsonKind, ExpressionMode } from "../../../api/types.ts";
@@ -12,7 +12,8 @@ import { Button, ErrorBanner, inputClass, Modal, Spinner, Tabs } from "../../../
 import { useDebounced } from "../../../lib/hooks.ts";
 import CodeMirrorEditor, { type CodeMirrorHandle } from "./codeEditor/CodeMirrorEditor.tsx";
 import { charToOffset, computeFuncInsertion, computeVarInsertion, type Insertion } from "./codeEditor/insertion.ts";
-import { useVariableGroups, type PickerScope } from "./VariablePickerPopover.tsx";
+import ExpressionAssistPanel from "./ExpressionAssistPanel.tsx";
+import { useVariableGroups, type VariableGroup, type PickerScope } from "./VariablePickerPopover.tsx";
 
 export interface ExpressionEditorModalProps {
   title: string;
@@ -175,6 +176,19 @@ export default function ExpressionEditorModal({
             mode={mode}
             onVariable={(expr) => insert((doc, from, to) => computeVarInsertion(doc, from, to, expr, mode))}
             onFunction={(name) => insert((doc, from, to) => computeFuncInsertion(doc, from, to, name, mode))}
+            assistant={(groups) => (
+              <ExpressionAssistPanel
+                mode={mode}
+                expectedJsonKind={expectedJsonKind}
+                fieldName={title}
+                fieldDescription={subtitle}
+                currentValue={draft}
+                scope={scope}
+                groups={groups}
+                onReplace={(text) => editor.current?.setText(text)}
+                onInsert={(text) => editor.current?.insertText(text, text.length)}
+              />
+            )}
           />
         </div>
       </Modal>
@@ -227,13 +241,17 @@ function InsertPanel({
   mode,
   onVariable,
   onFunction,
+  assistant,
 }: {
   scope: PickerScope;
   mode: ExpressionMode;
   onVariable: (expr: string) => void;
   onFunction: (name: string) => void;
+  assistant: (groups: VariableGroup[]) => ReactNode;
 }) {
-  const [tab, setTab] = useState<"variables" | "functions">("variables");
+  const [tab, setTab] = useState<"variables" | "functions" | "ai">("variables");
+  // Mounted on the first visit, then only hidden so that the conversation is kept.
+  const [assistantOpened, setAssistantOpened] = useState(false);
   const [query, setQuery] = useState("");
   const { groups, hasLive } = useVariableGroups(scope);
   const functions = useExpressionFunctions();
@@ -254,10 +272,15 @@ function InsertPanel({
   const nothing = <p className="p-2 text-xs text-muted">Nothing matches.</p>;
 
   return (
-    <div className="flex w-72 shrink-0 flex-col gap-2 max-md:h-72 max-md:w-full">
+    <div
+      className={`flex shrink-0 flex-col gap-2 transition-[width] max-md:w-full ${tab === "ai" ? "w-96 max-md:h-[28rem]" : "w-72 max-md:h-72"}`}
+    >
       <Tabs
         value={tab}
-        onChange={setTab}
+        onChange={(next) => {
+          setTab(next);
+          if (next === "ai") setAssistantOpened(true);
+        }}
         tabs={[
           {
             id: "variables",
@@ -269,16 +292,27 @@ function InsertPanel({
             ),
           },
           { id: "functions", label: "Functions" },
+          {
+            id: "ai",
+            label: (
+              <>
+                <Sparkles className="size-3" aria-hidden /> AI
+              </>
+            ),
+          },
         ]}
       />
+      {assistantOpened && (
+        <div className={tab === "ai" ? "flex min-h-0 flex-1 flex-col gap-2" : "hidden"}>{assistant(groups)}</div>
+      )}
       <input
-        className={inputClass}
+        className={tab === "ai" ? "hidden" : inputClass}
         placeholder={`Filter ${tab}`}
         aria-label={`Filter ${tab}`}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      <div className="min-h-0 flex-1 overflow-auto rounded border border-subtle p-1">
+      <div className={tab === "ai" ? "hidden" : "min-h-0 flex-1 overflow-auto rounded border border-subtle p-1"}>
         {tab === "variables" ? (
           <>
             {variables.map((g) => (

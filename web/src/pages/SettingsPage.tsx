@@ -6,6 +6,7 @@ import PageHeader from "../components/PageHeader.tsx";
 import { Button, ErrorBanner, Spinner, Tabs } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
 import { ApiError, api, call } from "../api/client.ts";
+import { ASSIST_MODELS_KEY } from "../api/queries.ts";
 import type { ConfigResponse } from "../api/types.ts";
 import ConfigSectionTab from "../features/settings/ConfigSectionTab.tsx";
 import ProtonBridgeTab from "../features/settings/ProtonBridgeTab.tsx";
@@ -113,6 +114,8 @@ function Settings({
       toast({ kind: "success", message: "Settings saved" });
       // The sidecar settings may have changed: re-check the Bridge.
       void queryClient.invalidateQueries({ queryKey: ["integrations"] });
+      // API keys and model settings decide what the expression assistant can use.
+      void queryClient.invalidateQueries({ queryKey: ASSIST_MODELS_KEY });
     } catch (e) {
       if (e instanceof ApiError) setServerErrors(fieldErrors(e.details));
       toast({ kind: "error", message: e instanceof Error ? e.message : String(e) });

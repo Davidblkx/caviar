@@ -15,7 +15,7 @@ interface Variable {
   live?: boolean;
 }
 
-interface Group {
+export interface VariableGroup {
   title: string;
   vars: Variable[];
 }
@@ -63,7 +63,7 @@ function mergeLiveVars(base: Variable[], root: string, value: unknown): Variable
 }
 
 /** Everything a node's inputs can reference, grouped as in the template docs. */
-export function useVariableGroups(scope: PickerScope): { groups: Group[]; hasLive: boolean } {
+export function useVariableGroups(scope: PickerScope): { groups: VariableGroup[]; hasLive: boolean } {
   const { catalog, debugResults, typesById = NO_TYPES } = useStudio();
   const foldersById = useTypeFoldersById();
   const { nodeId, nodes, edges, subscribedEvents, events, inputTypeId } = scope;
@@ -79,7 +79,7 @@ export function useVariableGroups(scope: PickerScope): { groups: Group[]; hasLiv
       return [...seen.values()];
     };
 
-    const groups: Group[] = [];
+    const groups: VariableGroup[] = [];
     let hasLive = false;
     const prevFields = new Map<string, NodeField>();
     const incomingSources = incoming(nodeId, edges);
