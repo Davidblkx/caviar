@@ -202,9 +202,10 @@ pub enum ExpressionModeDto {
 }
 
 /// Root shape a JSON source must have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExpectedJsonKindDto {
+    #[default]
     Any,
     Array,
     Map,
@@ -229,6 +230,110 @@ pub struct ValidateExpressionResponse {
     /// Where in `source` the error is, as a 0-based count of Unicode characters, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<usize>,
+}
+
+// ----------------------------------------------------------------- expression assistant
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistProviderDto {
+    Gemini,
+    Openrouter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistModelOptionDto {
+    /// Provider-prefixed id, e.g. `gemini/gemini-3.5-flash-lite` or
+    /// `openrouter/anthropic/claude-sonnet-5-6`.
+    pub id: String,
+    pub provider: AssistProviderDto,
+    /// Model name sent to the provider.
+    pub model: String,
+}
+
+/// Models `POST /api/v1/expressions/assist` can use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistModelsResponse {
+    /// Only models of providers with an API key.
+    pub models: Vec<AssistModelOptionDto>,
+    /// Used when a request names no model: Gemini's when it is configured, else OpenRouter's.
+    pub default_model: Option<String>,
+    pub gemini_configured: bool,
+    pub openrouter_configured: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistChatRoleDto {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistChatMessageDto {
+    pub role: AssistChatRoleDto,
+    pub content: String,
+}
+
+/// Something the field can reference, as listed by the Studio variable picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistVariableDto {
+    pub expr: String,
+    pub value_type: String,
+    #[serde(default)]
+    pub description: String,
+    /// Observed in the current debug session (its description has a preview of the value).
+    #[serde(default)]
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistVariableGroupDto {
+    pub title: String,
+    pub vars: Vec<AssistVariableDto>,
+}
+
+/// Body of `POST /api/v1/expressions/assist`. Secrets are removed from everything in it
+/// before it is sent to the model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistExpressionRequest {
+    /// `gemini/<model>` or `openrouter/<model>`. The default model when omitted.
+    #[serde(default)]
+    pub model: Option<String>,
+    pub mode: ExpressionModeDto,
+    /// Only used when `mode` is `json`.
+    #[serde(default)]
+    pub expected_json_kind: ExpectedJsonKindDto,
+    pub node_id: String,
+    #[serde(default)]
+    pub node_key: Option<String>,
+    pub field_name: String,
+    #[serde(default)]
+    pub field_description: Option<String>,
+    /// Current text of the editor (may be empty).
+    #[serde(default)]
+    pub current_value: String,
+    /// The conversation, ending with the user's latest instruction.
+    pub messages: Vec<AssistChatMessageDto>,
+    #[serde(default)]
+    pub variables: Vec<AssistVariableGroupDto>,
+    /// The workflow graph being edited (`{ nodes, edges }`), saved or not.
+    #[serde(default)]
+    pub workflow: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssistExpressionResponse {
+    pub expression: String,
+    pub explanation: String,
+    /// Provider-prefixed id of the model that answered.
+    pub model: String,
+    /// Whether `expression` passes the same check as `POST /api/v1/expressions/validate`.
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_error: Option<String>,
+    /// The first reply had a syntax error, which the model then fixed.
+    pub repaired: bool,
 }
 
 // ----------------------------------------------------------------- definitions

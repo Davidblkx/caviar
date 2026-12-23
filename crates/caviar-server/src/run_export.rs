@@ -20,7 +20,7 @@ use crate::error::{ApiError, parse_id};
 use crate::jobs_api::{TAG, child_dto, json_or_null};
 
 const EXPORT_VERSION: u32 = 1;
-const REDACTED: &str = "[REDACTED]";
+pub(crate) const REDACTED: &str = "[REDACTED]";
 
 /// Downloads a live, debug or archived run as JSON, without secret-looking values.
 #[utoipa::path(get, path = "/jobs/{id}/export", tag = TAG, params(("id" = Uuid, Path)),
@@ -197,7 +197,7 @@ fn redact_children(value: &mut Value) -> usize {
 
 /// Whether a key names a credential, however it is spelled (`api_key`, `X-Api-Key`,
 /// `apiKey`). Counts such as `max_tokens` are not credentials.
-fn is_secret_key(key: &str) -> bool {
+pub(crate) fn is_secret_key(key: &str) -> bool {
     let key: String = key
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -271,6 +271,9 @@ static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r#"(?i)([?&][\w.-]*(?:token|api[_-]?key|secret|password|signature)=)[^&#\s"'\[]+"#,
         // `https://user:password@host`
         r"(://)[^/\s:@]+:[^/\s@]+(?:@)",
+        // `"api_key": "..."` in JSON that is cut off or part of a longer text (quotes may be
+        // escaped).
+        r#"(?i)(\\?"[\w.-]*(?:token|api[_-]?key|secret|password|passwd|authorization|cookie|private[_-]?key)\\?"\s*:\s*\\?")[^"\\]+"#,
         // Telegram bot token (its API puts it in the URL path).
         r"()\d{6,}:[A-Za-z0-9_-]{30,}",
     ]
@@ -279,7 +282,7 @@ static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-fn redact_text(text: &mut String) -> usize {
+pub(crate) fn redact_text(text: &mut String) -> usize {
     // A JSON document in a string, e.g. the raw `text` of an HTTP response.
     if text.trim_start().starts_with(['{', '['])
         && let Ok(mut json) = serde_json::from_str::<Value>(text)
@@ -388,6 +391,14 @@ mod tests {
             (
                 r#"{"access_token":"abc","n":1}"#.to_owned(),
                 r#"{"access_token":"[REDACTED]","n":1}"#,
+            ),
+            (
+                r#"{"n":1,"apiKey": "abc","cut":"of"#.to_owned(),
+                r#"{"n":1,"apiKey": "[REDACTED]","cut":"of"#,
+            ),
+            (
+                r#"live: "{\"client_secret\":\"abc\",\"n\"…""#.to_owned(),
+                r#"live: "{\"client_secret\":\"[REDACTED]\",\"n\"…""#,
             ),
         ];
         for (mut text, expected) in cases {

@@ -572,6 +572,86 @@
         }
       }
     },
+    "/api/v1/expressions/assist": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Writes or refines the value of a node input with an LLM. A reply that still has a syntax\nerror after one automatic repair is returned with `valid: false`.",
+        "operationId": "assist_expression",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistExpressionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistExpressionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No instruction, or no usable provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The provider rejected the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The provider failed or could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/expressions/assist/models": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Models the expression assistant can use.",
+        "operationId": "assist_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/expressions/functions": {
       "get": {
         "tags": [
@@ -5995,6 +6075,228 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "AssistChatMessageDto": {
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AssistChatRoleDto"
+          }
+        }
+      },
+      "AssistChatRoleDto": {
+        "type": "string",
+        "enum": [
+          "user",
+          "assistant"
+        ]
+      },
+      "AssistExpressionRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/expressions/assist`. Secrets are removed from everything in it\nbefore it is sent to the model.",
+        "required": [
+          "mode",
+          "node_id",
+          "field_name",
+          "messages"
+        ],
+        "properties": {
+          "current_value": {
+            "type": "string",
+            "description": "Current text of the editor (may be empty)."
+          },
+          "expected_json_kind": {
+            "$ref": "#/components/schemas/ExpectedJsonKindDto",
+            "description": "Only used when `mode` is `json`."
+          },
+          "field_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "field_name": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistChatMessageDto"
+            },
+            "description": "The conversation, ending with the user's latest instruction."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ExpressionModeDto"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`gemini/<model>` or `openrouter/<model>`. The default model when omitted."
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistVariableGroupDto"
+            }
+          },
+          "workflow": {
+            "description": "The workflow graph being edited (`{ nodes, edges }`), saved or not."
+          }
+        }
+      },
+      "AssistExpressionResponse": {
+        "type": "object",
+        "required": [
+          "expression",
+          "explanation",
+          "model",
+          "valid",
+          "repaired"
+        ],
+        "properties": {
+          "explanation": {
+            "type": "string"
+          },
+          "expression": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "description": "Provider-prefixed id of the model that answered."
+          },
+          "repaired": {
+            "type": "boolean",
+            "description": "The first reply had a syntax error, which the model then fixed."
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "Whether `expression` passes the same check as `POST /api/v1/expressions/validate`."
+          },
+          "validation_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AssistModelOptionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider",
+          "model"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Provider-prefixed id, e.g. `gemini/gemini-3.5-flash-lite` or\n`openrouter/anthropic/claude-sonnet-5-6`."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model name sent to the provider."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/AssistProviderDto"
+          }
+        }
+      },
+      "AssistModelsResponse": {
+        "type": "object",
+        "description": "Models `POST /api/v1/expressions/assist` can use.",
+        "required": [
+          "models",
+          "gemini_configured",
+          "openrouter_configured"
+        ],
+        "properties": {
+          "default_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Used when a request names no model: Gemini's when it is configured, else OpenRouter's."
+          },
+          "gemini_configured": {
+            "type": "boolean"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistModelOptionDto"
+            },
+            "description": "Only models of providers with an API key."
+          },
+          "openrouter_configured": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AssistProviderDto": {
+        "type": "string",
+        "enum": [
+          "gemini",
+          "openrouter"
+        ]
+      },
+      "AssistVariableDto": {
+        "type": "object",
+        "description": "Something the field can reference, as listed by the Studio variable picker.",
+        "required": [
+          "expr",
+          "value_type"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "expr": {
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Observed in the current debug session (its description has a preview of the value)."
+          },
+          "value_type": {
+            "type": "string"
+          }
+        }
+      },
+      "AssistVariableGroupDto": {
+        "type": "object",
+        "required": [
+          "title",
+          "vars"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "vars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistVariableDto"
+            }
           }
         }
       },

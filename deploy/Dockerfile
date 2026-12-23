@@ -29,6 +29,8 @@ RUN cargo chef cook --release --package caviar-server --bin caviar-server --reci
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# Embedded by caviar-server with include_str!.
+COPY docs/templates-and-expressions.md ./docs/templates-and-expressions.md
 RUN cargo build --release --package caviar-server --bin caviar-server --locked
 
 # Stage 3: Minimal non-root runtime (Axum binary + static React bundle + poppler-utils)

@@ -11,7 +11,9 @@
 .env.*
 config.toml
 config.json
-docs
+docs/*
+# Compiled into the server (expression assistant).
+!docs/templates-and-expressions.md
 *.db
 *.db-shm
 *.db-wal

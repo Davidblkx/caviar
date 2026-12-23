@@ -14,8 +14,8 @@ use utoipa_axum::routes;
 
 use crate::auth::{RequireRead, SESSION_COOKIE};
 use crate::{
-    AppState, auth, catalog_api, config_api, debug_api, files_api, finance_api, github_api,
-    jobs_api, packages_api, proton_api, sse_api, tickets_api, types_api, workflows_api,
+    AppState, auth, catalog_api, config_api, debug_api, expression_assist, files_api, finance_api,
+    github_api, jobs_api, packages_api, proton_api, sse_api, tickets_api, types_api, workflows_api,
 };
 
 #[derive(OpenApi)]
@@ -64,6 +64,7 @@ pub fn v1_routes() -> OpenApiRouter<AppState> {
         .merge(github_api::routes())
         .merge(files_api::routes())
         .merge(catalog_api::routes())
+        .merge(expression_assist::routes())
         .merge(sse_api::routes())
         .merge(workflows_api::routes())
         .merge(jobs_api::routes())

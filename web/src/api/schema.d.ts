@@ -227,6 +227,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/expressions/assist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes or refines the value of a node input with an LLM. A reply that still has a syntax
+         *     error after one automatic repair is returned with `valid: false`.
+         */
+        post: operations["assist_expression"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/expressions/assist/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Models the expression assistant can use. */
+        get: operations["assist_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/expressions/functions": {
         parameters: {
             query?: never;
@@ -1633,6 +1670,78 @@ export interface components {
             invoices_updated: number;
             /** Format: int64 */
             ledger_rows_updated: number;
+        };
+        AssistChatMessageDto: {
+            content: string;
+            role: components["schemas"]["AssistChatRoleDto"];
+        };
+        /** @enum {string} */
+        AssistChatRoleDto: "user" | "assistant";
+        /**
+         * @description Body of `POST /api/v1/expressions/assist`. Secrets are removed from everything in it
+         *     before it is sent to the model.
+         */
+        AssistExpressionRequest: {
+            /** @description Current text of the editor (may be empty). */
+            current_value?: string;
+            /** @description Only used when `mode` is `json`. */
+            expected_json_kind?: components["schemas"]["ExpectedJsonKindDto"];
+            field_description?: string | null;
+            field_name: string;
+            /** @description The conversation, ending with the user's latest instruction. */
+            messages: components["schemas"]["AssistChatMessageDto"][];
+            mode: components["schemas"]["ExpressionModeDto"];
+            /** @description `gemini/<model>` or `openrouter/<model>`. The default model when omitted. */
+            model?: string | null;
+            node_id: string;
+            node_key?: string | null;
+            variables?: components["schemas"]["AssistVariableGroupDto"][];
+            /** @description The workflow graph being edited (`{ nodes, edges }`), saved or not. */
+            workflow?: unknown;
+        };
+        AssistExpressionResponse: {
+            explanation: string;
+            expression: string;
+            /** @description Provider-prefixed id of the model that answered. */
+            model: string;
+            /** @description The first reply had a syntax error, which the model then fixed. */
+            repaired: boolean;
+            /** @description Whether `expression` passes the same check as `POST /api/v1/expressions/validate`. */
+            valid: boolean;
+            validation_error?: string | null;
+        };
+        AssistModelOptionDto: {
+            /**
+             * @description Provider-prefixed id, e.g. `gemini/gemini-3.5-flash-lite` or
+             *     `openrouter/anthropic/claude-sonnet-5-6`.
+             */
+            id: string;
+            /** @description Model name sent to the provider. */
+            model: string;
+            provider: components["schemas"]["AssistProviderDto"];
+        };
+        /** @description Models `POST /api/v1/expressions/assist` can use. */
+        AssistModelsResponse: {
+            /** @description Used when a request names no model: Gemini's when it is configured, else OpenRouter's. */
+            default_model?: string | null;
+            gemini_configured: boolean;
+            /** @description Only models of providers with an API key. */
+            models: components["schemas"]["AssistModelOptionDto"][];
+            openrouter_configured: boolean;
+        };
+        /** @enum {string} */
+        AssistProviderDto: "gemini" | "openrouter";
+        /** @description Something the field can reference, as listed by the Studio variable picker. */
+        AssistVariableDto: {
+            description?: string;
+            expr: string;
+            /** @description Observed in the current debug session (its description has a preview of the value). */
+            live?: boolean;
+            value_type: string;
+        };
+        AssistVariableGroupDto: {
+            title: string;
+            vars: components["schemas"]["AssistVariableDto"][];
         };
         /**
          * @description How the current request is authenticated.
@@ -3597,6 +3706,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    assist_expression: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistExpressionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistExpressionResponse"];
+                };
+            };
+            /** @description No instruction, or no usable provider */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description The provider rejected the request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description The provider failed or could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    assist_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistModelsResponse"];
                 };
             };
         };

@@ -17,6 +17,8 @@ pub mod sql;
 pub mod tickets;
 mod util;
 
+pub use util::extract_json_value;
+
 /// Version of this crate, as declared in the workspace manifest.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 

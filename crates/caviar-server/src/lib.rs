@@ -5,6 +5,7 @@ pub mod catalog_api;
 pub mod config_api;
 pub mod debug_api;
 pub mod error;
+pub mod expression_assist;
 pub mod files_api;
 pub mod finance_api;
 pub mod github_api;
@@ -61,6 +62,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// GitHub REST API root (tests point it at a mock server).
     pub github_api_base: String,
+    /// Gemini REST API root for the expression assistant (tests point it at a mock server).
+    pub gemini_api_base: String,
     pub files: Arc<StoredFileService>,
     pub workspaces: Arc<WorkspaceManager>,
     pub registry: Arc<NodeRegistry>,
@@ -128,6 +131,7 @@ impl AppState {
             db,
             http,
             github_api_base: github_api::DEFAULT_API_BASE.to_owned(),
+            gemini_api_base: caviar_nodes::gemini::GEMINI_API.to_owned(),
         })
     }
 }

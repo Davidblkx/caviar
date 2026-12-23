@@ -540,6 +540,17 @@ pub fn core_config_schema() -> Vec<ConfigFieldSchema> {
             T::String,
             "",
         ),
+        // Studio
+        ConfigFieldSchema::new(
+            "Studio",
+            "studio.assistant.models",
+            "Expression assistant models",
+            "One model per line (or comma-separated) prefixed with its provider: \
+             `gemini/<model>` or `openrouter/<model>`. Reuses the configured Gemini and \
+             OpenRouter API keys. Leave empty to use each provider's default model.",
+            T::String,
+            "",
+        ),
         // GitHub
         ConfigFieldSchema::new(
             "GitHub",
@@ -599,6 +610,18 @@ mod tests {
 
     async fn current(store: &ConfigStore) -> RRValue {
         store.inner.read().await.value.clone()
+    }
+
+    #[test]
+    fn assistant_models_setting_is_optional_and_visible() {
+        let schema = core_config_schema();
+        let field = schema
+            .iter()
+            .find(|f| f.path == "studio.assistant.models")
+            .unwrap();
+        assert_eq!(field.default, RRValue::from(""));
+        assert_eq!(field.section, "Studio");
+        assert!(!field.is_secret);
     }
 
     #[tokio::test]

@@ -157,12 +157,8 @@ async fn validate_expression(
     _auth: RequireRead,
     ApiJson(req): ApiJson<ValidateExpressionRequest>,
 ) -> Json<ValidateExpressionResponse> {
-    let result = match req.mode {
-        ExpressionModeDto::Expression => check_expression(&req.source),
-        ExpressionModeDto::Template => check_templates(&RRValue::from(req.source.as_str())),
-        ExpressionModeDto::Json => check_json(&req.source, req.expected_json_kind),
-    };
-    Json(match result {
+    let kind = req.expected_json_kind.unwrap_or_default();
+    Json(match validate_source(&req.source, req.mode, kind) {
         Ok(()) => ValidateExpressionResponse {
             valid: true,
             error: None,
@@ -177,7 +173,20 @@ async fn validate_expression(
 }
 
 /// An error message and, when known, its character offset in the source.
-type SyntaxProblem = (String, Option<usize>);
+pub(crate) type SyntaxProblem = (String, Option<usize>);
+
+/// Checks the syntax of a field's text. `expected_json_kind` only matters for JSON.
+pub(crate) fn validate_source(
+    source: &str,
+    mode: ExpressionModeDto,
+    expected_json_kind: ExpectedJsonKindDto,
+) -> Result<(), SyntaxProblem> {
+    match mode {
+        ExpressionModeDto::Expression => check_expression(source),
+        ExpressionModeDto::Template => check_templates(&RRValue::from(source)),
+        ExpressionModeDto::Json => check_json(source, expected_json_kind),
+    }
+}
 
 fn check_expression(source: &str) -> Result<(), SyntaxProblem> {
     parse_expr(source).map(|_| ()).map_err(|e| match e {
@@ -193,7 +202,7 @@ fn check_templates(value: &RRValue) -> Result<(), SyntaxProblem> {
     })
 }
 
-fn check_json(source: &str, expected: Option<ExpectedJsonKindDto>) -> Result<(), SyntaxProblem> {
+fn check_json(source: &str, expected: ExpectedJsonKindDto) -> Result<(), SyntaxProblem> {
     // An empty field is an unset one.
     if source.trim().is_empty() {
         return Ok(());
@@ -201,10 +210,10 @@ fn check_json(source: &str, expected: Option<ExpectedJsonKindDto>) -> Result<(),
     let value: serde_json::Value = serde_json::from_str(source)
         .map_err(|e| (e.to_string(), Some(json_error_pos(source, &e))))?;
     match expected {
-        Some(ExpectedJsonKindDto::Array) if !value.is_array() => {
+        ExpectedJsonKindDto::Array if !value.is_array() => {
             return Err(("Expected a JSON array".into(), Some(0)));
         }
-        Some(ExpectedJsonKindDto::Map) if !value.is_object() => {
+        ExpectedJsonKindDto::Map if !value.is_object() => {
             return Err(("Expected a JSON object".into(), Some(0)));
         }
         _ => {}
