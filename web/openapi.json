@@ -8157,7 +8157,7 @@
             "items": {
               "$ref": "#/components/schemas/BudgetStatusDto"
             },
-            "description": "Current period of every budget."
+            "description": "Monthly and yearly budgets for `month`. Daily and weekly ones (for today) are only\nincluded when `month` is the current month."
           },
           "currency": {
             "type": "string",

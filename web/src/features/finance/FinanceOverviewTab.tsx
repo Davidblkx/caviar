@@ -51,6 +51,7 @@ export default function FinanceOverviewTab({ owner }: { owner: Owner }) {
   if (summary.error) return <ErrorBanner error={summary.error} onRetry={() => void summary.refetch()} />;
   if (!summary.data || !users.data || !categories.data) return <Spinner />;
   const s = summary.data;
+  const isCurrentMonth = month === thisMonth();
   const userMap = byId(users.data);
   const categoryMap = byId(categories.data);
 
@@ -119,13 +120,24 @@ export default function FinanceOverviewTab({ owner }: { owner: Owner }) {
 
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-[13px] font-semibold text-bright">Budgets <span className="font-normal text-muted">(current period)</span></h2>
+          <h2 className="text-[13px] font-semibold text-bright">
+            Budgets <span className="font-normal text-muted">({isCurrentMonth ? "current period" : s.month})</span>
+          </h2>
           <Button size="sm" variant="primary" icon={Plus} onClick={() => setEditing("new")}>
             New budget
           </Button>
         </div>
+        {!isCurrentMonth && (
+          <p className="text-[11px] text-muted">
+            Monthly and yearly budgets for {s.month}. Daily and weekly budgets are shown on the current month.
+          </p>
+        )}
         {s.budgets.length === 0 ? (
-          <EmptyState>No budgets{owner !== "all" ? " for this filter" : ""} yet.</EmptyState>
+          <EmptyState>
+            {isCurrentMonth
+              ? `No budgets${owner !== "all" ? " for this filter" : ""} yet.`
+              : `No monthly or yearly budgets for ${s.month}${owner !== "all" ? " and this filter" : ""}.`}
+          </EmptyState>
         ) : (
           <div className="grid grid-cols-1 gap-3 min-[1280px]:grid-cols-2 min-[1920px]:grid-cols-3 min-[2560px]:grid-cols-4">
             {s.budgets.map((b) => (

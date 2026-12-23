@@ -1150,9 +1150,10 @@ impl FinanceService {
 
     // ================================================================== summary
 
-    /// Totals for `month` (`YYYY-MM`, default: this month) plus open and upcoming invoices and
-    /// current budget periods (all relative to today), optionally for one user or shared
-    /// items only.
+    /// Totals for `month` (`YYYY-MM`, default: this month) plus open and upcoming invoices
+    /// (relative to today), optionally for one user or shared items only. Monthly and yearly
+    /// budgets follow `month`; daily and weekly ones are only included for the current month,
+    /// for today's day and week.
     pub async fn summary(&self, month: Option<&str>, owner: db::Owner) -> Res<FinanceSummaryDto> {
         let today = self.today().await;
         let first = match month {
@@ -1165,12 +1166,20 @@ impl FinanceService {
         let (income_cents, expense_cents) = db::ledger_totals(&mut conn, start, end, owner).await?;
         let (unpaid_invoices_count, unpaid_invoices_total_cents, overdue_invoices_count) =
             db::open_invoice_stats(&mut conn, today, owner).await?;
+        let is_current_month = (start..=end).contains(&today);
+        let budget_day = if is_current_month { today } else { first };
         let mut budgets = Vec::new();
         for budget in db::list_budgets(&mut conn).await? {
-            if !owner.includes(budget.user_id) {
+            // Another month has no single day or week to show.
+            let has_period = is_current_month
+                || matches!(
+                    budget.frequency,
+                    BudgetFrequency::Monthly | BudgetFrequency::Yearly
+                );
+            if !has_period || !owner.includes(budget.user_id) {
                 continue;
             }
-            budgets.push(Self::status_of(&mut conn, budget, today).await?);
+            budgets.push(Self::status_of(&mut conn, budget, budget_day).await?);
         }
         let upcoming_end = today
             .checked_add_days(Days::new(UPCOMING_DAYS))

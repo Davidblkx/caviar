@@ -71,7 +71,7 @@ Tasks **01–04**, **07**, and **10** have no dependencies. Follow the `Depends 
 | 07 | [07-ledger-transfer-kinds.md](./07-ledger-transfer-kinds.md) | — | — | Migration `0013_ledger_transfer_kinds.sql`, `transfer_out` & `transfer_in` kinds across protocol, storage, nodes (`find_ledger_rows` `total_cents` rule), Ledger UI, tests, and docs | ☑ |
 | 08 | [08-pay-invoices-with-transfer-and-category-autofill.md](./08-pay-invoices-with-transfer-and-category-autofill.md) | 07 | — | Allow `transfer_out` in `reconcile`, `update_ledger_row`, `pay_invoice`, `finance_consolidate_invoice`, and `ConsolidationDrawer` (Pay toggle + Match list), plus category auto-fill on match | ☑ |
 | 09 | [09-bulk-edit-ledger-rows.md](./09-bulk-edit-ledger-rows.md) | 07, 08 | — | Bulk update (`kind`, `category`, `user`, `account`, `card`, `excluded_from_budget`) and bulk delete ledger rows API, OpenAPI, `LedgerTab` checkboxes/actions, and `BulkEditLedgerModal` | ☑ |
-| 10 | [10-past-period-budgets.md](./10-past-period-budgets.md) | — | — | Evaluate Monthly and Yearly budgets for selected `month` in Finance Overview (hiding Daily/Weekly on non-current months), Overview UI caption, and tests | ☐ |
+| 10 | [10-past-period-budgets.md](./10-past-period-budgets.md) | — | — | Evaluate Monthly and Yearly budgets for selected `month` in Finance Overview (hiding Daily/Weekly on non-current months), Overview UI caption, and tests | ☑ |
 | 11 | [11-card-statement-import-guide.md](./11-card-statement-import-guide.md) | 07, 08 | — | Upgrade Bank CSV example (sign/transfer kind + stable fingerprints) and add Monthly Card PDF Statement Import guide + starter workflow in `docs/workflows/README.md` | ☐ |
 
 ## Implementation Notes (deviations from the task files)

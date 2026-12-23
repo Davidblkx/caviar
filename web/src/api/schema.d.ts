@@ -2351,7 +2351,10 @@ export interface components {
          */
         ExpressionModeDto: "expression" | "template" | "json";
         FinanceSummaryDto: {
-            /** @description Current period of every budget. */
+            /**
+             * @description Monthly and yearly budgets for `month`. Daily and weekly ones (for today) are only
+             *     included when `month` is the current month.
+             */
             budgets: components["schemas"]["BudgetStatusDto"][];
             /** @description `general.default_currency`, for displaying the totals. */
             currency: string;

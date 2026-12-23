@@ -576,7 +576,8 @@ pub struct FinanceSummaryDto {
     pub overdue_invoices_count: i64,
     /// `general.default_currency`, for displaying the totals.
     pub currency: String,
-    /// Current period of every budget.
+    /// Monthly and yearly budgets for `month`. Daily and weekly ones (for today) are only
+    /// included when `month` is the current month.
     pub budgets: Vec<BudgetStatusDto>,
     /// Open invoices (`undefined`, `unpaid`, `partially_paid`) due in `today..=today+30d`,
     /// ordered soonest first (`due_date ASC, id ASC`). Excludes overdue, paid and cancelled.

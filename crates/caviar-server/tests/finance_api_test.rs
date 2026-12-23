@@ -1691,3 +1691,87 @@ async fn bulk_ledger_update_and_delete() {
         (&json!("undefined"), &json!(0))
     );
 }
+
+#[tokio::test]
+async fn budgets_follow_the_selected_month() {
+    let api = Api::new().await;
+    let f = "/api/v1/finance";
+    let acc = api.account().await;
+    for frequency in ["daily", "weekly", "monthly", "yearly"] {
+        api.id_of(
+            &format!("{f}/budgets"),
+            json!({ "name": frequency, "amount_cents": 10000, "frequency": frequency }),
+        )
+        .await;
+    }
+    for (date, cents) in [
+        ("2021-11-15", 1000),
+        ("2021-11-30", 200),
+        ("2021-02-01", 30),
+        ("2021-12-01", 4),
+        ("2022-01-01", 5000),
+    ] {
+        api.expense(&acc, cents, json!({ "date": date })).await;
+    }
+    api.expense(&acc, 700, json!({})).await;
+    // (frequency, start, end, spent) of every budget, by frequency.
+    let periods = |statuses: &Value| {
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let mut out: Vec<_> = statuses
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    text(&s["budget"]["frequency"]),
+                    text(&s["period_start"]),
+                    text(&s["period_end"]),
+                    s["spent_cents"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let period = |frequency: &str, start: &str, end: &str, spent: i64| {
+        (
+            frequency.to_owned(),
+            start.to_owned(),
+            end.to_owned(),
+            spent,
+        )
+    };
+
+    let past = api.get(&format!("{f}/summary?month=2021-11")).await;
+    assert_eq!(past["expense_cents"], 1200);
+    assert_eq!(
+        periods(&past["budgets"]),
+        [
+            period("monthly", "2021-11-01", "2021-11-30", 1200),
+            period("yearly", "2021-01-01", "2021-12-31", 1234),
+        ]
+    );
+    // A month that has not started yet works the same way.
+    let future = api.get(&format!("{f}/summary?month=2099-02")).await;
+    assert_eq!(
+        periods(&future["budgets"]),
+        [
+            period("monthly", "2099-02-01", "2099-02-28", 0),
+            period("yearly", "2099-01-01", "2099-12-31", 0),
+        ]
+    );
+
+    // The current month, by default or by name, has every budget as of today.
+    let current = api.get(&format!("{f}/summary")).await;
+    let named = api
+        .get(&format!(
+            "{f}/summary?month={}",
+            current["month"].as_str().unwrap()
+        ))
+        .await;
+    let statuses = periods(&api.get(&format!("{f}/budgets/status")).await);
+    assert_eq!(statuses.len(), 4);
+    assert!(statuses.iter().all(|s| s.3 == 700), "{statuses:?}");
+    assert_eq!(periods(&current["budgets"]), statuses);
+    assert_eq!(periods(&named["budgets"]), statuses);
+}
