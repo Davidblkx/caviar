@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -7,7 +7,9 @@ import {
   ReactFlowProvider,
   useNodesInitialized,
   useReactFlow,
+  type Dimensions,
   type NodeTypes,
+  type OnNodesChange,
 } from "@xyflow/react";
 import "../workflows/flow.css";
 import type {
@@ -38,9 +40,19 @@ function FitOnResize({ target }: { target: RefObject<HTMLDivElement | null> }) {
   useEffect(() => {
     const el = target.current;
     if (!el || !measured) return;
-    const observer = new ResizeObserver(() => void fitView(FIT));
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      // Zero while the details panel covers the canvas: nothing to fit into.
+      if (el.clientHeight === 0) return;
+      // On the next frame React Flow knows the new size too.
+      frame = requestAnimationFrame(() => void fitView(FIT));
+    });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [target, fitView, measured]);
   return null;
 }
@@ -118,14 +130,29 @@ export default function TraceCanvas({
       if (!map.has(n.id)) map.set(n.id, { state: "unreached" });
     return map;
   }, [trace, live, graph.nodes]);
+  // React Flow only refits a controlled graph whose nodes carry their measured size.
+  const [sizes, setSizes] = useState<ReadonlyMap<string, Dimensions>>(new Map());
+  const onNodesChange: OnNodesChange<StudioNode> = (changes) => {
+    const measured = graph.nodes.flatMap(({ id }) =>
+      changes
+        .getForNode(id)
+        .flatMap((c) =>
+          c.type === "dimensions" && c.dimensions
+            ? [[id, c.dimensions] as const]
+            : [],
+        ),
+    );
+    if (measured.length) setSizes((prev) => new Map([...prev, ...measured]));
+  };
   const nodes: StudioNode[] = useMemo(
     () =>
       graph.nodes.map((n) => ({
         ...n,
+        measured: sizes.get(n.id),
         selected: n.id === selected,
         draggable: false,
       })),
-    [graph.nodes, selected],
+    [graph.nodes, selected, sizes],
   );
   // Highlight the branches the job took.
   const edges: StudioEdge[] = useMemo(
@@ -166,6 +193,7 @@ export default function TraceCanvas({
             nodes={nodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
+            onNodesChange={onNodesChange}
             nodesDraggable={false}
             nodesConnectable={false}
             onNodeClick={(_, node) => onSelect(node.id)}

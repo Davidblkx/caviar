@@ -1,6 +1,20 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Archive, ArrowLeft, Ban, Bell, Download, RefreshCw, RotateCcw } from "lucide-react";
+import {
+  Archive,
+  ArrowLeft,
+  Ban,
+  Bell,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Info,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  RotateCcw,
+  type LucideIcon,
+} from "lucide-react";
 import { ApiError } from "../../api/client.ts";
 import { useHistoryEntry, useJob, useJobChildren, useNodeCatalog, useWorkflows } from "../../api/queries.ts";
 import { asResults, asTrace, type NodeResults, type TraceEntry, type WorkflowDefinition } from "../../api/types.ts";
@@ -8,6 +22,7 @@ import { FailedOutputText } from "../../components/FailedOutput.tsx";
 import StatusBadge from "../../components/StatusBadge.tsx";
 import { Button, EmptyState, ErrorBanner, JsonView, Spinner, Tabs } from "../../components/ui.tsx";
 import { durationBetween, formatDateTime, formatDuration, humanize, shortId } from "../../lib/format.ts";
+import { useMediaQuery } from "../../lib/hooks.ts";
 import { useNow } from "../../lib/useNow.ts";
 import TraceCanvas, { asDefinition } from "./TraceCanvas.tsx";
 import SubJobsPanel, { latestBatches } from "./SubJobsPanel.tsx";
@@ -119,6 +134,9 @@ function useOwnerId(view: JobView): string | undefined {
 
 type Tab = "step" | "io" | "files" | "children";
 
+/** How the canvas and the details panel share the height when stacked (below 1280px). */
+type PanelState = "split" | "expanded" | "collapsed";
+
 function JobDetail({ view }: { view: JobView }) {
   const navigate = useNavigate();
   const catalog = useNodeCatalog();
@@ -130,6 +148,11 @@ function JobDetail({ view }: { view: JobView }) {
   const [selected, setSelected] = useState<string | null>(lastNode);
   const waiting = view.status === "waiting_children";
   const [tab, setTab] = useState<Tab>(waiting ? "children" : "step");
+  const wide = useMediaQuery("(min-width: 1280px)");
+  const [headerExpanded, setHeaderExpanded] = useState(false);
+  const [panel, setPanel] = useState<PanelState>("split");
+  // Side by side, both are always fully shown.
+  const layout: PanelState = wide ? "split" : panel;
   const childrenQuery = useJobChildren(view.id, waiting);
   const children = childrenQuery.data ?? [];
   const current = latestBatches(children);
@@ -145,35 +168,66 @@ function JobDetail({ view }: { view: JobView }) {
     ...(view.live ? [{ id: "files" as const, label: "Workspace files" }] : []),
   ];
 
+  /** Shows a tab, reopening a collapsed panel. */
+  const showTab = (next: Tab) => {
+    setTab(next);
+    if (panel === "collapsed") setPanel("split");
+  };
+
+  const details: ReactNode = (
+    <>
+      <div className="flex flex-wrap gap-x-3 text-[11px] text-muted">
+        <span className="font-mono" title={view.id}>job {shortId(view.id)}</span>
+        <Link to={`/workflows/${view.workflowId}`} className="hover:text-accent-blue">workflow</Link>
+        <span>
+          {humanize(view.triggerKind)}
+          {view.triggerSource && view.triggerSource !== view.triggerKind && <span className="font-mono"> · {view.triggerSource}</span>}
+        </span>
+        <span className="font-mono" title="Correlation id">corr {shortId(view.correlationId)}</span>
+        <span>started {formatDateTime(view.startedAt)}</span>
+        <span>{view.endedAt ? "took" : "running for"} {formatDuration(duration)}</span>
+      </div>
+      {view.parent && (
+        <div className="mt-1 inline-flex items-center gap-1 rounded border border-subtle bg-elevated px-1.5 py-0.5 text-[11px] text-muted">
+          Sub-job{view.parent.index != null && ` #${view.parent.index + 1}`} of parent job
+          <Link to={`/jobs/${view.parent.jobId}`} className="font-mono text-accent-blue hover:underline" title={view.parent.jobId}>
+            {shortId(view.parent.jobId)}
+          </Link>
+          {view.parent.nodeId && <span className="font-mono">({view.parent.nodeId})</span>}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-subtle bg-surface px-4 py-2.5">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-subtle bg-surface px-3 py-1.5 min-[1280px]:gap-x-4 min-[1280px]:gap-y-2 min-[1280px]:px-4 min-[1280px]:py-2.5">
         <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => navigate(view.live ? "/jobs" : "/jobs?tab=history")} aria-label="Back to jobs" />
-        <div className="min-w-0">
+        <div className="min-w-0 max-[1279px]:flex-1 max-[1279px]:basis-48">
           <div className="flex items-center gap-2">
             <h1 className="truncate font-semibold text-bright">{view.workflowName}</h1>
             <StatusBadge status={view.status} />
+            {!wide && (
+              <>
+                <span className="shrink-0 font-mono text-[11px] text-muted" title={view.endedAt ? "Duration" : "Running for"}>
+                  {formatDuration(duration)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHeaderExpanded((open) => !open)}
+                  aria-expanded={headerExpanded}
+                  aria-controls="run-details"
+                  aria-label="Toggle run details"
+                  title={headerExpanded ? "Hide run details" : "Show run details"}
+                  className="flex h-7 shrink-0 items-center gap-0.5 rounded px-1 text-muted hover:bg-hover hover:text-bright"
+                >
+                  <Info className="size-3.5" />
+                  {headerExpanded ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
+                </button>
+              </>
+            )}
           </div>
-          <div className="flex flex-wrap gap-x-3 text-[11px] text-muted">
-            <span className="font-mono" title={view.id}>job {shortId(view.id)}</span>
-            <Link to={`/workflows/${view.workflowId}`} className="hover:text-accent-blue">workflow</Link>
-            <span>
-              {humanize(view.triggerKind)}
-              {view.triggerSource && view.triggerSource !== view.triggerKind && <span className="font-mono"> · {view.triggerSource}</span>}
-            </span>
-            <span className="font-mono" title="Correlation id">corr {shortId(view.correlationId)}</span>
-            <span>started {formatDateTime(view.startedAt)}</span>
-            <span>{view.endedAt ? "took" : "running for"} {formatDuration(duration)}</span>
-          </div>
-          {view.parent && (
-            <div className="mt-1 inline-flex items-center gap-1 rounded border border-subtle bg-elevated px-1.5 py-0.5 text-[11px] text-muted">
-              Sub-job{view.parent.index != null && ` #${view.parent.index + 1}`} of parent job
-              <Link to={`/jobs/${view.parent.jobId}`} className="font-mono text-accent-blue hover:underline" title={view.parent.jobId}>
-                {shortId(view.parent.jobId)}
-              </Link>
-              {view.parent.nodeId && <span className="font-mono">({view.parent.nodeId})</span>}
-            </div>
-          )}
+          {wide && details}
         </div>
         <div className="ml-auto flex flex-wrap gap-1.5">
           {view.status === "waiting_user" && (
@@ -194,21 +248,27 @@ function JobDetail({ view }: { view: JobView }) {
             variant="ghost"
             icon={Download}
             busy={exporting}
-            title="Download this run as JSON, with secrets removed"
+            title={wide ? "Download this run as JSON, with secrets removed" : "Export JSON (secrets removed)"}
+            aria-label="Export JSON"
             onClick={() => void exportRun(view.id)}
           >
-            Export JSON
+            {wide && "Export JSON"}
           </Button>
         </div>
+        {!wide && headerExpanded && (
+          <div id="run-details" className="w-full border-t border-subtle pt-1.5 pb-0.5">
+            {details}
+          </div>
+        )}
       </header>
       {view.lastError && (
-        <div className="border-b border-subtle px-4 py-2">
+        <div className="shrink-0 border-b border-subtle px-3 py-1.5 max-[1279px]:max-h-20 max-[1279px]:overflow-auto min-[1280px]:px-4 min-[1280px]:py-2">
           <ErrorBanner error={new Error(view.lastError)} />
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 min-[1280px]:grid-cols-[minmax(0,1fr)_460px]">
-        <div className="relative h-[420px] border-b border-subtle min-[1280px]:h-auto min-[1280px]:border-r min-[1280px]:border-b-0">
+      <div className={wide ? "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_460px]" : "flex min-h-0 flex-1 flex-col"}>
+        <div className={wide ? "relative border-r border-subtle" : CANVAS_LAYOUT[layout]}>
           {!view.snapshot ? (
             <EmptyState>This job was archived before workflow snapshots were kept.</EmptyState>
           ) : !catalog.data ? (
@@ -223,14 +283,32 @@ function JobDetail({ view }: { view: JobView }) {
               selected={selected}
               onSelect={(id) => {
                 setSelected(id);
-                setTab("step");
+                showTab("step");
               }}
             />
           )}
         </div>
-        <aside className="flex min-h-0 flex-col bg-surface">
-          <Tabs tabs={tabs} value={tab} onChange={setTab} className="px-3" />
-          <div className="min-h-0 flex-1 overflow-auto p-4">
+        <aside
+          className={`flex flex-col bg-surface ${layout === "collapsed" ? "shrink-0 border-t border-subtle" : wide ? "min-h-0" : "min-h-0 flex-1"}`}
+        >
+          {wide ? (
+            <Tabs tabs={tabs} value={tab} onChange={showTab} className="px-3" />
+          ) : (
+            <div className="flex shrink-0 items-center gap-1 border-b border-subtle pr-2">
+              <Tabs tabs={tabs} value={tab} onChange={showTab} className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden border-b-0 px-3" />
+              <PanelButton
+                icon={layout === "expanded" ? Minimize2 : Maximize2}
+                label={layout === "expanded" ? "Restore split view" : "Expand details panel"}
+                onClick={() => setPanel(layout === "expanded" ? "split" : "expanded")}
+              />
+              <PanelButton
+                icon={layout === "collapsed" ? ChevronUp : ChevronDown}
+                label={layout === "collapsed" ? "Show details panel" : "Collapse details panel"}
+                onClick={() => setPanel(layout === "collapsed" ? "split" : "collapsed")}
+              />
+            </div>
+          )}
+          <div className={layout === "collapsed" ? "hidden" : "min-h-0 flex-1 overflow-auto p-4"}>
             {tab === "step" && <StepPanel view={view} selected={selected} onSelect={setSelected} />}
             {tab === "io" && (
               <div className="flex flex-col gap-4">
@@ -256,6 +334,28 @@ function JobDetail({ view }: { view: JobView }) {
         </aside>
       </div>
     </div>
+  );
+}
+
+/** The canvas pane when stacked above the details panel. */
+const CANVAS_LAYOUT: Record<PanelState, string> = {
+  split: "relative max-h-[360px] min-h-[160px] shrink-0 basis-[40%] border-b border-subtle",
+  // Unlike `hidden`, this keeps the canvas laid out at its width.
+  expanded: "relative h-0 shrink-0 overflow-hidden",
+  collapsed: "relative min-h-0 flex-1",
+};
+
+function PanelButton({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="flex size-7 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-bright"
+    >
+      <Icon className="size-3.5" />
+    </button>
   );
 }
 
