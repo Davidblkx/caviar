@@ -6,8 +6,12 @@ Guidance for AI coding agents working in the **Caviar** repository.
 
 Caviar is a self-hosted personal assistant and durable workflow runner in Rust (Tokio, Axum, Dioxus, SQLite), deployed via Docker on a low-RAM VPS.
 
-- **Master plan & milestones for MVP**: See `project.md`.
-- **Master plan & milestones for V1 release**: See `project_v1.md`.
+## Development Workflow
+
+- Releases go through five phases: collect, plan, implement, review and release. **Before working on any of them, read that phase in [`docs/development-workflow.md`](docs/development-workflow.md)** and stop where it says.
+- **Work directly on `main`** (no feature branches or pull requests) unless the maintainer asks otherwise.
+- `work/next_release.md` holds the high-level list for the next release; `work/v<version>/` holds the implementation tasks.
+- **Never use `Closes #N` / `Fixes #N` in commit messages.** Issues are closed only after the release that contains them is published.
 
 ## Workspace Structure & Crate Boundaries
 

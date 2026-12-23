@@ -1,6 +1,6 @@
 # Next release (v1.11.0)
 
-High-level view of what we want in v1.11, written before the implementation tasks in `work/v1.11/`.
+High-level view of the next release. See [`docs/development-workflow.md`](../docs/development-workflow.md) for how it is used.
 
 ## Theme: stop counting credit card spending twice
 

@@ -50,6 +50,17 @@ Replace `X.Y.Z` with the target SemVer version (for example, `1.5.0`):
    (cd web && bun --bun run gen:api)
    ```
 
+4. Note the GitHub issues that ship in this release, from `work/next_release.md` and `work/vX.Y/index.md`. Step 7 closes them.
+5. Reset `work/next_release.md` for the next version: remove everything that ships in this release and keep anything that does not (a patch release may ship none of it). When nothing is left, the file is just:
+
+   ```markdown
+   # Next release (vX.Y.Z)
+
+   High-level view of the next release. See [`docs/development-workflow.md`](../docs/development-workflow.md) for how it is used.
+
+   # Features
+   ```
+
 ### Step 3 — Run all verification checks
 
 Run the full Rust and Web verification checks before committing:
@@ -66,10 +77,12 @@ cargo test --workspace
 Commit the version bump and generated files, then push to `main`:
 
 ```bash
-git add Cargo.toml Cargo.lock web/package.json web/openapi.json web/src/api/schema.d.ts
+git add Cargo.toml Cargo.lock web/package.json web/openapi.json web/src/api/schema.d.ts work/next_release.md
 git commit -m "vX.Y.Z: <short release summary>"
 git push origin main
 ```
+
+Do not write `Closes #N` in the commit message: it would close the issue on push, before the release exists.
 
 Wait for `.github/workflows/ci.yml` to pass on `main` before publishing the release.
 
@@ -101,6 +114,16 @@ gh release create vX.Y.Z \
 
 1. Confirm `vX.Y.Z` is visible on the GitHub **Releases** page and its tag points to the release commit on `main`.
 2. Confirm the **Release Caviar Docker Image** workflow (`.github/workflows/release.yml`) ran for tag `vX.Y.Z` and pushed `ghcr.io/davidblkx/caviar:X.Y.Z` and `ghcr.io/davidblkx/caviar:X.Y` (and that `deploy-vps` succeeded if `VPS_DEPLOY_ENABLED` is enabled).
+
+### Step 7 — Close the shipped issues
+
+Only once the release is published, close each issue noted in Step 2 whose fix or feature is in it:
+
+```bash
+gh issue close <number> --reason completed
+```
+
+Leave an issue open if only part of it shipped.
 
 ---
 
@@ -185,11 +208,13 @@ If an AI agent or contributor does not have an authenticated `gh` CLI or GitHub 
    - Whether **Set as the latest release** should be enabled (`true` for `caviar`, `false` for `caviar/protonmail-bridge`)
    - Release title and ready-to-paste release notes
    - The exact `gh release create` command and link (`https://github.com/Davidblkx/caviar/releases/new`)
+   - The issues to close once it is published
 
 ---
 
 ## Common Mistakes to Avoid
 
+- **Closing issues before the release is published**: Includes `Closes #N` in a commit message. An open issue means "not released yet".
 - **Creating/pushing tags locally (`git tag` + `git push`)**: Bypasses GitHub Releases and hides releases from the repository's Releases page.
 - **Marking `proton-bridge-v*` as "Latest"**: Replaces the main Caviar release as the repository's highlighted Latest release.
 - **Skipping `export_openapi` after a Caviar version bump**: `web/openapi.json` embeds the workspace version and will fail the CI `api-schema` freshness check.
