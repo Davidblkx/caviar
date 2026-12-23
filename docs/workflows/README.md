@@ -337,8 +337,15 @@ Subscribes to `custom.email_received`, uses a cheap model to triage whether the 
 
 Run **3a** from the **Finance → Ledger → Import CSV** shortcut (or **Workflows → Run Now**) by attaching a bank CSV export. It parses the CSV and emits one `custom.bank_csv_row` event per row; **3b** checks `provider_category_mappings` first (skipping OpenRouter for known merchants), falls back to OpenRouter only for unknown merchants, and idempotently inserts each row via `external_fingerprint`.
 
+The sign of `Amount` decides the `kind`: negative is an `expense`, positive is `income`. Rows whose description says that the money only moved between your own accounts become `transfer_out` or `transfer_in`, which count in no budget and no Overview total. Change the two example texts in `shape_row` (`credit card payment` and `own transfer`) to what your bank prints, in lower case, such as the name of your card issuer.
+
 > [!IMPORTANT]
-> Replace `REPLACE_WITH_ACCOUNT_UUID` and the CSV column names (`Date`, `Description`, `Amount`) to match your bank export before activating.
+> Replace `REPLACE_WITH_ACCOUNT_UUID` and the CSV column names (`Date`, `Description`, `Amount`, `TransactionId`) to match your bank export before activating. `Date` must be `YYYY-MM-DD`.
+
+> [!NOTE]
+> **Choosing a fingerprint.** `external_fingerprint` is what stops a second import of the same row, so it must be the same in every export that contains the row. A transaction ID from the bank is best. Do not use the row position (`$input.index`): exports with overlapping dates number the same row differently, so it would be imported twice. If your bank has no ID, use `{{shape_row.date}}|{{shape_row.kind}}|{{shape_row.amount_cents}}|{{shape_row.description}}`. Two identical purchases on the same day then count as one, unless you add a column that tells them apart, such as the balance after the transaction.
+>
+> Rows without a fingerprint are never recognised as duplicates. If you already imported rows with another fingerprint, start the first export after the change where the last one ended.
 
 ### 3a. Bank CSV Reader & Fan-Out (Manual Upload → CSV → Emit)
 
@@ -406,7 +413,8 @@ Run **3a** from the **Finance → Ledger → Import CSV** shortcut (or **Workflo
           "fields": {
             "date": "$input.item.Date",
             "description": "$input.item.Description",
-            "raw_cents": "to_cents($input.item.Amount)"
+            "amount_cents": "if(to_cents($input.item.Amount) < 0, -to_cents($input.item.Amount), to_cents($input.item.Amount))",
+            "kind": "if(contains(lower($input.item.Description), \"credit card payment\") || contains(lower($input.item.Description), \"own transfer\"), if(to_cents($input.item.Amount) < 0, \"transfer_out\", \"transfer_in\"), if(to_cents($input.item.Amount) < 0, \"expense\", \"income\"))"
           }
         },
         "branches": { "ok": "lookup_cat" },
@@ -443,13 +451,13 @@ Run **3a** from the **Finance → Ledger → Import CSV** shortcut (or **Workflo
         "label": "Insert Mapped Ledger Row",
         "node_key": "finance_create_ledger_row",
         "input": {
-          "kind": "expense",
-          "amount_cents": "{{shape_row.raw_cents}}",
+          "kind": "{{shape_row.kind}}",
+          "amount_cents": "{{shape_row.amount_cents}}",
           "account_id": "{{$input.context.account_id}}",
           "date": "{{shape_row.date}}",
           "description": "{{shape_row.description}}",
           "category_id": "{{lookup_cat.category_id}}",
-          "external_fingerprint": "{{shape_row.date}}|{{shape_row.raw_cents}}|{{shape_row.description}}|{{$input.index}}"
+          "external_fingerprint": "{{$input.item.TransactionId}}"
         },
         "branches": {},
         "ui": { "x": 960, "y": 80 }
@@ -459,13 +467,13 @@ Run **3a** from the **Finance → Ledger → Import CSV** shortcut (or **Workflo
         "label": "Insert Unmapped Ledger Row",
         "node_key": "finance_create_ledger_row",
         "input": {
-          "kind": "expense",
-          "amount_cents": "{{shape_row.raw_cents}}",
+          "kind": "{{shape_row.kind}}",
+          "amount_cents": "{{shape_row.amount_cents}}",
           "account_id": "{{$input.context.account_id}}",
           "date": "{{shape_row.date}}",
           "description": "{{shape_row.description}}",
           "merchant": "{{classify_ai.parsed.merchant ?? \"\"}}",
-          "external_fingerprint": "{{shape_row.date}}|{{shape_row.raw_cents}}|{{shape_row.description}}|{{$input.index}}"
+          "external_fingerprint": "{{$input.item.TransactionId}}"
         },
         "branches": {},
         "ui": { "x": 960, "y": 240 }
@@ -527,6 +535,132 @@ Triggered automatically whenever a new ledger row is recorded (or switch to a da
         },
         "branches": {},
         "ui": { "x": 680, "y": 140 }
+      }
+    }
+  }
+}
+```
+
+---
+
+## 5. Credit Card Statement Importer (2 Chained Workflows)
+
+Imports the monthly PDF statement of a credit card, so that each purchase counts once, in its own category and month.
+
+### Set up the card
+
+1. In **Finance → Accounts & cards**, add an **account** for the card issuer (e.g. `Visa Card`). The statement is imported into this account, not into the bank account that pays the bill.
+2. Record the payment of the bill as a **transfer**. The purchases are already expenses, so counting the bill as well would count the same money twice:
+
+| What happens | Account | `kind` | Counts in budgets and Overview |
+|---|---|---|---|
+| Groceries, €60 | Card | `expense` | Yes |
+| The card bill leaves the bank, €840 | Bank | `transfer_out` | No |
+| The payment arrives at the card, €840 | Card | `transfer_in` | No |
+
+The bill can still be an invoice, with a due date and a reminder. Pay it with **Transfer out**, or match it to the `transfer_out` row that the bank import (section 3) created. To correct bills recorded as expenses in the past, select them in **Finance → Ledger** and use **Bulk edit** to change their kind.
+
+### Every month
+
+- **Invoices paid by card**: set the invoice to **Paid** by hand, and **Match** it to the card purchase once the statement is imported. Don't use **Pay**: it creates a ledger row, and the import would add the same purchase again.
+- **Budgets**: the statement arrives after the month has ended. Pick that month in **Finance → Overview** to see its monthly and yearly budgets with the purchases included.
+
+### Importing a statement twice
+
+The fingerprint is `statement_month|date|kind|amount_cents|description|occurrence`, so importing the same PDF again adds nothing. `occurrence` numbers identical purchases on the same day (two €1.20 coffees are `1` and `2`), so both are kept.
+
+An LLM reads the statement, so compare the imported rows with the PDF the first few times. If a second import reads a description differently, that row is added again. Statements must contain text: a scanned image gives an empty `full_text`.
+
+> [!IMPORTANT]
+> Set the Gemini API key in **Settings → Gemini**, and replace `REPLACE_WITH_CARD_ACCOUNT_UUID` with the card's account before activating. The text of the statement is sent to Gemini.
+
+### 5a. Card Statement PDF Importer (Manual Upload → PDF → LLM → Emit)
+
+Run it with **Workflows → Run Now** and attach the PDF.
+
+```json
+{
+  "name": "Card Statement Importer",
+  "description": "Upload a monthly credit card statement (PDF) to extract its transactions and emit one custom.card_statement_tx event for each.",
+  "status": "inactive",
+  "cron": null,
+  "subscribed_events": [],
+  "definition": {
+    "entry_node_id": "read_pdf",
+    "nodes": {
+      "read_pdf": {
+        "id": "read_pdf",
+        "label": "Read Statement PDF",
+        "node_key": "pdf_reader",
+        "input": {
+          "fail_if_empty": true
+        },
+        "branches": { "ok": "extract" },
+        "ui": { "x": 80, "y": 140 }
+      },
+      "extract": {
+        "id": "extract",
+        "label": "Extract Transactions",
+        "node_key": "gemini",
+        "input": {
+          "expect_json": true,
+          "temperature": 0,
+          "system_prompt": "Extract every transaction of a credit card statement, in the order printed. Return ONLY JSON: {\"statement_month\": \"YYYY-MM\", \"transactions\": [{\"date\": \"YYYY-MM-DD\", \"description\": string, \"merchant\": string, \"amount_cents\": integer, \"kind\": \"expense\" | \"income\" | \"transfer_in\", \"occurrence\": integer}]}. statement_month is the month in which the statement was closed. date is the transaction date; take a missing year from the statement period. description is copied exactly as printed. merchant is the clean name of the shop. amount_cents is always positive: 12,50 is 1250. kind is expense for purchases, fees and interest, transfer_in for payments of the card bill, and income for refunds. occurrence is 1, except for transactions with the same date, description, amount and kind, which are numbered 1, 2, 3. Leave out totals, balances and credit limits.",
+          "prompt": "{{read_pdf.full_text}}"
+        },
+        "branches": { "ok": "fan_out" },
+        "ui": { "x": 380, "y": 140 }
+      },
+      "fan_out": {
+        "id": "fan_out",
+        "label": "Emit Per Transaction",
+        "node_key": "emit_event",
+        "input": {
+          "events": "custom.card_statement_tx",
+          "data": "{{extract.parsed.transactions}}",
+          "split_array": true,
+          "context": {
+            "account_id": "REPLACE_WITH_CARD_ACCOUNT_UUID",
+            "statement_month": "{{extract.parsed.statement_month}}"
+          }
+        },
+        "branches": {},
+        "ui": { "x": 680, "y": 140 }
+      }
+    }
+  }
+}
+```
+
+### 5b. Card Statement Transaction Processor (Event → Ledger)
+
+The category comes from your provider rules (**Finance → Categories & rules**): the merchant is tried first, then the description. Rows without a match stay uncategorized.
+
+```json
+{
+  "name": "Card Statement Transaction Processor",
+  "description": "Records each custom.card_statement_tx event in the card's account, once.",
+  "status": "inactive",
+  "cron": null,
+  "subscribed_events": ["custom.card_statement_tx"],
+  "definition": {
+    "entry_node_id": "insert_tx",
+    "nodes": {
+      "insert_tx": {
+        "id": "insert_tx",
+        "label": "Insert Card Transaction",
+        "node_key": "finance_create_ledger_row",
+        "input": {
+          "kind": "{{$input.item.kind}}",
+          "amount_cents": "{{$input.item.amount_cents}}",
+          "account_id": "{{$input.context.account_id}}",
+          "date": "{{$input.item.date}}",
+          "description": "{{$input.item.description}}",
+          "merchant": "{{$input.item.merchant}}",
+          "external_fingerprint": "{{$input.context.statement_month}}|{{$input.item.date}}|{{$input.item.kind}}|{{$input.item.amount_cents}}|{{$input.item.description}}|{{$input.item.occurrence}}"
+        },
+        "branches": {},
+        "ui": { "x": 80, "y": 140 }
       }
     }
   }

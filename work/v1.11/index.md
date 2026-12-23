@@ -72,7 +72,7 @@ Tasks **01–04**, **07**, and **10** have no dependencies. Follow the `Depends 
 | 08 | [08-pay-invoices-with-transfer-and-category-autofill.md](./08-pay-invoices-with-transfer-and-category-autofill.md) | 07 | — | Allow `transfer_out` in `reconcile`, `update_ledger_row`, `pay_invoice`, `finance_consolidate_invoice`, and `ConsolidationDrawer` (Pay toggle + Match list), plus category auto-fill on match | ☑ |
 | 09 | [09-bulk-edit-ledger-rows.md](./09-bulk-edit-ledger-rows.md) | 07, 08 | — | Bulk update (`kind`, `category`, `user`, `account`, `card`, `excluded_from_budget`) and bulk delete ledger rows API, OpenAPI, `LedgerTab` checkboxes/actions, and `BulkEditLedgerModal` | ☑ |
 | 10 | [10-past-period-budgets.md](./10-past-period-budgets.md) | — | — | Evaluate Monthly and Yearly budgets for selected `month` in Finance Overview (hiding Daily/Weekly on non-current months), Overview UI caption, and tests | ☑ |
-| 11 | [11-card-statement-import-guide.md](./11-card-statement-import-guide.md) | 07, 08 | — | Upgrade Bank CSV example (sign/transfer kind + stable fingerprints) and add Monthly Card PDF Statement Import guide + starter workflow in `docs/workflows/README.md` | ☐ |
+| 11 | [11-card-statement-import-guide.md](./11-card-statement-import-guide.md) | 07, 08 | — | Upgrade Bank CSV example (sign/transfer kind + stable fingerprints) and add Monthly Card PDF Statement Import guide + starter workflow in `docs/workflows/README.md` | ☑ |
 
 ## Implementation Notes (deviations from the task files)
 
@@ -90,3 +90,7 @@ Tasks **01–04**, **07**, and **10** have no dependencies. Follow the `Depends 
 - **Task 06**: the AI tab stays mounted once opened, so switching tabs keeps the conversation. Failed prompts are left out of the history sent to the model and go back into the input. The Settings link opens in a new tab, so unsaved edits are not lost. A proposal that contains `[REDACTED]` warns that the secret must be put back.
 - **Task 08**: invalid payment kinds return 422, as every other invalid finance input does, not 400.
 - **Task 09**: both routes use `RequireFull` (there is no `RequireWrite`), and an empty request returns 422, not 400. `OptIn` moved to `finance/common.tsx`, as both bulk editors use it.
+- **Task 11**:
+  - The previous bank CSV example passed a signed amount, which `finance_create_ledger_row` rejects, so exports with negative expenses failed. It now passes a positive amount.
+  - `starter_workflows_doc` also runs both importers (3a + 3b, 5a + 5b) through the engine with synthetic files, including a second import.
+  - The card fingerprint also contains the `kind`, so a purchase and its refund on the same day stay apart.
