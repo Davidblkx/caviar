@@ -13,8 +13,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.koin.androidx.compose.koinViewModel
+import pt.davidpires.caviar.data.InboxRepository
 import pt.davidpires.caviar.ui.navigation.CaviarAppShell
 import pt.davidpires.caviar.ui.navigation.DeepLinkBus
 import pt.davidpires.caviar.ui.navigation.DeepLinkTarget
@@ -25,6 +28,7 @@ import pt.davidpires.caviar.ui.theme.isDark
 
 class MainActivity : ComponentActivity() {
     private val links: DeepLinkBus by inject()
+    private val inbox: InboxRepository by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,5 +72,9 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(DeepLinkTarget.EXTRA_LINK_ID),
             intent.getStringExtra(DeepLinkTarget.EXTRA_NOTIFICATION_ID),
         )?.let(links::open)
+        // A link opens something else, which would leave the notification unread.
+        intent.getStringExtra(DeepLinkTarget.EXTRA_NOTIFICATION_ID)?.let { id ->
+            lifecycleScope.launch { inbox.markRead(id) }
+        }
     }
 }

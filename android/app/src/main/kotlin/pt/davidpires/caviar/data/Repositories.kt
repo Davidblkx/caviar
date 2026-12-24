@@ -29,6 +29,9 @@ data class Loaded<T>(val value: T, val stale: Boolean)
 
 interface InboxRepository : JobActions {
     val notifications: Flow<List<NotificationDto>>
+
+    /** Prompts of the jobs waiting for a person, by job id. */
+    val prompts: Flow<Map<String, UserPromptSpec>>
     suspend fun refreshInbox(): Result<Unit>
     suspend fun markRead(id: String): Result<Unit>
     suspend fun markAllRead(): Result<Unit>

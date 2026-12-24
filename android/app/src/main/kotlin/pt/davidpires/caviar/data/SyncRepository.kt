@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import okhttp3.MultipartBody
@@ -34,6 +36,10 @@ private inline fun <reified T> encode(value: T): String = CaviarJson.encodeToStr
 /** Rows written by an older version of the app may no longer decode. */
 private inline fun <reified T> decode(json: String?): T? =
     json?.let { runCatching { CaviarJson.decodeFromString<T>(it) }.getOrNull() }
+
+/** A [JobDetailDto] without its trace, which can be large. */
+@Serializable
+private data class PromptOnly(@SerialName("waiting_prompt") val prompt: UserPromptSpec? = null)
 
 /** Keeps the offline copy in step with the server. */
 class SyncRepository(
@@ -152,6 +158,12 @@ class SyncRepository(
 
     override val jobs: Flow<List<JobSummaryDto>> =
         db.jobs().observeJobs().map { rows -> rows.mapNotNull { decode(it.json) } }
+
+    override val prompts: Flow<Map<String, UserPromptSpec>> = db.jobs().observeJobs().map { rows ->
+        rows.filter { it.status == "waiting_user" }
+            .mapNotNull { row -> decode<PromptOnly>(row.detailJson)?.prompt?.let { row.id to it } }
+            .toMap()
+    }
 
     override val history: Flow<List<HistoryEntryDto>> =
         db.jobs().observeHistory().map { rows -> rows.mapNotNull { decode(it.json) } }

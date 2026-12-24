@@ -118,6 +118,16 @@ class SessionStore(
         store.edit { it[NOTIFICATION_CURSOR] = iso }
     }
 
+    /** `true` the first time only. */
+    suspend fun takeNotificationQuestion(): Boolean {
+        var first = false
+        store.edit {
+            first = it[NOTIFICATIONS_ASKED] == null
+            it[NOTIFICATIONS_ASKED] = "yes"
+        }
+        return first
+    }
+
     private fun MutablePreferences.clearPushState() {
         remove(PUSH_ENDPOINT)
         remove(PUSH_DEVICE_ID)
@@ -140,6 +150,7 @@ class SessionStore(
         val PUSH_DEVICE_ID = stringPreferencesKey("push_device_id")
         val PUSH_ENDPOINT = stringPreferencesKey("push_endpoint")
         val NOTIFICATION_CURSOR = stringPreferencesKey("notification_cursor")
+        val NOTIFICATIONS_ASKED = stringPreferencesKey("notifications_asked")
         val LAST_SYNC = stringPreferencesKey("last_sync")
         val THEME = stringPreferencesKey("theme")
     }

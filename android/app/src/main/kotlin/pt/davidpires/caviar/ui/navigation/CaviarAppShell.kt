@@ -1,6 +1,10 @@
 package pt.davidpires.caviar.ui.navigation
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +30,9 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +50,7 @@ import androidx.window.core.layout.WindowSizeClass
 import pt.davidpires.caviar.ui.adaptive.EmptyState
 import pt.davidpires.caviar.ui.adaptive.OfflineBanner
 import pt.davidpires.caviar.ui.common.LocalActionGate
+import pt.davidpires.caviar.ui.inbox.InboxScreen
 import pt.davidpires.caviar.ui.settings.SettingsScreen
 
 /** A rail on anything wider than a phone (an unfolded foldable, a tablet), else a bottom bar. */
@@ -65,16 +72,21 @@ fun CaviarAppShell(viewModel: ShellViewModel) {
     val target by viewModel.links.target.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val tabStates = rememberSaveableStateHolder()
+    // Kept here so that links can open an item, and so that it stays open after unfolding.
+    val selections = CaviarTab.entries.associateWith { key(it) { rememberSaveable { mutableStateOf<String?>(null) } } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.keepLive() } }
     LaunchedEffect(Unit) { viewModel.messages.flow.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(target) {
         val link = target ?: return@LaunchedEffect
-        tab = openLink(link)
+        val (linkTab, key) = viewModel.resolve(link)
+        tab = linkTab
         showSettings = false
+        if (key != null) selections.getValue(linkTab).value = key
         viewModel.links.consume(link)
     }
+    AskForNotifications(viewModel)
     // Declared before the screens, whose own handlers go first.
     BackHandler(enabled = !showSettings && tab != CaviarTab.Inbox) { tab = CaviarTab.Inbox }
     BackHandler(enabled = showSettings) { showSettings = false }
@@ -143,7 +155,7 @@ fun CaviarAppShell(viewModel: ShellViewModel) {
                     if (showSettings) {
                         SettingsScreen()
                     } else {
-                        tabStates.SaveableStateProvider(tab) { TabContent(tab) }
+                        tabStates.SaveableStateProvider(tab) { TabContent(tab, selections.getValue(tab)) }
                     }
                 }
             }
@@ -152,14 +164,20 @@ fun CaviarAppShell(viewModel: ShellViewModel) {
 }
 
 @Composable
-private fun TabContent(tab: CaviarTab) {
-    EmptyState("${tab.label} is not available yet.")
+private fun TabContent(tab: CaviarTab, selection: MutableState<String?>) {
+    var selected by selection
+    when (tab) {
+        CaviarTab.Inbox -> InboxScreen(selected, { selected = it })
+        else -> EmptyState("${tab.label} is not available yet.")
+    }
 }
 
-private fun openLink(link: DeepLinkTarget): CaviarTab = when (link) {
-    is DeepLinkTarget.Notification, DeepLinkTarget.Inbox -> CaviarTab.Inbox
-    is DeepLinkTarget.Invoice -> CaviarTab.Finance
-    is DeepLinkTarget.Package -> CaviarTab.Packages
-    is DeepLinkTarget.Event -> CaviarTab.Events
-    is DeepLinkTarget.Job -> CaviarTab.Jobs
+/** Asks once, right after pairing; later it is in the settings. */
+@Composable
+private fun AskForNotifications(viewModel: ShellViewModel) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (viewModel.shouldAskForNotifications()) request.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 }

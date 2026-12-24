@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
-import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -37,14 +36,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import org.koin.androidx.compose.koinViewModel
 import pt.davidpires.caviar.BuildConfig
 import pt.davidpires.caviar.data.auth.ThemePreference
+import pt.davidpires.caviar.push.PushStatus
+import pt.davidpires.caviar.ui.common.Formatters
 import pt.davidpires.caviar.ui.common.LocalActionGate
+import pt.davidpires.caviar.ui.common.openWebPage
 
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel = koinViewModel()) {
@@ -57,7 +55,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = koinViewModel()) {
         horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         item { ConnectionCard(viewModel) }
-        item { NotificationsCard() }
+        item { NotificationsCard(viewModel) }
         item { CacheCard(viewModel) }
         item { AppearanceCard(viewModel) }
     }
@@ -94,7 +92,7 @@ private fun ConnectionCard(viewModel: SettingsViewModel) {
     SettingsCard("Connection") {
         Text(session?.serverUrl.orEmpty())
         Detail("Token scope: ${session?.scope.orEmpty()}")
-        Detail("Last sync: ${lastSync?.let(::localTime) ?: "never"}")
+        Detail("Last sync: ${lastSync?.let { Formatters.dateTime(it) } ?: "never"}")
         Buttons {
             OutlinedButton(viewModel::testConnection, enabled = !busy && gate.online) { Text("Test connection") }
             TextButton({ confirming = true }, enabled = !busy) { Text("Disconnect") }
@@ -121,19 +119,18 @@ private fun ConnectionCard(viewModel: SettingsViewModel) {
     }
 }
 
-private fun localTime(iso: String): String = runCatching {
-    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .format(Instant.parse(iso).atZone(ZoneId.systemDefault()))
-}.getOrDefault(iso)
-
 @Composable
-private fun NotificationsCard() {
+private fun NotificationsCard(viewModel: SettingsViewModel) {
+    val status by viewModel.pushStatus.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     LifecycleResumeEffect(Unit) {
         allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        viewModel.updatePushStatus()
         onPauseOrDispose { }
     }
+    val gate = LocalActionGate.current
     val openSettings = {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -153,6 +150,36 @@ private fun NotificationsCard() {
                 Button({ request.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
             }
         }
+        PushDelivery(status, enabled = !busy && gate.canWrite, viewModel::useDistributor)
+        TextButton({ context.openWebPage(UNIFIED_PUSH_HELP, viewModel.messages) }) { Text("About UnifiedPush") }
+    }
+}
+
+private const val UNIFIED_PUSH_HELP = "https://unifiedpush.org/users/distributors/"
+
+/** How notifications arrive, and the choice between push apps. */
+@Composable
+private fun PushDelivery(status: PushStatus, enabled: Boolean, onUse: (String) -> Unit) {
+    val current = status.distributors.find { it.packageName == status.selected }
+    Text(
+        if (status.active) "Delivered instantly through ${current?.label}" else "Checked every 15 minutes in the background",
+    )
+    status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (status.distributors.isEmpty()) {
+        Detail("Install a UnifiedPush app such as Sunup or ntfy to get notifications instantly.")
+        return
+    }
+    Detail("Push app")
+    Buttons {
+        status.distributors.forEach {
+            FilterChip(
+                selected = it.packageName == status.selected,
+                onClick = { onUse(it.packageName) },
+                label = { Text(it.label) },
+                enabled = enabled,
+            )
+        }
+        if (current != null) TextButton({ onUse(current.packageName) }, enabled = enabled) { Text("Register again") }
     }
 }
 
@@ -161,10 +188,9 @@ private fun CacheCard(viewModel: SettingsViewModel) {
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val gate = LocalActionGate.current
-    val context = LocalContext.current
     SettingsCard("Offline data") {
         val tickets = if (usage.ticketFiles == 1) "1 ticket file" else "${usage.ticketFiles} ticket files"
-        Text("$tickets, ${Formatter.formatShortFileSize(context, usage.bytes)} of files")
+        Text("$tickets, ${Formatters.fileSize(usage.bytes)} of files")
         Detail("Files of upcoming events are downloaded automatically, up to 20 MB each.")
         Buttons {
             OutlinedButton(viewModel::syncAll, enabled = !busy && gate.online) { Text("Sync all now") }

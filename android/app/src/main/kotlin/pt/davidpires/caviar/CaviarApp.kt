@@ -3,6 +3,7 @@ package pt.davidpires.caviar
 import android.app.Application
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import org.koin.android.ext.android.get
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 import org.koin.core.module.dsl.viewModelOf
@@ -27,7 +28,12 @@ import pt.davidpires.caviar.data.auth.KeystoreCrypto
 import pt.davidpires.caviar.data.auth.SessionStore
 import pt.davidpires.caviar.data.local.CaviarDatabase
 import pt.davidpires.caviar.data.local.OfflineFileCache
+import pt.davidpires.caviar.push.NotificationPoster
+import pt.davidpires.caviar.push.NotificationSync
+import pt.davidpires.caviar.push.PushCoordinator
+import pt.davidpires.caviar.push.PushScheduler
 import pt.davidpires.caviar.ui.common.Messages
+import pt.davidpires.caviar.ui.inbox.InboxViewModel
 import pt.davidpires.caviar.ui.navigation.DeepLinkBus
 import pt.davidpires.caviar.ui.navigation.ShellViewModel
 import pt.davidpires.caviar.ui.pairing.PairingViewModel
@@ -66,6 +72,13 @@ val repositoryModule = module {
     )
 }
 
+val pushModule = module {
+    single { NotificationPoster(androidContext()) }
+    single { PushScheduler(androidContext()) }
+    single { NotificationSync(get(), get(), get(), get()) }
+    single { PushCoordinator(androidContext(), get(), get(), get()) }
+}
+
 val uiModule = module {
     single { DeepLinkBus() }
     single { Messages() }
@@ -76,6 +89,7 @@ val uiModule = module {
     viewModelOf(::ShellViewModel)
     viewModelOf(::PairingViewModel)
     viewModelOf(::SettingsViewModel)
+    viewModelOf(::InboxViewModel)
 }
 
 class CaviarApp : Application() {
@@ -83,7 +97,8 @@ class CaviarApp : Application() {
         super.onCreate()
         startKoin {
             androidContext(this@CaviarApp)
-            modules(storageModule, networkModule, repositoryModule, uiModule)
+            modules(storageModule, networkModule, repositoryModule, pushModule, uiModule)
         }
+        get<NotificationPoster>().createChannels()
     }
 }

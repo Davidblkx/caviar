@@ -18,6 +18,8 @@ import pt.davidpires.caviar.data.auth.StoredSession
 import pt.davidpires.caviar.data.auth.ThemePreference
 import pt.davidpires.caviar.data.local.CacheUsage
 import pt.davidpires.caviar.data.local.OfflineFileCache
+import pt.davidpires.caviar.push.PushCoordinator
+import pt.davidpires.caviar.push.PushStatus
 import pt.davidpires.caviar.ui.common.Messages
 
 class SettingsViewModel(
@@ -25,7 +27,8 @@ class SettingsViewModel(
     private val api: CaviarApi,
     private val repository: SyncRepository,
     private val files: OfflineFileCache,
-    private val messages: Messages,
+    private val push: PushCoordinator,
+    val messages: Messages,
 ) : ViewModel() {
     val session: StateFlow<StoredSession?> =
         sessions.sessionFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -33,6 +36,9 @@ class SettingsViewModel(
         sessions.lastSyncFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val theme: StateFlow<ThemePreference> =
         sessions.themeFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemePreference.System)
+
+    val pushStatus: StateFlow<PushStatus> =
+        push.status.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PushStatus())
 
     private val _usage = MutableStateFlow(CacheUsage(0, 0))
     val usage: StateFlow<CacheUsage> = _usage
@@ -60,6 +66,10 @@ class SettingsViewModel(
         viewModelScope.launch { sessions.setTheme(theme) }
     }
 
+    fun updatePushStatus() = push.updateStatus()
+
+    fun useDistributor(packageName: String) = action { push.select(packageName) }
+
     fun testConnection() = action { messages.report(apiCall { api.me() }, "The server answered and the token works") }
 
     fun syncAll() = action {
@@ -79,6 +89,7 @@ class SettingsViewModel(
             sessions.pushDeviceId()?.let { id -> apiCall { api.deletePushDevice(id) } }
         }
         sessions.clearSession()
+        push.stop()
         withContext(Dispatchers.IO) { repository.clearAllLocalData() }
     }
 }
