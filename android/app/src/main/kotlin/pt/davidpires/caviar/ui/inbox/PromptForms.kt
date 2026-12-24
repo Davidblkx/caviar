@@ -19,27 +19,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,21 +40,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import pt.davidpires.caviar.data.api.dto.JobSummaryDto
 import pt.davidpires.caviar.data.api.dto.PromptInputField
 import pt.davidpires.caviar.data.api.dto.UserPromptSpec
+import pt.davidpires.caviar.ui.common.DateInput
 import pt.davidpires.caviar.ui.common.ErrorBox
 import pt.davidpires.caviar.ui.common.Formatters
 import pt.davidpires.caviar.ui.common.GateHint
 import pt.davidpires.caviar.ui.common.JsonBlock
 import pt.davidpires.caviar.ui.common.LocalActionGate
 import pt.davidpires.caviar.ui.common.SecondaryText
+import pt.davidpires.caviar.ui.common.SelectInput
 import pt.davidpires.caviar.ui.common.openWebPage
 
 /** What a paused job asks, and the controls to answer it. */
@@ -151,8 +134,15 @@ private fun FieldInput(field: PromptInputField, value: String, error: String?, o
             Text(label, Modifier.weight(1f))
             Switch(value == "true", onCheckedChange = null)
         }
-        "select" -> SelectField(label, value, field, error, onChange)
-        "date", "datetime" -> DateField(label, value, field.fieldType == "datetime", error, onChange)
+        "select" -> SelectInput(
+            label,
+            value,
+            // "None" lets an optional answer be taken back.
+            (if (field.required) emptyList() else listOf("" to "None")) + field.options.map { it to it },
+            error,
+            onChange,
+        )
+        "date", "datetime" -> DateInput(label, value, field.fieldType == "datetime", error, onChange)
         else -> OutlinedTextField(
             value,
             onChange,
@@ -164,103 +154,6 @@ private fun FieldInput(field: PromptInputField, value: String, error: String?, o
             keyboardOptions = KeyboardOptions(
                 keyboardType = if (field.fieldType == "number") KeyboardType.Decimal else KeyboardType.Text,
             ),
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SelectField(
-    label: String,
-    value: String,
-    field: PromptInputField,
-    error: String?,
-    onChange: (String) -> Unit,
-) {
-    var open by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(open, { open = it }) {
-        OutlinedTextField(
-            value,
-            {},
-            Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-            readOnly = true,
-            label = { Text(label) },
-            isError = error != null,
-            supportingText = error?.let { { Text(it) } },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
-        )
-        ExposedDropdownMenu(open, { open = false }) {
-            // Lets an optional answer be taken back.
-            val options = if (field.required) field.options else listOf("") + field.options
-            options.forEach {
-                DropdownMenuItem({ Text(it.ifEmpty { "None" }) }, onClick = {
-                    onChange(it)
-                    open = false
-                })
-            }
-        }
-    }
-}
-
-private val DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
-
-/** Shows and stores the server's wall-clock time, whatever this device's time zone. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DateField(label: String, value: String, withTime: Boolean, error: String?, onChange: (String) -> Unit) {
-    var pickingDate by rememberSaveable { mutableStateOf(false) }
-    // The chosen day, while its time is being chosen.
-    var day by rememberSaveable { mutableStateOf<String?>(null) }
-    val current = runCatching { if (withTime) LocalDateTime.parse(value) else LocalDate.parse(value).atStartOfDay() }.getOrNull()
-    OutlinedTextField(
-        value.replace('T', ' '),
-        {},
-        Modifier.fillMaxWidth(),
-        readOnly = true,
-        label = { Text(label) },
-        isError = error != null,
-        supportingText = error?.let { { Text(it) } },
-        trailingIcon = {
-            Row {
-                if (value.isNotEmpty()) TextButton({ onChange("") }) { Text("Clear") }
-                IconButton({ pickingDate = true }) {
-                    Icon(Icons.Outlined.CalendarMonth, contentDescription = "Choose $label")
-                }
-            }
-        },
-    )
-    if (pickingDate) {
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = (current?.toLocalDate() ?: LocalDate.now())
-                .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-        )
-        DatePickerDialog(
-            onDismissRequest = { pickingDate = false },
-            confirmButton = {
-                TextButton({
-                    pickingDate = false
-                    val picked = state.selectedDateMillis?.let {
-                        Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()
-                    }
-                    if (withTime) day = picked else picked?.let(onChange)
-                }) { Text(if (withTime) "Next" else "OK") }
-            },
-            dismissButton = { TextButton({ pickingDate = false }) { Text("Cancel") } },
-        ) { DatePicker(state) }
-    }
-    day?.let { chosen ->
-        val time = current?.toLocalTime() ?: LocalTime.of(12, 0)
-        val state = rememberTimePickerState(time.hour, time.minute)
-        AlertDialog(
-            onDismissRequest = { day = null },
-            text = { TimePicker(state) },
-            confirmButton = {
-                TextButton({
-                    day = null
-                    onChange(LocalDate.parse(chosen).atTime(state.hour, state.minute).format(DATE_TIME))
-                }) { Text("OK") }
-            },
-            dismissButton = { TextButton({ day = null }) { Text("Cancel") } },
         )
     }
 }

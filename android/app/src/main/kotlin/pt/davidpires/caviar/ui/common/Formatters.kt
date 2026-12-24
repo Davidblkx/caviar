@@ -1,11 +1,17 @@
 package pt.davidpires.caviar.ui.common
 
+import java.math.BigDecimal
+import java.text.DecimalFormat
+import java.text.NumberFormat
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.Currency
+import java.util.Locale
 
 /** Text for dates, times and amounts. Unreadable input is shown as it is. */
 object Formatters {
@@ -27,6 +33,30 @@ object Formatters {
             age < Duration.ofDays(7) -> "${age.toDays()} d ago"
             else -> then.atZone(zone).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
         }
+    }
+
+    /** A calendar day (`YYYY-MM-DD`), which has no time zone. */
+    fun date(iso: String): String = runCatching {
+        LocalDate.parse(iso).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+    }.getOrDefault(iso)
+
+    /** Exact: the cents never become a floating-point number. */
+    fun cents(cents: Long, currency: String, locale: Locale = Locale.getDefault()): String {
+        val format = NumberFormat.getCurrencyInstance(locale) as DecimalFormat
+        val known = runCatching { Currency.getInstance(currency) }.getOrNull()
+        if (known != null) format.currency = known
+        // The server counts hundredths in every currency.
+        format.minimumFractionDigits = 2
+        format.maximumFractionDigits = 2
+        val text = format.format(BigDecimal.valueOf(cents, 2))
+        return if (known != null) text else "${format.apply { applyPattern("#,##0.00") }.format(BigDecimal.valueOf(cents, 2))} $currency"
+    }
+
+    /** Cents of an amount typed by a person, or `null` if it is not one. Both `.` and `,` are decimal marks. */
+    fun parseCents(text: String): Long? {
+        val normal = text.trim().replace(',', '.')
+        if (!Regex("""\d{1,12}([.]\d{0,2})?""").matches(normal)) return null
+        return BigDecimal(normal.removeSuffix(".")).movePointRight(2).longValueExact()
     }
 
     fun fileSize(bytes: Long): String = when {

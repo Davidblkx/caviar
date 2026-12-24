@@ -30,6 +30,7 @@ import androidx.compose.material3.adaptive.layout.calculateThreePaneScaffoldValu
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
@@ -69,10 +70,12 @@ fun CaviarListDetailScaffold(
         directive = directive,
         value = value,
         modifier = modifier,
-        listPane = { AnimatedPane { list() } },
+        // The scaffold focuses the first field of the pane it shows, which would open the
+        // keyboard for the search. The pane itself takes the focus instead.
+        listPane = { AnimatedPane { Box(Modifier.fillMaxSize().focusTarget()) { list() } } },
         detailPane = {
             AnimatedPane {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Surface(Modifier.fillMaxSize().focusTarget(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column {
                         if (singlePane) {
                             IconButton(onClick = onBack) {
