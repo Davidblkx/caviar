@@ -181,18 +181,24 @@ impl AuthRepo {
     }
 
     /// Revokes a token. Returns `false` if no token has this id; revoking twice keeps the
-    /// original revocation time.
+    /// original revocation time. Devices registered with it stop receiving pushes.
     pub async fn revoke_api_token(
         &self,
         id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<bool, StorageError> {
+        let mut tx = crate::begin_write(&self.pool).await?;
         let res =
             sqlx::query("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?")
                 .bind(fmt_ts(now))
                 .bind(id.to_string())
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+        sqlx::query("DELETE FROM push_devices WHERE api_token_id = ?")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 }

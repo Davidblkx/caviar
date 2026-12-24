@@ -10,6 +10,7 @@ pub mod files_api;
 pub mod finance_api;
 pub mod github_api;
 pub mod jobs_api;
+pub mod notifications_api;
 pub mod openapi;
 pub mod packages_api;
 pub mod proton_api;
@@ -35,6 +36,7 @@ use caviar_core::events::EventCatalog;
 use caviar_core::files::StoredFileService;
 use caviar_core::finance::FinanceService;
 use caviar_core::node::{NodeRegistry, NodeServices};
+use caviar_core::notifications::NotificationService;
 use caviar_core::packages::PackageService;
 use caviar_core::sse::SseHub;
 use caviar_core::tickets::TicketService;
@@ -74,6 +76,7 @@ pub struct AppState {
     pub packages: Arc<PackageService>,
     pub tickets: Arc<TicketService>,
     pub types: Arc<CustomTypeService>,
+    pub notifications: Arc<NotificationService>,
     /// Cancelled when the server starts shutting down, so long-lived responses (SSE) end
     /// and graceful shutdown is not held open by connected dashboards.
     pub shutdown: CancellationToken,
@@ -110,11 +113,13 @@ impl AppState {
         let packages = engine.domain().packages.clone();
         let tickets = engine.domain().tickets.clone();
         let types = engine.domain().types.clone();
+        let notifications = engine.domain().notifications.clone();
         Ok(Self {
             finance,
             packages,
             tickets,
             types,
+            notifications,
             config,
             auth: Arc::new(AuthState {
                 verifier,

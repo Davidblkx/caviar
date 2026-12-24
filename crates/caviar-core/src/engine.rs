@@ -39,6 +39,7 @@ use crate::node::{
     ChildErrorPolicy, DebugContext, EmittedEvent, INVOKE_WORKFLOW_KEY, Node, NodeContext,
     NodeField, NodeOutcome, NodeRegistry, NodeServices, ON_ERROR_BRANCH, RetryPolicy,
 };
+use crate::notifications::NotificationService;
 use crate::packages::PackageService;
 use crate::tickets::TicketService;
 use crate::transform::{ResolvedTransform, configured};
@@ -214,6 +215,7 @@ impl Engine {
                 deps.sse.clone(),
             )),
             types: Arc::new(CustomTypeService::new(deps.db.clone(), deps.sse.clone())),
+            notifications: Arc::new(NotificationService::new(deps.db.clone(), deps.sse.clone())),
         });
         Self {
             jobs: JobRepo::new(deps.db.clone()),

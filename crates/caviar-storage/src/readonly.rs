@@ -42,11 +42,12 @@ const FORBIDDEN: [&str; 17] = [
     "release",
 ];
 
-/// Credentials, which workflows have no business reading, and the table-valued function
+/// Credentials (push endpoints are secret URLs), which workflows have no business reading, and the table-valued function
 /// that exposes raw database pages.
-const HIDDEN_TABLES: [&str; 5] = [
+const HIDDEN_TABLES: [&str; 6] = [
     "sessions",
     "api_tokens",
+    "push_devices",
     "sqlite_dbpage",
     "sqlite_dbdata",
     "sqlite_dbptr",
@@ -435,6 +436,7 @@ mod tests {
             "SELECT * FROM/**/sessions",
             "SELECT * FROM pragma_database_list",
             "SELECT * FROM PRAGMA_TABLE_INFO('invoices')",
+            "SELECT * FROM push_devices",
             "SELECT * FROM sqlite_dbdata",
             "SELECT * FROM sqlite_dbptr",
             "SELECT * FROM \"sessions\0\"",

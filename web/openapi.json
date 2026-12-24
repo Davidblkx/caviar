@@ -511,6 +511,96 @@
         }
       }
     },
+    "/api/v1/devices/push": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "list_push_devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PushDeviceDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Registers a UnifiedPush endpoint, or replaces the one of the same `client_device_id`.\nRevoking the API token used here removes the device.",
+        "operationId": "register_push_device",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterPushDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushDeviceDto"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/push/{id}": {
+      "delete": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "unregister_push_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events/catalog": {
       "get": {
         "tags": [
@@ -3650,6 +3740,155 @@
                   "items": {
                     "$ref": "#/components/schemas/NodeCatalogEntryDto"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "list_notifications",
+        "parameters": [
+          {
+            "name": "unread_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only notifications created after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Between 1 and 200 (default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "mark_all_notifications_read",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkAllReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/{id}": {
+      "delete": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "delete_notification",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "mark_notification_read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -9048,6 +9287,19 @@
           }
         }
       },
+      "MarkAllReadResponse": {
+        "type": "object",
+        "required": [
+          "updated"
+        ],
+        "properties": {
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "MatchMode": {
         "type": "string",
         "enum": [
@@ -9234,6 +9486,108 @@
             "format": "double"
           }
         }
+      },
+      "NotificationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "body",
+          "severity",
+          "created_at"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The job that sent it."
+          },
+          "link_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "link_type": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NotificationLinkType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "read_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/NotificationSeverity"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "NotificationLinkType": {
+        "type": "string",
+        "description": "What tapping a notification opens.",
+        "enum": [
+          "job",
+          "invoice",
+          "package",
+          "event"
+        ]
+      },
+      "NotificationListResponse": {
+        "type": "object",
+        "description": "Newest first.",
+        "required": [
+          "notifications",
+          "unread_count"
+        ],
+        "properties": {
+          "notifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotificationDto"
+            }
+          },
+          "unread_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All unread notifications, whatever the filters.",
+            "minimum": 0
+          }
+        }
+      },
+      "NotificationSeverity": {
+        "type": "string",
+        "enum": [
+          "info",
+          "warning",
+          "error",
+          "action"
+        ]
       },
       "PackageDto": {
         "type": "object",
@@ -9538,6 +9892,47 @@
           }
         }
       },
+      "PushDeviceDto": {
+        "type": "object",
+        "description": "A registered device. The endpoint is a secret (whoever has it can push), so only its host\nis shown.",
+        "required": [
+          "id",
+          "client_device_id",
+          "device_name",
+          "endpoint_host",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "client_device_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "endpoint_host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "ReconcileLink": {
         "type": "object",
         "required": [
@@ -9572,6 +9967,29 @@
             "items": {
               "$ref": "#/components/schemas/ReconcileLink"
             }
+          }
+        }
+      },
+      "RegisterPushDeviceRequest": {
+        "type": "object",
+        "description": "Body of `POST /devices/push`. Registering the same `client_device_id` again replaces its\nendpoint.",
+        "required": [
+          "client_device_id",
+          "device_name",
+          "endpoint"
+        ],
+        "properties": {
+          "client_device_id": {
+            "type": "string",
+            "description": "Stable identifier generated by each app install (at most 128 characters)."
+          },
+          "device_name": {
+            "type": "string",
+            "description": "At most 100 characters."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "UnifiedPush endpoint (`http://` or `https://`, at most 2048 characters)."
           }
         }
       },
@@ -11112,6 +11530,9 @@
     },
     {
       "name": "tickets"
+    },
+    {
+      "name": "notifications"
     },
     {
       "name": "meta"

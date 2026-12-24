@@ -194,6 +194,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_push_devices"];
+        put?: never;
+        /**
+         * Registers a UnifiedPush endpoint, or replaces the one of the same `client_device_id`.
+         *     Revoking the API token used here removes the device.
+         */
+        post: operations["register_push_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/push/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["unregister_push_device"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events/catalog": {
         parameters: {
             query?: never;
@@ -1078,6 +1114,70 @@ export interface paths {
         get: operations["nodes_catalog"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_notifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/read-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["mark_all_notifications_read"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_notification"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["mark_notification_read"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2682,6 +2782,10 @@ export interface components {
         LoginRequest: {
             password: string;
         };
+        MarkAllReadResponse: {
+            /** Format: int64 */
+            updated: number;
+        };
         /** @enum {string} */
         MatchMode: "exact" | "contains";
         /** @description Body of `PATCH /types/{id}/folder`. */
@@ -2741,6 +2845,41 @@ export interface components {
             /** Format: double */
             y: number;
         };
+        NotificationDto: {
+            body: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The job that sent it.
+             */
+            job_id?: string | null;
+            /** Format: uuid */
+            link_id?: string | null;
+            link_type?: components["schemas"]["NotificationLinkType"] | null;
+            /** Format: date-time */
+            read_at?: string | null;
+            severity: components["schemas"]["NotificationSeverity"];
+            title: string;
+        };
+        /**
+         * @description What tapping a notification opens.
+         * @enum {string}
+         */
+        NotificationLinkType: "job" | "invoice" | "package" | "event";
+        /** @description Newest first. */
+        NotificationListResponse: {
+            notifications: components["schemas"]["NotificationDto"][];
+            /**
+             * Format: int64
+             * @description All unread notifications, whatever the filters.
+             */
+            unread_count: number;
+        };
+        /** @enum {string} */
+        NotificationSeverity: "info" | "warning" | "error" | "action";
         PackageDto: {
             /** Format: date-time */
             created_at: string;
@@ -2833,6 +2972,22 @@ export interface components {
             match_mode: components["schemas"]["MatchMode"];
             provider_pattern: string;
         };
+        /**
+         * @description A registered device. The endpoint is a secret (whoever has it can push), so only its host
+         *     is shown.
+         */
+        PushDeviceDto: {
+            client_device_id: string;
+            /** Format: date-time */
+            created_at: string;
+            device_name: string;
+            endpoint_host: string;
+            /** Format: uuid */
+            id: string;
+            last_error?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
         ReconcileLink: {
             /** Format: int64 */
             allocated_cents: number;
@@ -2847,6 +3002,18 @@ export interface components {
          */
         ReconcileRequest: {
             links: components["schemas"]["ReconcileLink"][];
+        };
+        /**
+         * @description Body of `POST /devices/push`. Registering the same `client_device_id` again replaces its
+         *     endpoint.
+         */
+        RegisterPushDeviceRequest: {
+            /** @description Stable identifier generated by each app install (at most 128 characters). */
+            client_device_id: string;
+            /** @description At most 100 characters. */
+            device_name: string;
+            /** @description UnifiedPush endpoint (`http://` or `https://`, at most 2048 characters). */
+            endpoint: string;
         };
         /** @description Multipart form of a resume: an optional `payload` JSON field plus files. */
         ResumeForm: {
@@ -3711,6 +3878,83 @@ export interface operations {
             path: {
                 scope: string;
                 key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_push_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceDto"][];
+                };
+            };
+        };
+    };
+    register_push_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterPushDeviceRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceDto"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    unregister_push_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
             };
             cookie?: never;
         };
@@ -6021,6 +6265,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeCatalogEntryDto"][];
+                };
+            };
+        };
+    };
+    list_notifications: {
+        parameters: {
+            query?: {
+                unread_only?: boolean;
+                /** @description Only notifications created after this time. */
+                since?: string;
+                /** @description Between 1 and 200 (default 50). */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationListResponse"];
+                };
+            };
+        };
+    };
+    mark_all_notifications_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarkAllReadResponse"];
+                };
+            };
+        };
+    };
+    delete_notification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    mark_notification_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };

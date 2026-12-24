@@ -10,6 +10,7 @@ pub mod dedup;
 pub mod files;
 pub mod finance;
 pub mod jobs;
+pub mod notifications;
 pub mod packages;
 pub mod readonly;
 pub mod tickets;

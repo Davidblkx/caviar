@@ -14,6 +14,7 @@ use crate::custom_types::CustomTypeService;
 use crate::event_bus::{EngineError, EventDispatcher, EventOrigin};
 use crate::finance::FinanceService;
 use crate::node::EmittedEvent;
+use crate::notifications::NotificationService;
 use crate::packages::PackageService;
 use crate::sse::SseHub;
 use crate::tickets::TicketService;
@@ -124,6 +125,7 @@ pub struct DomainServices {
     pub packages: Arc<PackageService>,
     pub tickets: Arc<TicketService>,
     pub types: Arc<CustomTypeService>,
+    pub notifications: Arc<NotificationService>,
 }
 
 impl MutationCtx {

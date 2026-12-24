@@ -32,7 +32,7 @@ This folder contains the self-contained implementation tasks for **v1.12** (Andr
 
 | # | Task File | Depends On | Issue | Area | Done |
 |---|---|---|---|---|---|
-| 01 | [01-notifications-storage-and-api.md](./01-notifications-storage-and-api.md) | — | — | Backend: `0014_notifications.sql`, `notifications` & `push_devices` storage/service, `/api/v1/notifications` & `/api/v1/devices/push`, token-revoke cleanup, `HIDDEN_TABLES`, OpenAPI/TS regen | ☐ |
+| 01 | [01-notifications-storage-and-api.md](./01-notifications-storage-and-api.md) | — | — | Backend: `0014_notifications.sql`, `notifications` & `push_devices` storage/service, `/api/v1/notifications` & `/api/v1/devices/push`, token-revoke cleanup, `HIDDEN_TABLES`, OpenAPI/TS regen | ☑ |
 | 02 | [02-notify-workflow-node.md](./02-notify-workflow-node.md) | 01 | — | Backend: `notify` workflow node with best-effort UnifiedPush wake-up pings, `404`/`410` pruning, `wiremock` integration tests, `docs/nodes/notify.md` | ☐ |
 | 03 | [03-web-qr-token-pairing.md](./03-web-qr-token-pairing.md) | — | — | Web: promote `QrCodeSvg` and add editable-URL mobile pairing QR code to `CopyOnceModal` in `ApiTokensTab.tsx` | ☐ |
 | 04 | [04-android-scaffold-and-networking.md](./04-android-scaffold-and-networking.md) | 01 | — | Android: Gradle project scaffold (`pt.davidpires.caviar`, F-Droid-ready), Keystore auth store, Retrofit/OkHttp API + DTOs, SSE client, Room offline cache & ticket file cache, Koin DI | ☐ |
@@ -45,3 +45,6 @@ This folder contains the self-contained implementation tasks for **v1.12** (Andr
 ## Implementation Notes (deviations from the task files)
 
 *Implementation agents: add a bullet here whenever you adjust a spec detail, add a helper, or discover an edge case during execution so it can be reviewed once v1.12 is complete.*
+
+- **01**: utoipa uses handler names as `operationId`, and two handlers with the same name and path verb overwrite each other's TypeScript types, so the handlers have unique names (`list_notifications`, …) instead of the usual `list` / `remove`.
+- **01**: `PushDeviceRecord` has a hand-written `Debug` without the endpoint, so logging a record cannot leak it.

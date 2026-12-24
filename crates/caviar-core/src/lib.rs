@@ -14,6 +14,7 @@ pub mod files;
 pub mod finance;
 pub mod interpolate;
 pub mod node;
+pub mod notifications;
 pub mod packages;
 pub mod sse;
 pub mod tickets;

@@ -9,6 +9,7 @@ pub mod files;
 pub mod finance;
 pub mod github;
 pub mod jobs;
+pub mod notifications;
 pub mod packages;
 pub mod proton;
 pub mod sse;
