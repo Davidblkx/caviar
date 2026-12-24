@@ -5,7 +5,17 @@ import QRCode from "qrcode";
 const QUIET = 4;
 
 /** A QR code as crisp SVG, always black on white so it scans in the dark theme too. */
-export default function QrCodeSvg({ value, size = 220, className = "" }: { value: string; size?: number; className?: string }) {
+export default function QrCodeSvg({
+  value,
+  size = 220,
+  className = "",
+  ariaLabel = "QR code",
+}: {
+  value: string;
+  size?: number;
+  className?: string;
+  ariaLabel?: string;
+}) {
   const qr = useMemo(() => {
     try {
       const { modules } = QRCode.create(value, { errorCorrectionLevel: "M" });
@@ -30,7 +40,7 @@ export default function QrCodeSvg({ value, size = 220, className = "" }: { value
       viewBox={`${-QUIET} ${-QUIET} ${full} ${full}`}
       shapeRendering="crispEdges"
       role="img"
-      aria-label="Ticket QR code"
+      aria-label={ariaLabel}
       className={`shrink-0 rounded-md bg-white ${className}`}
     >
       <path d={qr.path} fill="#000000" />

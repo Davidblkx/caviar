@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Copy, KeyRound, Plus } from "lucide-react";
+import { AlertTriangle, Check, Copy, KeyRound, Plus, Smartphone } from "lucide-react";
 import { api, call, errorMessage } from "../../api/client.ts";
 import type { ApiToken, TokenScope } from "../../api/types.ts";
 import { Button, Card, EmptyState, ErrorBanner, Field, Modal, Spinner, inputClass, inputCls } from "../../components/ui.tsx";
+import QrCodeSvg from "../../components/QrCodeSvg.tsx";
 import { useToast } from "../../components/Toast.tsx";
 import { formatDateTime, relativeTime } from "../../lib/format.ts";
 import { useNow } from "../../lib/useNow.ts";
@@ -13,7 +14,7 @@ const KEY = ["auth", "tokens"];
 const SCOPES: { id: TokenScope; label: string; description: string }[] = [
   { id: "read_only", label: "Read only", description: "View jobs, history, finance and packages, e.g. a mobile app." },
   { id: "trigger", label: "Trigger", description: "Read access plus running workflows, e.g. a webhook or shortcut." },
-  { id: "full", label: "Full", description: "Everything the dashboard can do, including settings." },
+  { id: "full", label: "Full", description: "Everything the dashboard and Android app can do (browser-only settings excluded)." },
 ];
 
 const SCOPE_TONE: Record<TokenScope, string> = {
@@ -27,7 +28,7 @@ export default function ApiTokensTab() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const now = useNow(30_000);
-  const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
+  const [created, setCreated] = useState<{ name: string; token: string; scope: TokenScope } | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
 
   const revoke = async (t: ApiToken) => {
@@ -47,8 +48,8 @@ export default function ApiTokensTab() {
   return (
     <div className="flex max-w-5xl flex-col gap-4">
       <CreateTokenForm
-        onCreated={(name, token) => {
-          setCreated({ name, token });
+        onCreated={(name, token, scope) => {
+          setCreated({ name, token, scope });
           void queryClient.invalidateQueries({ queryKey: KEY });
         }}
       />
@@ -111,7 +112,7 @@ export default function ApiTokensTab() {
   );
 }
 
-function CreateTokenForm({ onCreated }: { onCreated: (name: string, token: string) => void }) {
+function CreateTokenForm({ onCreated }: { onCreated: (name: string, token: string, scope: TokenScope) => void }) {
   const [name, setName] = useState("");
   const [scope, setScope] = useState<TokenScope>("read_only");
   const [days, setDays] = useState("");
@@ -130,7 +131,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (name: string, token: strin
           body: { name: name.trim(), scope, ...(days ? { expires_in_days: Number(days) } : {}) },
         }),
       );
-      onCreated(res.name, res.token);
+      onCreated(res.name, res.token, res.scope);
       setName("");
       setDays("");
     } catch (err) {
@@ -179,7 +180,43 @@ function CreateTokenForm({ onCreated }: { onCreated: (name: string, token: strin
   );
 }
 
-function CopyOnceModal({ name, token, onClose }: { name: string; token: string; onClose: () => void }) {
+/** What the Android app reads from the pairing QR code; `null` when the server URL is not usable. */
+function pairingUri(serverUrl: string, token: string): string | null {
+  const url = serverUrl.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/\s]+/i.test(url)) return null;
+  return `caviar://pair?url=${encodeURIComponent(url)}&token=${encodeURIComponent(token)}`;
+}
+
+function PairAndroidApp({ token, scope }: { token: string; scope: TokenScope }) {
+  const [serverUrl, setServerUrl] = useState(() => window.location.origin.replace(/\/+$/, ""));
+  const uri = pairingUri(serverUrl, token);
+  return (
+    <section className="flex flex-col gap-3 border-t border-subtle pt-3">
+      <h3 className="flex items-center gap-2 text-[13px] font-medium text-bright">
+        <Smartphone className="size-4 text-accent-blue" aria-hidden /> Pair Android app
+      </h3>
+      <Field
+        label="Server URL"
+        hint="Change this if your phone reaches Caviar via a different URL (e.g. Tailscale or LAN IP)."
+        error={uri ? undefined : "Must start with http:// or https://"}
+      >
+        <input className={inputCls("font-mono text-[12px]")} inputMode="url" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} />
+      </Field>
+      {uri && (
+        <div className="self-center rounded-lg bg-white p-2">
+          <QrCodeSvg value={uri} size={184} ariaLabel="Mobile pairing QR code" />
+        </div>
+      )}
+      {scope !== "full" && (
+        <p className="text-xs text-muted">
+          Tip: The Android app needs a Full-scope token to approve prompts, mark items read, and register push notifications.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function CopyOnceModal({ name, token, scope, onClose }: { name: string; token: string; scope: TokenScope; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -219,6 +256,7 @@ function CopyOnceModal({ name, token, onClose }: { name: string; token: string; 
         <p className="text-xs text-muted">
           Send it as <code className="font-mono">Authorization: Bearer &lt;token&gt;</code>.
         </p>
+        <PairAndroidApp token={token} scope={scope} />
       </div>
     </Modal>
   );

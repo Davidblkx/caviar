@@ -6,7 +6,7 @@ import { Button, EmptyState, Modal } from "../../components/ui.tsx";
 import { Pill } from "../finance/common.tsx";
 import { fileUrl } from "../finance/financeData.ts";
 import { safeUrl } from "../packages/packageModel.ts";
-import QrCodeSvg from "./QrCodeSvg.tsx";
+import QrCodeSvg from "../../components/QrCodeSvg.tsx";
 import { TICKET_KINDS, categoryLabel, formatEventSchedule, ticketName } from "./ticketMeta.ts";
 
 const IMAGE = /^image\/(png|jpeg|gif|webp)$/;
@@ -118,7 +118,7 @@ function FileTicket({ ticket, name }: { ticket: EventTicket; name: string }) {
 function QrTicket({ content }: { content: string }) {
   return (
     <div className="flex flex-col items-center gap-3">
-      <QrCodeSvg value={content} size={280} className="h-auto max-w-full" />
+      <QrCodeSvg value={content} size={280} ariaLabel="Ticket QR code" className="h-auto max-w-full" />
       <code className="max-h-24 max-w-full overflow-auto font-mono text-xs [overflow-wrap:anywhere] text-primary">{content}</code>
       <CopyButton text={content} label="Copy code" />
     </div>

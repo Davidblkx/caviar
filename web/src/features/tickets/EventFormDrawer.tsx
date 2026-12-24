@@ -11,7 +11,7 @@ import InvoicePicker from "../finance/InvoicePicker.tsx";
 import { Pill, UserSelect } from "../finance/common.tsx";
 import { blankToNull, useFinanceUsers, type StoredFile } from "../finance/financeData.ts";
 import { safeUrl } from "../packages/packageModel.ts";
-import QrCodeSvg from "./QrCodeSvg.tsx";
+import QrCodeSvg from "../../components/QrCodeSvg.tsx";
 import { EVENT_CATEGORIES, EVENT_STATUSES, TICKET_KINDS } from "./ticketMeta.ts";
 
 const ACCEPT = [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"];
@@ -289,7 +289,7 @@ function TicketEditor({
               <textarea className={`${textareaClass} h-16`} value={t.qr_content} onChange={(e) => onChange({ qr_content: e.target.value })} />
             </Field>
           </div>
-          {t.qr_content.trim() && <QrCodeSvg value={t.qr_content.trim()} size={104} />}
+          {t.qr_content.trim() && <QrCodeSvg value={t.qr_content.trim()} size={104} ariaLabel="Ticket QR code" />}
         </div>
       )}
       {t.kind === "link" && (
