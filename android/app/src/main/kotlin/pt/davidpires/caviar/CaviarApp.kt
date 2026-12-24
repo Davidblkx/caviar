@@ -33,8 +33,10 @@ import pt.davidpires.caviar.push.NotificationSync
 import pt.davidpires.caviar.push.PushCoordinator
 import pt.davidpires.caviar.push.PushScheduler
 import pt.davidpires.caviar.ui.common.Messages
+import pt.davidpires.caviar.ui.events.EventsViewModel
 import pt.davidpires.caviar.ui.finance.FinanceViewModel
 import pt.davidpires.caviar.ui.inbox.InboxViewModel
+import pt.davidpires.caviar.ui.jobs.JobsViewModel
 import pt.davidpires.caviar.ui.navigation.DeepLinkBus
 import pt.davidpires.caviar.ui.navigation.ShellViewModel
 import pt.davidpires.caviar.ui.packages.PackagesViewModel
@@ -94,6 +96,8 @@ val uiModule = module {
     viewModelOf(::InboxViewModel)
     viewModelOf(::FinanceViewModel)
     viewModelOf(::PackagesViewModel)
+    viewModelOf(::EventsViewModel)
+    viewModelOf(::JobsViewModel)
 }
 
 class CaviarApp : Application() {

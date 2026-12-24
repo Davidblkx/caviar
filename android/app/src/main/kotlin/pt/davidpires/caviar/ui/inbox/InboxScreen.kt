@@ -76,6 +76,7 @@ import pt.davidpires.caviar.ui.common.SecondaryText
 import pt.davidpires.caviar.ui.common.SectionTitle
 import pt.davidpires.caviar.ui.common.SelectableRow
 import pt.davidpires.caviar.ui.common.StatusPill
+import pt.davidpires.caviar.ui.common.rememberTopListState
 import pt.davidpires.caviar.ui.navigation.DeepLinkTarget
 import pt.davidpires.caviar.ui.theme.LocalStatusColors
 
@@ -138,7 +139,7 @@ private fun InboxList(state: InboxState, selected: String?, onSelect: (String?) 
         PullToRefreshBox(refreshing, viewModel::refresh, Modifier.fillMaxSize()) {
             val showWaiting = filter != InboxFilter.Notifications && waiting.isNotEmpty()
             val showNotifications = filter != InboxFilter.Action && notifications.isNotEmpty()
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), rememberTopListState(state)) {
                 if (showWaiting) {
                     item("waiting") { SectionTitle("Action needed") }
                     items(waiting, { InboxKeys.job(it.job.id) }) {

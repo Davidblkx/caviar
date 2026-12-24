@@ -39,7 +39,7 @@ This folder contains the self-contained implementation tasks for **v1.12** (Andr
 | 05 | [05-android-pairing-and-adaptive-shell.md](./05-android-pairing-and-adaptive-shell.md) | 03, 04 | — | Android: CameraX+ZXing QR & manual pairing flow, Settings screen, Galaxy Z Fold 7 Material 3 Adaptive 5-tab shell (`NavigationSuiteScaffold` + `ListDetailPaneScaffold` + deep-link bus) | ☑ |
 | 06 | [06-android-inbox-and-push-notifications.md](./06-android-inbox-and-push-notifications.md) | 02, 05 | — | Android: Inbox tab (Notifications + `await_validation` / `await_input` / `file_upload` interactive prompts), UnifiedPush wake-up receiver, WorkManager 15-min polling fallback | ☑ |
 | 07 | [07-android-finance-and-packages.md](./07-android-finance-and-packages.md) | 05 | — | Android: Finance tab (Invoices + PDF viewer + mark paid/pay, Ledger, Budgets) and Packages tab (active/all, mark delivered, open tracking URL) | ☑ |
-| 08 | [08-android-events-tickets-and-jobs.md](./08-android-events-tickets-and-jobs.md) | 05 | — | Android: Events & Tickets tab (hinge-safe local ZXing QR viewer, offline `PdfRenderer` ticket viewer, mark attended) and Jobs tab (live/history/errors, step trace, retry/cancel/dismiss) | ☐ |
+| 08 | [08-android-events-tickets-and-jobs.md](./08-android-events-tickets-and-jobs.md) | 05 | — | Android: Events & Tickets tab (hinge-safe local ZXing QR viewer, offline `PdfRenderer` ticket viewer, mark attended) and Jobs tab (live/history/errors, step trace, retry/cancel/dismiss) | ☑ |
 | 09 | [09-android-ci-release-and-docs.md](./09-android-ci-release-and-docs.md) | 08 | — | CI/Release/Docs: path-filtered `android-ci.yml`, `release-android.yml` (`android-v*` signed APKs), `docs/create-release.md`, `docs/android.md`, `README.md`, `AGENTS.md` | ☐ |
 
 ## Implementation Notes (deviations from the task files)
@@ -69,3 +69,6 @@ This folder contains the self-contained implementation tasks for **v1.12** (Andr
 - **07**: The file viewer (`ui/common/FileViewer.kt`, PDF and images) that Task 08 describes as `PdfViewerScreen` was built here, because invoices need it first.
 - **07**: "Mark as paid" fetches the invoice again before replacing it, so an outdated offline copy cannot overwrite newer fields.
 - **07**: Opening a link to an item the current filter hides switches the filter to All; changing an item's status does not.
+- **08**: A step's output comes from the job's `results` (one per node), because the trace does not contain outputs; it is shown on the last run of a node.
+- **08**: The full-screen QR code uses the half of the screen before the fold. Its brightness belongs to its own window, so it always ends with it.
+- **08**: Lists that are at the top stay there when new entries arrive (Compose would keep the old first entry in place and hide the new ones).

@@ -59,6 +59,12 @@ object Formatters {
         return BigDecimal(normal.removeSuffix(".")).movePointRight(2).longValueExact()
     }
 
+    fun duration(ms: Long): String = when {
+        ms < 1000 -> "$ms ms"
+        ms < 60_000 -> "%.1f s".format(ms / 1000.0)
+        else -> "${ms / 60_000} min ${ms / 1000 % 60} s"
+    }
+
     fun fileSize(bytes: Long): String = when {
         bytes < 1000 -> "$bytes B"
         bytes < 1_000_000 -> "${bytes / 1000} kB"

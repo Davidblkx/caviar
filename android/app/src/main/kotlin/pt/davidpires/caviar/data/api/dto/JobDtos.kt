@@ -34,6 +34,8 @@ data class JobListResponse(
 data class JobDetailDto(
     val job: JobSummaryDto,
     val trace: JsonElement = JsonNull,
+    /** The latest result of each node: `{ node id: { "branch", "value" } }`. */
+    val results: JsonElement = JsonNull,
     @SerialName("waiting_prompt") val waitingPrompt: UserPromptSpec? = null,
 )
 
@@ -53,7 +55,11 @@ data class HistoryEntryDto(
 )
 
 @Serializable
-data class HistoryDetailDto(val entry: HistoryEntryDto, val trace: JsonElement = JsonNull)
+data class HistoryDetailDto(
+    val entry: HistoryEntryDto,
+    val trace: JsonElement = JsonNull,
+    val results: JsonElement = JsonNull,
+)
 
 /** `mode` is `step` or `latest`. */
 @Serializable
@@ -100,5 +106,4 @@ data class TraceStep(
     val outcome: String = "",
     val branch: String? = null,
     val error: String? = null,
-    val output: JsonElement? = null,
 )

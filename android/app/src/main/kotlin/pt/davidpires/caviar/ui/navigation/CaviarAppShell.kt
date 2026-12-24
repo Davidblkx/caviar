@@ -47,11 +47,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.core.layout.WindowSizeClass
-import pt.davidpires.caviar.ui.adaptive.EmptyState
 import pt.davidpires.caviar.ui.adaptive.OfflineBanner
 import pt.davidpires.caviar.ui.common.LocalActionGate
+import pt.davidpires.caviar.ui.events.EventsScreen
 import pt.davidpires.caviar.ui.finance.FinanceScreen
 import pt.davidpires.caviar.ui.inbox.InboxScreen
+import pt.davidpires.caviar.ui.jobs.JobsScreen
 import pt.davidpires.caviar.ui.packages.PackagesScreen
 import pt.davidpires.caviar.ui.settings.SettingsScreen
 
@@ -172,7 +173,8 @@ private fun TabContent(tab: CaviarTab, selection: MutableState<String?>) {
         CaviarTab.Inbox -> InboxScreen(selected, { selected = it })
         CaviarTab.Finance -> FinanceScreen(selected, { selected = it })
         CaviarTab.Packages -> PackagesScreen(selected, { selected = it })
-        else -> EmptyState("${tab.label} is not available yet.")
+        CaviarTab.Events -> EventsScreen(selected, { selected = it })
+        CaviarTab.Jobs -> JobsScreen(selected, { selected = it })
     }
 }
 

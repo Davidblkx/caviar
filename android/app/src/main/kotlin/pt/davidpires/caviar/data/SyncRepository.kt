@@ -37,7 +37,7 @@ private inline fun <reified T> encode(value: T): String = CaviarJson.encodeToStr
 private inline fun <reified T> decode(json: String?): T? =
     json?.let { runCatching { CaviarJson.decodeFromString<T>(it) }.getOrNull() }
 
-/** A [JobDetailDto] without its trace, which can be large. */
+/** The prompt of a [JobDetailDto], skipping its trace and results, which can be large. */
 @Serializable
 private data class PromptOnly(@SerialName("waiting_prompt") val prompt: UserPromptSpec? = null)
 
@@ -202,12 +202,12 @@ class SyncRepository(
         }
     }
 
-    // SQLite rows over 2 MB cannot be read back, and traces can be that large.
+    // SQLite rows over 2 MB cannot be read back, and traces and results can be that large.
     private fun encodeDetail(detail: JobDetailDto): String =
-        encode(detail).takeIf { it.length < MAX_DETAIL } ?: encode(detail.copy(trace = JsonNull))
+        encode(detail).takeIf { it.length < MAX_DETAIL } ?: encode(detail.copy(trace = JsonNull, results = JsonNull))
 
     private fun encodeDetail(detail: HistoryDetailDto): String =
-        encode(detail).takeIf { it.length < MAX_DETAIL } ?: encode(detail.copy(trace = JsonNull))
+        encode(detail).takeIf { it.length < MAX_DETAIL } ?: encode(detail.copy(trace = JsonNull, results = JsonNull))
 
     /** Falls back to the copy unless the server says the record does not exist. */
     private suspend fun <T> loadOr(cached: suspend () -> T?, load: suspend () -> T): Result<Loaded<T>> {
