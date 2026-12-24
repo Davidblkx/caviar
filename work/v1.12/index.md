@@ -33,7 +33,7 @@ This folder contains the self-contained implementation tasks for **v1.12** (Andr
 | # | Task File | Depends On | Issue | Area | Done |
 |---|---|---|---|---|---|
 | 01 | [01-notifications-storage-and-api.md](./01-notifications-storage-and-api.md) | — | — | Backend: `0014_notifications.sql`, `notifications` & `push_devices` storage/service, `/api/v1/notifications` & `/api/v1/devices/push`, token-revoke cleanup, `HIDDEN_TABLES`, OpenAPI/TS regen | ☑ |
-| 02 | [02-notify-workflow-node.md](./02-notify-workflow-node.md) | 01 | — | Backend: `notify` workflow node with best-effort UnifiedPush wake-up pings, `404`/`410` pruning, `wiremock` integration tests, `docs/nodes/notify.md` | ☐ |
+| 02 | [02-notify-workflow-node.md](./02-notify-workflow-node.md) | 01 | — | Backend: `notify` workflow node with best-effort UnifiedPush wake-up pings, `404`/`410` pruning, `wiremock` integration tests, `docs/nodes/notify.md` | ☑ |
 | 03 | [03-web-qr-token-pairing.md](./03-web-qr-token-pairing.md) | — | — | Web: promote `QrCodeSvg` and add editable-URL mobile pairing QR code to `CopyOnceModal` in `ApiTokensTab.tsx` | ☐ |
 | 04 | [04-android-scaffold-and-networking.md](./04-android-scaffold-and-networking.md) | 01 | — | Android: Gradle project scaffold (`pt.davidpires.caviar`, F-Droid-ready), Keystore auth store, Retrofit/OkHttp API + DTOs, SSE client, Room offline cache & ticket file cache, Koin DI | ☐ |
 | 05 | [05-android-pairing-and-adaptive-shell.md](./05-android-pairing-and-adaptive-shell.md) | 03, 04 | — | Android: CameraX+ZXing QR & manual pairing flow, Settings screen, Galaxy Z Fold 7 Material 3 Adaptive 5-tab shell (`NavigationSuiteScaffold` + `ListDetailPaneScaffold` + deep-link bus) | ☐ |
@@ -48,3 +48,6 @@ This folder contains the self-contained implementation tasks for **v1.12** (Andr
 
 - **01**: utoipa uses handler names as `operationId`, and two handlers with the same name and path verb overwrite each other's TypeScript types, so the handlers have unique names (`list_notifications`, …) instead of the usual `list` / `remove`.
 - **01**: `PushDeviceRecord` has a hand-written `Debug` without the endpoint, so logging a record cannot leak it.
+- **02 (agreed with the maintainer)**: Pings to devices that registered Web Push keys are encrypted (RFC 8291, `crates/caviar-nodes/src/web_push.rs`, using `ring`). Sunup's server (Mozilla autopush) rejects plain bodies. `RegisterPushDeviceRequest` and `push_devices` have optional `p256dh` / `auth` fields; devices without them get the plain JSON of the plan. Every ping has a `TTL` header, which autopush also requires.
+- **02**: Devices are pinged concurrently, so one slow endpoint delays the step by 10 s at most.
+- **02**: `README.md` said 35 built-in nodes but there were 40; it now says 41.

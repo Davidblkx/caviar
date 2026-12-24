@@ -1,15 +1,19 @@
 //! Notification inbox and registered push devices. Delivering pushes over HTTP is up to the
 //! `notify` node.
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use caviar_protocol::notifications::*;
 use caviar_protocol::sse::SseEvent;
 use caviar_storage::notifications as db;
-use caviar_storage::notifications::{NewNotification, PushDeviceRecord, UpsertPushDevice};
+use caviar_storage::notifications::{
+    NewNotification, PushDeviceRecord, PushKeys, UpsertPushDevice,
+};
 use caviar_storage::{SqlitePool, time};
 use uuid::Uuid;
 
 use crate::domain::DomainError;
-use crate::packages::is_web_url;
+use crate::packages::{blank_to_none, is_web_url};
 use crate::sse::SseHub;
 
 pub const DOMAIN: &str = "notifications";
@@ -50,6 +54,24 @@ fn endpoint_host(url: &str) -> String {
     host.strip_suffix(default_port)
         .unwrap_or(host)
         .to_ascii_lowercase()
+}
+
+/// Checks the shape of a device's Web Push keys: an uncompressed P-256 point and 16 bytes.
+fn push_keys(p256dh: Option<String>, auth: Option<String>) -> Res<Option<PushKeys>> {
+    let decode = |key: &str| URL_SAFE_NO_PAD.decode(key.trim_end_matches('=')).ok();
+    match (blank_to_none(p256dh), blank_to_none(auth)) {
+        (None, None) => Ok(None),
+        (Some(p256dh), Some(auth))
+            if decode(&p256dh).is_some_and(|k| k.len() == 65 && k[0] == 4)
+                && decode(&auth).is_some_and(|k| k.len() == 16) =>
+        {
+            Ok(Some(PushKeys { p256dh, auth }))
+        }
+        _ => Err(DomainError::Invalid(
+            "p256dh and auth must be the device's base64url Web Push keys, or both be left out"
+                .into(),
+        )),
+    }
 }
 
 fn device_dto(record: PushDeviceRecord) -> PushDeviceDto {
@@ -144,6 +166,7 @@ impl NotificationService {
             api_token_id,
             device_name: bounded("device_name", &req.device_name, MAX_DEVICE_NAME)?,
             endpoint: bounded("endpoint", &req.endpoint, MAX_ENDPOINT)?,
+            keys: push_keys(req.p256dh, req.auth)?,
         };
         let host = endpoint_host(&device.endpoint);
         if !is_web_url(&device.endpoint) || host.is_empty() || host.starts_with(':') {
@@ -249,6 +272,8 @@ mod tests {
             client_device_id: "device".into(),
             device_name: "Phone".into(),
             endpoint: endpoint.into(),
+            p256dh: None,
+            auth: None,
         };
         for bad in [
             "",
@@ -265,5 +290,12 @@ mod tests {
             .register_push_device(None, request(" https://push.example/x "))
             .await;
         assert_eq!(ok.unwrap().endpoint_host, "push.example");
+
+        let public = URL_SAFE_NO_PAD.encode([4; 65]);
+        let secret = URL_SAFE_NO_PAD.encode([1; 16]);
+        assert!(push_keys(None, Some(" ".into())).unwrap().is_none());
+        assert!(push_keys(Some(public.clone()), Some(secret.clone())).is_ok());
+        assert!(push_keys(Some(public.clone()), None).is_err());
+        assert!(push_keys(Some(secret), Some(public)).is_err());
     }
 }

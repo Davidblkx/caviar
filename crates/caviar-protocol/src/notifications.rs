@@ -129,6 +129,13 @@ pub struct RegisterPushDeviceRequest {
     pub device_name: String,
     /// UnifiedPush endpoint (`http://` or `https://`, at most 2048 characters).
     pub endpoint: String,
+    /// Web Push public key (base64url P-256 point). With `auth`, pings to this device are
+    /// encrypted, which some push servers require.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p256dh: Option<String>,
+    /// Web Push authentication secret (base64url, 16 bytes). Goes with `p256dh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
 }
 
 /// A registered device. The endpoint is a secret (whoever has it can push), so only its host

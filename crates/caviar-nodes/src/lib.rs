@@ -11,11 +11,13 @@ pub mod flow;
 pub mod gemini;
 pub mod gemini_decision;
 pub mod human;
+pub mod notifications;
 pub mod packages;
 pub mod proton;
 pub mod sql;
 pub mod tickets;
 mod util;
+mod web_push;
 
 pub use util::extract_json_value;
 
@@ -42,7 +44,8 @@ pub fn register_flow_and_human_nodes(registry: &mut NodeRegistry) -> Result<(), 
 }
 
 /// Registers `proton_mail_reader`, `proton_mail_download`, `pdf_reader`, `csv_reader`,
-/// `backup`, `sql_query`, `openrouter`, `gemini`, `gemini_decision`, `telegram` and `request`. HTTP nodes share `http`.
+/// `backup`, `sql_query`, `openrouter`, `gemini`, `gemini_decision`, `telegram`, `notify` and
+/// `request`. HTTP nodes share `http`.
 pub fn register_io_external_nodes(
     registry: &mut NodeRegistry,
     http: reqwest::Client,
@@ -57,6 +60,7 @@ pub fn register_io_external_nodes(
     registry.register(Arc::new(gemini::Gemini::new(http.clone())))?;
     registry.register(Arc::new(gemini_decision::GeminiDecision::new(http.clone())))?;
     registry.register(Arc::new(external::Telegram::new(http.clone())))?;
+    registry.register(Arc::new(notifications::Notify::new(http.clone())))?;
     registry.register(Arc::new(external::Request::new(http)))?;
     Ok(())
 }

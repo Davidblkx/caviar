@@ -304,6 +304,7 @@ name = "caviar-nodes"
 version = "1.11.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "caviar-core",
  "caviar-protocol",
  "caviar-storage",
@@ -312,12 +313,14 @@ dependencies = [
  "csv",
  "futures-util",
  "reqwest",
+ "ring",
  "rr-value",
  "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
  "uuid",
  "wiremock",
 ]

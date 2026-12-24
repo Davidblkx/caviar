@@ -22,9 +22,13 @@ CREATE TABLE push_devices (
     api_token_id TEXT REFERENCES api_tokens(id) ON DELETE CASCADE,
     device_name TEXT NOT NULL,
     endpoint TEXT NOT NULL UNIQUE,
+    -- Web Push encryption keys of the device, both or neither.
+    p256dh TEXT,
+    auth TEXT,
     last_error TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    CHECK ((p256dh IS NULL) = (auth IS NULL))
 );
 
 CREATE INDEX idx_push_devices_token ON push_devices (api_token_id);

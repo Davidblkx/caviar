@@ -23,6 +23,13 @@ pub struct NewNotification {
     pub job_id: Option<Uuid>,
 }
 
+/// Web Push encryption keys of a device, base64url.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PushKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct UpsertPushDevice {
     pub client_device_id: String,
@@ -30,6 +37,7 @@ pub struct UpsertPushDevice {
     pub api_token_id: Option<Uuid>,
     pub device_name: String,
     pub endpoint: String,
+    pub keys: Option<PushKeys>,
 }
 
 /// A registered device, including its secret `endpoint`: never return it from the API.
@@ -40,12 +48,13 @@ pub struct PushDeviceRecord {
     pub api_token_id: Option<Uuid>,
     pub device_name: String,
     pub endpoint: String,
+    pub keys: Option<PushKeys>,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Leaves out the endpoint, so logging a record cannot leak it.
+/// Leaves out the endpoint and keys, so logging a record cannot leak it.
 impl std::fmt::Debug for PushDeviceRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PushDeviceRecord")
@@ -83,12 +92,17 @@ fn notification(row: &SqliteRow) -> Res<NotificationDto> {
 }
 
 fn push_device(row: &SqliteRow) -> Res<PushDeviceRecord> {
+    let p256dh: Option<String> = row.try_get("p256dh")?;
+    let auth: Option<String> = row.try_get("auth")?;
     Ok(PushDeviceRecord {
         id: parse_uuid("push_devices.id", row.try_get("id")?)?,
         client_device_id: row.try_get("client_device_id")?,
         api_token_id: opt_id(row, "api_token_id")?,
         device_name: row.try_get("device_name")?,
         endpoint: row.try_get("endpoint")?,
+        keys: p256dh
+            .zip(auth)
+            .map(|(p256dh, auth)| PushKeys { p256dh, auth }),
         last_error: row.try_get("last_error")?,
         created_at: parse_ts("push_devices.created_at", row.try_get("created_at")?)?,
         updated_at: parse_ts("push_devices.updated_at", row.try_get("updated_at")?)?,
@@ -192,11 +206,12 @@ pub async fn upsert_push_device(
         .await?;
     let row = sqlx::query(
         "INSERT INTO push_devices (id, client_device_id, api_token_id, device_name, endpoint,
-                                   created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+                                   p256dh, auth, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(client_device_id) DO UPDATE SET
              api_token_id = excluded.api_token_id, device_name = excluded.device_name,
-             endpoint = excluded.endpoint, last_error = NULL, updated_at = excluded.updated_at
+             endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth,
+             last_error = NULL, updated_at = excluded.updated_at
          RETURNING *",
     )
     .bind(Uuid::now_v7().to_string())
@@ -204,6 +219,8 @@ pub async fn upsert_push_device(
     .bind(device.api_token_id.map(|id| id.to_string()))
     .bind(&device.device_name)
     .bind(&device.endpoint)
+    .bind(device.keys.as_ref().map(|k| &k.p256dh))
+    .bind(device.keys.as_ref().map(|k| &k.auth))
     .bind(fmt_ts(now))
     .bind(fmt_ts(now))
     .fetch_one(&mut *conn)
@@ -289,6 +306,7 @@ mod tests {
             api_token_id: token,
             device_name: "Phone".into(),
             endpoint: endpoint.into(),
+            keys: None,
         }
     }
 
@@ -385,11 +403,20 @@ mod tests {
         assert_eq!(listed[0].last_error.as_deref(), Some("HTTP 500"));
         assert!(!format!("{:?}", listed[0]).contains("p.test"));
 
-        // The distributor rotated the endpoint: same row, error cleared.
+        // The distributor rotated the endpoint and keys: same row, error cleared.
         let later = t0() + Duration::hours(1);
-        let rotated = upsert_push_device(&mut conn, &device("a", "https://p.test/2", None), later)
+        let keys = PushKeys {
+            p256dh: "public".into(),
+            auth: "secret".into(),
+        };
+        let rotated = UpsertPushDevice {
+            keys: Some(keys.clone()),
+            ..device("a", "https://p.test/2", None)
+        };
+        let rotated = upsert_push_device(&mut conn, &rotated, later)
             .await
             .unwrap();
+        assert!(rotated.keys == Some(keys));
         assert_eq!((rotated.id, rotated.created_at), (first.id, t0()));
         assert_eq!(rotated.endpoint, "https://p.test/2");
         assert_eq!((rotated.last_error, rotated.updated_at), (None, later));

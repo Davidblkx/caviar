@@ -41,6 +41,7 @@ See also: [Templates & Expressions](../templates-and-expressions.md) for `{{ ...
 | [Gemini LLM](gemini.md) | `gemini` | Calls Google Gemini, with structured JSON output enforced by a Complex Type |
 | [Gemini Decision](gemini_decision.md) | `gemini_decision` | Classifies and scores content with typed questions, returning probabilities |
 | [Telegram](telegram.md) | `telegram` | Sends a formatted notification through your configured Telegram bot |
+| [Notify](notify.md) | `notify` | Saves an inbox notification and wakes up the Android app through UnifiedPush |
 | [HTTP request](request.md) | `request` | Calls any HTTP(S) endpoint with custom method, headers, query, and body |
 
 ## Finance
