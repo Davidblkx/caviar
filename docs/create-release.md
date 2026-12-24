@@ -1,16 +1,17 @@
 # Creating a Release
 
-Caviar publishes two independent Docker images to GitHub Container Registry (GHCR):
+Caviar has three independent releases: two Docker images on GitHub Container Registry (GHCR) and an Android app.
 
 1. **Main Caviar image**: `ghcr.io/davidblkx/caviar` (`.github/workflows/release.yml`)
 2. **Proton Mail Bridge sidecar image**: `ghcr.io/davidblkx/caviar/protonmail-bridge` (`.github/workflows/release-proton-bridge.yml`)
+3. **Android companion app**: signed APK attached to its GitHub Release (`.github/workflows/release-android.yml`)
 
 > [!IMPORTANT]
 > **Never create and push release tags manually.**
 >
 > Do **not** run `git tag ...` followed by `git push origin <tag>` (or `git push --tags`) to publish a release.
 >
-> For visibility and changelog history, **all releases must be created through GitHub's Release mechanism** (GitHub CLI `gh release create`, GitHub REST API, or the GitHub Web UI) targeting `main`. When a GitHub Release is published, GitHub automatically creates the git tag on `main`, which in turn triggers the matching GitHub Actions release workflow to build and publish the versioned Docker image.
+> For visibility and changelog history, **all releases must be created through GitHub's Release mechanism** (GitHub CLI `gh release create`, GitHub REST API, or the GitHub Web UI) targeting `main`. When a GitHub Release is published, GitHub automatically creates the git tag on `main`, which in turn triggers the matching GitHub Actions release workflow to build and publish the versioned Docker image or APK.
 >
 > Pushing raw tags directly skips GitHub Releases and leaves the repository's Releases page empty or out of sync.
 
@@ -18,10 +19,11 @@ Caviar publishes two independent Docker images to GitHub Container Registry (GHC
 
 ## Release Matrix
 
-| Target | GHCR Image | Dockerfile | Workflow | Tag Format | Docker Tags Published on Release | Mark as Repo "Latest" Release? |
+| Target | Artifact | Built From | Workflow | Tag Format | Published on Release | Mark as Repo "Latest" Release? |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Caviar (main)** | `ghcr.io/davidblkx/caviar` | `deploy/Dockerfile` | `.github/workflows/release.yml` | `vX.Y.Z` | `<X.Y.Z>`, `<X.Y>`, `sha-<shortsha>` *(plus `latest` on `main` pushes)* | **Yes** (default) |
 | **Proton Mail Bridge sidecar** | `ghcr.io/davidblkx/caviar/protonmail-bridge` | `deploy/protonmail-bridge/Dockerfile` | `.github/workflows/release-proton-bridge.yml` | `proton-bridge-vX.Y.Z` | `<X.Y.Z>`, `sha-<shortsha>` *(plus `latest` on matching `main` pushes)* | **No** (`--latest=false`) |
+| **Android companion app** | Signed APK on the GitHub Release | `android/` | `.github/workflows/release-android.yml` | `android-vX.Y.Z` | `caviar-android-vX.Y.Z.apk`, `caviar-android-vX.Y.Z.apk.sha256` | **No** (`--latest=false`) |
 
 ---
 
@@ -196,16 +198,86 @@ gh release create proton-bridge-vX.Y.Z \
 
 ---
 
-## 3. If `gh` CLI or GitHub API Access Is Unavailable (Agent Rule)
+## 3. Releasing the Android Companion App (`android-v*`)
+
+The app in `android/` has its own version, independent of the server's.
+
+### One-time setup — the signing key
+
+Android only installs an update that is signed with the same key as the installed app. **If the key is lost, everyone has to uninstall the app before they can install a new version.**
+
+1. Create the keystore on your own computer, outside the repository. `keytool` asks for one password, which protects both the keystore and the key:
+
+   ```bash
+   keytool -genkeypair -keystore caviar-release.jks -alias caviar \
+     -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Caviar"
+   ```
+
+2. Back up `caviar-release.jks` and its password in two safe places, such as a password manager and an offline disk. Publishing on F-Droid or IzzyOnDroid later needs the same key. Never commit it.
+3. Add the secrets the workflow uses. The last three commands ask for the value:
+
+   ```bash
+   base64 -w0 caviar-release.jks | gh secret set ANDROID_KEYSTORE_BASE64
+   gh secret set ANDROID_KEYSTORE_PASSWORD
+   gh secret set ANDROID_KEY_ALIAS      # caviar
+   gh secret set ANDROID_KEY_PASSWORD   # the same password
+   ```
+
+### Step 1 — Bump the version
+
+In `android/app/build.gradle.kts`, add 1 to `versionCode` and set `versionName` to `"X.Y.Z"`. Android refuses updates whose `versionCode` is not higher, and the workflow fails if `versionName` does not match the tag. The first release (`0.1.0`, code `1`) needs no bump.
+
+Do not bump `Cargo.toml` or `web/package.json` for a release of the app only.
+
+### Step 2 — Run verification checks
+
+```bash
+(cd android && ./gradlew testDebugUnitTest lintDebug assembleDebug)
+```
+
+If the app needs new server endpoints, release the server first.
+
+### Step 3 — Commit and push to `main` (no tags)
+
+```bash
+git add android/app/build.gradle.kts
+git commit -m "android vX.Y.Z: <short release summary>"
+git push origin main
+```
+
+Wait for `.github/workflows/android-ci.yml` to pass on `main`.
+
+### Step 4 — Create and publish the GitHub Release
+
+```bash
+gh release create android-vX.Y.Z \
+  --target main \
+  --title "Android vX.Y.Z" \
+  --latest=false \
+  --notes "<summary of changes, and the server version it needs>"
+```
+
+Keep the title in this form: Obtainium users filter the releases by it. In the GitHub Web UI, enter the tag `android-vX.Y.Z`, target `main`, and **uncheck** **Set as the latest release**.
+
+### Step 5 — Verify the published release
+
+1. Confirm the **Release Android App** workflow passed and attached `caviar-android-vX.Y.Z.apk` and its `.sha256` file to the release, and that the release is **not** marked as Latest.
+2. Install the APK over the previous version on a phone: this proves that it was signed with the right key.
+
+If the workflow failed for a reason outside the code, such as a missing secret, fix that and run it again for the same tag: `gh workflow run release-android.yml -f tag=android-vX.Y.Z`.
+
+---
+
+## 4. If `gh` CLI or GitHub API Access Is Unavailable (Agent Rule)
 
 If an AI agent or contributor does not have an authenticated `gh` CLI or GitHub API token in the current environment:
 
 1. **Never fall back to `git tag` + `git push origin <tag>`.**
 2. Complete all preparation steps (version bumps if applicable, verification checks, committing and pushing to `main`).
 3. Stop and ask the maintainer to publish the GitHub Release, providing:
-   - Exact tag name (`vX.Y.Z` or `proton-bridge-vX.Y.Z`)
+   - Exact tag name (`vX.Y.Z`, `proton-bridge-vX.Y.Z` or `android-vX.Y.Z`)
    - Target branch (`main`) and commit SHA
-   - Whether **Set as the latest release** should be enabled (`true` for `caviar`, `false` for `caviar/protonmail-bridge`)
+   - Whether **Set as the latest release** should be enabled (`true` for `caviar`, `false` for `caviar/protonmail-bridge` and the Android app)
    - Release title and ready-to-paste release notes
    - The exact `gh release create` command and link (`https://github.com/Davidblkx/caviar/releases/new`)
    - The issues to close once it is published
@@ -216,6 +288,7 @@ If an AI agent or contributor does not have an authenticated `gh` CLI or GitHub 
 
 - **Closing issues before the release is published**: Includes `Closes #N` in a commit message. An open issue means "not released yet".
 - **Creating/pushing tags locally (`git tag` + `git push`)**: Bypasses GitHub Releases and hides releases from the repository's Releases page.
-- **Marking `proton-bridge-v*` as "Latest"**: Replaces the main Caviar release as the repository's highlighted Latest release.
+- **Marking `proton-bridge-v*` or `android-v*` as "Latest"**: Replaces the main Caviar release as the repository's highlighted Latest release.
 - **Skipping `export_openapi` after a Caviar version bump**: `web/openapi.json` embeds the workspace version and will fail the CI `api-schema` freshness check.
 - **Bumping root `Cargo.toml` for a standalone sidecar release**: Unnecessarily triggers `.github/workflows/release.yml` for the main Caviar image.
+- **Forgetting `versionCode` in an Android release**: Phones refuse to install an APK whose `versionCode` is not higher than the installed one.

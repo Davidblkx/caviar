@@ -1,0 +1,97 @@
+name: Release Android App
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach the APK to (e.g. android-v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-attach:
+    name: Build & Attach Signed APK
+    # Releases of the server (v*) and the Proton sidecar (proton-bridge-v*) are not for us.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'android-v')
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check the tag against the app's version
+        run: |
+          if ! [[ "$TAG" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not an android-vX.Y.Z tag"
+            exit 1
+          fi
+          version="$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' android/app/build.gradle.kts)"
+          if [ "android-v$version" != "$TAG" ]; then
+            echo "::error::versionName in android/app/build.gradle.kts is '$version', but the tag is '$TAG'"
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Signed builds start clean instead of from a cache other workflows can write.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+
+      - name: Decode the signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${missing[*]}. See docs/create-release.md, section 3."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/caviar-release.jks"
+
+      - name: Build the signed APK
+        working-directory: android
+        env:
+          CAVIAR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CAVIAR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CAVIAR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: CAVIAR_KEYSTORE_PATH="$RUNNER_TEMP/caviar-release.jks" ./gradlew assembleRelease
+
+      - name: Name the APK and compute its checksum
+        run: |
+          mkdir -p dist
+          # Only signed builds have this name: unsigned ones end in -unsigned.apk.
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/caviar-$TAG.apk"
+          cd dist && sha256sum "caviar-$TAG.apk" > "caviar-$TAG.apk.sha256"
+
+      - name: Attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" "dist/caviar-$TAG.apk" "dist/caviar-$TAG.apk.sha256" --clobber
+
+      - name: Delete the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/caviar-release.jks"
