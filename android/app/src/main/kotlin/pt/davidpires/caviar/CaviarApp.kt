@@ -5,6 +5,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.binds
 import org.koin.dsl.module
 import pt.davidpires.caviar.data.ConnectivityMonitor
@@ -12,6 +13,7 @@ import pt.davidpires.caviar.data.EventsRepository
 import pt.davidpires.caviar.data.FinanceRepository
 import pt.davidpires.caviar.data.InboxRepository
 import pt.davidpires.caviar.data.JobsRepository
+import pt.davidpires.caviar.data.LiveSync
 import pt.davidpires.caviar.data.PackagesRepository
 import pt.davidpires.caviar.data.SyncRepository
 import pt.davidpires.caviar.data.SyncState
@@ -25,6 +27,12 @@ import pt.davidpires.caviar.data.auth.KeystoreCrypto
 import pt.davidpires.caviar.data.auth.SessionStore
 import pt.davidpires.caviar.data.local.CaviarDatabase
 import pt.davidpires.caviar.data.local.OfflineFileCache
+import pt.davidpires.caviar.ui.common.Messages
+import pt.davidpires.caviar.ui.navigation.DeepLinkBus
+import pt.davidpires.caviar.ui.navigation.ShellViewModel
+import pt.davidpires.caviar.ui.pairing.PairingViewModel
+import pt.davidpires.caviar.ui.pairing.SessionSaver
+import pt.davidpires.caviar.ui.settings.SettingsViewModel
 
 private val Application.settings by preferencesDataStore("caviar")
 
@@ -58,12 +66,24 @@ val repositoryModule = module {
     )
 }
 
+val uiModule = module {
+    single { DeepLinkBus() }
+    single { Messages() }
+    single { LiveSync(get(), get()) }
+    single<SessionSaver> {
+        SessionSaver { credentials, scope -> get<SessionStore>().saveSession(credentials.serverUrl, credentials.token, scope) }
+    }
+    viewModelOf(::ShellViewModel)
+    viewModelOf(::PairingViewModel)
+    viewModelOf(::SettingsViewModel)
+}
+
 class CaviarApp : Application() {
     override fun onCreate() {
         super.onCreate()
         startKoin {
             androidContext(this@CaviarApp)
-            modules(storageModule, networkModule, repositoryModule)
+            modules(storageModule, networkModule, repositoryModule, uiModule)
         }
     }
 }
