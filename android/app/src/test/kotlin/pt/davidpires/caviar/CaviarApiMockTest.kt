@@ -148,8 +148,10 @@ class CaviarApiMockTest {
         val invoice: File = cache.invoiceFile("id-3")
         assertEquals("id-3.png", invoice.name)
         assertEquals(1, cache.usage().ticketFiles)
+        val partial = File(file.parentFile, "in-flight-123.part").apply { writeText("wip") }
         cache.retainTickets(setOf("other"))
         assertFalse(file.exists())
+        assertTrue("in-flight download stays", partial.exists())
         cache.clearCache()
         assertEquals(0L, cache.usage().bytes)
     }

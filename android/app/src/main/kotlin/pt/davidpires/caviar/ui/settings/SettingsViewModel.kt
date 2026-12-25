@@ -3,6 +3,7 @@ package pt.davidpires.caviar.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -88,8 +89,10 @@ class SettingsViewModel(
         withTimeoutOrNull(5000) {
             sessions.pushDeviceId()?.let { id -> apiCall { api.deletePushDevice(id) } }
         }
-        sessions.clearSession()
-        push.stop()
-        withContext(Dispatchers.IO) { repository.clearAllLocalData() }
+        withContext(NonCancellable) {
+            sessions.clearSession()
+            push.stop()
+            withContext(Dispatchers.IO) { repository.clearAllLocalData() }
+        }
     }
 }

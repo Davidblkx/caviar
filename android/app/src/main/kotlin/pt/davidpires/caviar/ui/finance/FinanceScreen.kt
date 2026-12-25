@@ -341,6 +341,13 @@ private fun Ledger(state: FinanceState, selected: String?, onSelect: (String?) -
     var query by rememberSaveable { mutableStateOf("") }
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val row = state.ledger?.find { LEDGER + it.id == selected }
+    LaunchedEffect(selected, row == null) {
+        // Opened from an invoice's linked payment while the list was filtered.
+        if (row != null && listOf(row).filtered(filter, query).isEmpty()) {
+            filter = LedgerFilter.All
+            query = ""
+        }
+    }
     CaviarListDetailScaffold(
         selectedKey = row?.id,
         onBack = { onSelect(null) },

@@ -111,6 +111,13 @@ fun InboxScreen(selected: String?, onSelect: (String?) -> Unit, viewModel: Inbox
 @Composable
 private fun InboxList(state: InboxState, selected: String?, onSelect: (String?) -> Unit, viewModel: InboxViewModel) {
     var filter by rememberSaveable { mutableStateOf(InboxFilter.All) }
+    LaunchedEffect(selected) {
+        if (selected != null) {
+            val hidden = (filter == InboxFilter.Action && selected.startsWith("notification:")) ||
+                (filter == InboxFilter.Notifications && selected.startsWith("job:"))
+            if (hidden) filter = InboxFilter.All
+        }
+    }
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val gate = LocalActionGate.current
     val waiting = state.waiting ?: return

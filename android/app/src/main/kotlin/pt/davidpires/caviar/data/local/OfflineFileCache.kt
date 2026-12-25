@@ -29,7 +29,9 @@ class OfflineFileCache(filesDir: File, cacheDir: File, private val api: CaviarAp
 
     /** Deletes tickets that no event has any more. */
     fun retainTickets(fileIds: Set<String>) {
-        tickets.listFiles()?.filter { it.name.substringBefore('.') !in fileIds }?.forEach { it.delete() }
+        tickets.listFiles()
+            ?.filter { it.extension != PARTIAL && it.name.substringBefore('.') !in fileIds }
+            ?.forEach { it.delete() }
     }
 
     fun usage(): CacheUsage {
